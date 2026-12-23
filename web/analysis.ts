@@ -13,6 +13,9 @@ export interface Binding {
 export interface FunctionInfo {
   node: Tree;
   label: string;
+  template?: Tree;
+  sites: Tree[];
+  depth: number;
   variables: Binding[];
   type: Ty;
   slots: number;
@@ -30,8 +33,47 @@ export interface Port {
 export const builtins = new Map([
   ['alloc',signature([UINT],slice(BYTE))], ['free',signature([slice(BYTE)],UNIT)],
 ]);
+// Each instance needs its own nodes. Types, frame offsets, labels and
+// lifetimes are keyed by node identity, while spans still point to the source.
+function instantiate(template: Tree, args: Ty[], name: string) {
+  const substitutions = new Map(template.typeParams!.map((param,i)=>[param,args[i]]));
+  function resolve(t: Ty, at: Tree): Ty {
+    const actual = substitutions.get(t);
+    if (actual) return actual;
+    if (t.callable) {
+      const params = t.args!.map(arg=>resolve(arg,at));
+      const result = resolve(t.result!,at);
+      if (params.reduce((sum,a)=>sum+a.name.length,result.name.length) > 4096)
+        throw new Diagnostic(at,'Generic function type grows too large');
+      return signature(params,result);
+    }
+    if (!t.element) return t;
+    const elem = resolve(t.element,at);
+    if (t.pointer) return pointer(elem);
+    if (t.slice) return slice(elem);
+    if (elem.bytes * t.length! > STACK_BOTTOM) throw new Diagnostic(at,'Array does not fit in memory');
+    return array(elem,t.length!);
+  }
+  function copy(node: Tree): Tree {
+    const clone = {...node,children:node.children.map(copy)};
+    if (node.declared) {
+      clone.declared = resolve(node.declared,node);
+      clone.annotation = clone.declared.name;
+      if (node.kind === 'Sizeof' || node.kind === 'Cast') clone.text = clone.annotation;
+    }
+    if (node.typeArgs) clone.typeArgs = node.typeArgs.map(t=>resolve(t,node));
+    return clone;
+  }
+  const node = copy(template);
+  node.text = name;
+  delete node.typeParams;
+  return node;
+}
+
 export function analyze(root: Tree) {
   const functions = new Map<string, FunctionInfo>();
+  const templates = new Map<string,Tree>();
+  const targets = new Map<Tree,FunctionInfo>();
   const ports = new Map<string, Port>();
   const globals = new Map<string,Tree>();
   const types = new Map<Tree,Ty>();
@@ -45,6 +87,34 @@ export function analyze(root: Tree) {
   function expect(at: Tree, actual: Ty, required: Ty) {
     if (actual !== NEVER && !actual.same(required)) fail(at,'Expected ' + required + ', got ' + actual);
   }
+  function register(node: Tree, label: string, depth = 0, template?: Tree) {
+    const type = signature(node.children.slice(0,-1).map(p=>p.declared!),node.declared!);
+    const fn: FunctionInfo = {node,label,template,type,depth,sites:[],variables:[],slots:0,entry:0,frame:0,exit:0,end:0};
+    functions.set(node.text,fn);
+    types.set(node,type);
+    return fn;
+  }
+  let instances = 0;
+  function specialize(site: Tree, template: Tree, caller: FunctionInfo) {
+    const params = template.typeParams!, args = site.typeArgs;
+    if (!args) fail(site,'Specify type arguments for ' + site.text + '<' + params.join(', ') + '>');
+    if (args.length !== params.length)
+      fail(site,site.text+' expects '+params.length+' type argument'+(params.length===1?'':'s')+', got '+args.length);
+    if (args.some(t=>!t.size)) fail(site,'Type arguments must have storage');
+    const name = site.text + '<' + args.join(', ') + '>';
+    let fn = functions.get(name);
+    if (!fn) {
+      // A recursive reference to the same instance reuses its signature.
+      // A fresh type on each pass (f<T> calling f<*T>) needs a finite bound.
+      if (caller.depth >= 64 || instances >= 512)
+        fail(site,'Generic specialization limit exceeded in ' + site.text + '. Check for expanding recursion.');
+      const label = '__mono_' + instances++ + '_' + site.text;
+      fn = register(instantiate(template,args,name),label,caller.depth+1,template);
+    }
+    fn.sites.push(site);
+    targets.set(site,fn);
+    return fn.type;
+  }
   let address = STACK_BOTTOM;
   const names = new Set(['ALLOC','FREE','NULL']);
   for (const node of root.children) {
@@ -52,10 +122,8 @@ export function analyze(root: Tree) {
     if (names.has(name.toUpperCase())) fail(node,'Duplicate or reserved global ' + name);
     names.add(name.toUpperCase());
     if (node.kind === 'Function') {
-      const args = node.children.slice(0,-1).map(p=>p.declared!);
-      const type = signature(args,node.declared!);
-      functions.set(name,{node,label:'fn_'+name,variables:[],type,slots:0,entry:0,frame:0,exit:0,end:0});
-      types.set(node,type);
+      if (node.typeParams) templates.set(name,node);
+      else register(node,'fn_'+name);
     } else if (node.kind === 'Static') {
       if (!node.declared!.size) fail(node,'A static needs storage');
       globals.set(name,node);
@@ -71,6 +139,7 @@ export function analyze(root: Tree) {
     }
   }
   function entry(name: string, at: Tree) {
+    if (templates.has(name)) fail(templates.get(name)!,name+' cannot be a generic entry point');
     const f = functions.get(name) ?? fail(at,'Missing function ' + name);
     if (f.node.children.length !== 1 || (f.node.declared !== UNIT && !(at === root && f.node.declared === NEVER))) fail(f.node,name + ' must have no parameters and return ()');
     return f;
@@ -80,8 +149,16 @@ export function analyze(root: Tree) {
     const arg = port.node.children[0];
     if (arg?.kind === 'Name' && arg.text !== '_') port.handler = entry(arg.text,arg);
   }
-  for (const fn of functions.values()) checkFunction(fn);
-  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, panics, limit:address & ~3 };
+  // Map iteration visits newly registered instances after their callers.
+  for (const fn of functions.values()) {
+    try { checkFunction(fn); }
+    catch (error) {
+      if (fn.template && error instanceof Diagnostic)
+        throw new Diagnostic(error.at,'In ' + fn.node.text + ' · ' + error.reason);
+      throw error;
+    }
+  }
+  return { functions, templates, targets, main, ports, types, bindings, globals, temps, decay, literals, helpers, panics, limit:address & ~3 };
 
   function checkFunction(fn: FunctionInfo) {
     const body = fn.node.children.at(-1)!;
@@ -168,7 +245,10 @@ export function analyze(root: Tree) {
           break;
         case 'Name': {
           const binding = find(node);
-          if (binding) { bindings.set(node,binding); result = binding.type; }
+          const template = templates.get(op);
+          if (template && !binding) result = specialize(node,template,fn);
+          else if (node.typeArgs) fail(node,op + ' is not a generic function');
+          else if (binding) { bindings.set(node,binding); result = binding.type; }
           else if (ports.has(op)) {
             result = types.get(ports.get(op)!.node)!;
             if (result.array) checkDevice(node,node,access);
@@ -197,7 +277,7 @@ export function analyze(root: Tree) {
           break;
         case 'Call': {
           // A user-defined function or binding named panic takes precedence.
-          if (x.kind === 'Name' && x.text === 'panic' && !find(x) && !functions.has('panic') && !globals.has('panic') && !ports.has('panic')) {
+          if (x.kind === 'Name' && x.text === 'panic' && !x.typeArgs && !templates.has('panic') && !find(x) && !functions.has('panic') && !globals.has('panic') && !ports.has('panic')) {
             if (node.children.length > 2 || (y && y.kind !== 'String'))
               fail(node,'Use panic() or panic("message") with a string literal');
             panics.set(node,y?.value ?? '');
@@ -206,7 +286,7 @@ export function analyze(root: Tree) {
             result = NEVER;
             break;
           }
-          if (x.kind === 'Name' && !find(x) && !globals.has(x.text) && !functions.has(x.text) && !builtins.has(x.text))
+          if (x.kind === 'Name' && !find(x) && !globals.has(x.text) && !functions.has(x.text) && !templates.has(x.text) && !builtins.has(x.text))
             fail(x,'Unknown function ' + x.text);
           const callee = expr(x);
           if (!callee.callable) fail(x,'Expected a function');

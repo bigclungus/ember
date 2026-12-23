@@ -162,10 +162,12 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     parent.append(el);
   }
   function tree(parent: HTMLElement, n: Tree) {
-    const text = n.text + (n.annotation ? ' : ' + n.annotation : '');
+    const args = n.typeParams ?? n.typeArgs;
+    const annotation = activeStage === 'Mono' ? current.analysis?.types.get(n) ?? n.annotation : n.annotation;
+    const text = n.text + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
     if (!n.children.length) return row(parent,n,n.kind,text);
     const branch = create('details');
-    branch.open = true;
+    branch.open = activeStage !== 'Mono' || n.kind !== 'Function';
     const title = create('summary',n.kind + ' ' + text);
     const span = sourceSpan(current,n);
     if (span.file) title.title = span.file + ' · Line ' + span.line;
@@ -208,6 +210,22 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       for (const [expr,t] of b.analysis.types) {
         if (['Block','Function','Let','Parameter','IO','Discard'].includes(expr.kind)) continue;
         row(stage,expr,t.name,b.source.slice(expr.start,expr.end).split('\n')[0]);
+      }
+    } else if (activeStage === 'Mono' && b.analysis) {
+      stage.append(create('h3','Monomorphization'));
+      if (!b.analysis.templates.size)
+        stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id<uint>(42) to inspect its concrete version.'));
+      for (const [name,template] of b.analysis.templates) {
+        const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
+        row(stage,template,'template',name+'<'+template.typeParams!.join(', ')+'> · '+copies.length+(copies.length===1?' instance':' instances'));
+        for (const fn of copies) {
+          tree(stage,fn.node);
+          row(stage,fn.node,'EmberASM',fn.label+' · PC '+fn.entry+' .. '+(fn.end-4));
+          for (const site of fn.sites) {
+            const at = sourceSpan(b,site);
+            row(stage,site,'use',fn.node.text+' · '+(at.file ? at.file+' ' : '')+at.line+':'+at.col);
+          }
+        }
       }
     } else if (activeStage === 'EmberASM' && b.assembly) {
       b.assembly.split('\n').forEach((line,i) => row(stage,b.lines[i],String(b.addresses[i]?.start ?? ''),line));
@@ -350,32 +368,48 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     button('show-source').hidden = !snapshot;
     button('show-source').setAttribute('aria-pressed',String(showSource));
     button('show-asm').setAttribute('aria-pressed',String(!showSource));
-    const points = new Map<number,number>();
+    const points = new Map<number,number[]>();
     pcLines.forEach((line,pc) => {
       const index = showSource ? snapshot!.locations[pc].line-1 : line;
-      if (!points.has(index)) points.set(index,pc);
+      if (!points.has(index)) points.set(index,[pc]);
     });
-    const identifiers = new Map<number,Tree[]>();
+    // The source has a single row per line, but each specialization owns
+    // distinct instructions and local bindings for that same row.
+    const identifiers = new Map<number,Map<number,Tree[]>>();
     if (showSource && snapshot?.analysis) {
+      for (const fn of snapshot.analysis.functions.values()) {
+        if (!fn.template) continue;
+        const seen = new Set<number>();
+        for (let pc=fn.entry;pc<fn.end;pc+=4) {
+          const line = snapshot.locations[pc].line-1;
+          const pcs = points.get(line)!;
+          if (!seen.has(line) && pcs[0] !== pc) pcs.push(pc);
+          seen.add(line);
+        }
+      }
       for (const node of snapshot.analysis.bindings.keys()) {
         if (node.kind !== 'Name') continue;
-        const list = identifiers.get(node.line) ?? [];
+        const columns = identifiers.get(node.line) ?? new Map<number,Tree[]>();
+        const list = columns.get(node.col) ?? [];
         list.push(node);
-        identifiers.set(node.line,list);
+        columns.set(node.col,list);
+        identifiers.set(node.line,columns);
       }
     }
     (showSource ? snapshot!.source : assembly).split('\n').forEach((line,i) => {
-      const pc = points.get(i);
+      const pcs = points.get(i);
       const el = create('button','','instruction');
       const code = create('code');
       let cursor = 0;
-      for (const ref of (identifiers.get(i+1) ?? []).sort((a,b)=>a.start-b.start)) {
+      const uses = [...(identifiers.get(i+1)?.values() ?? [])];
+      for (const refs of uses.sort((a,b)=>a[0].start-b[0].start)) {
+        const ref = refs[0];
         const name = create('u',ref.text);
         name.onmouseenter = () => {
-          const variable = snapshot!.analysis!.bindings.get(ref)!;
           const pc = sourcePC(snapshot!,cpu);
-          const value = pc >= variable.from && pc < variable.until
-            ? inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset) : 'out of scope';
+          const variable = refs.map(r=>snapshot!.analysis!.bindings.get(r)!).find(v=>pc >= v.from && pc < v.until);
+          if (!variable) { name.title = ref.text+' · out of scope'; return; }
+          const value = inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset);
           name.title = variable.node.text + ': ' + variable.type + ' = ' + value + ' ' + location(variable);
         };
         code.append(line.slice(cursor,ref.col-1), name);
@@ -383,15 +417,19 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
       code.append(line.slice(cursor));
       const at = showSource && snapshot?.origins[i];
-      el.append(create('span',String(at ? at.line : showSource ? i+1 : pc ?? '')),code);
+      el.append(create('span',String(at ? at.line : showSource ? i+1 : pcs?.[0] ?? '')),code);
       if (at) el.append(create('small',at.file,'file-label'));
-      if (pc === undefined) el.disabled = true;
+      if (!pcs) el.disabled = true;
       else {
-        el.title = 'Toggle breakpoint at PC ' + pc;
-        el.setAttribute('aria-pressed',String(breaks.has(pc)));
+        el.title = 'Toggle breakpoint at PC ' + pcs.join(', ');
+        const pressed = () => pcs.some(pc=>breaks.has(pc));
+        el.setAttribute('aria-pressed',String(pressed()));
         el.onclick = () => {
-          if (breaks.has(pc)) breaks.delete(pc); else breaks.add(pc);
-          el.setAttribute('aria-pressed',String(breaks.has(pc)));
+          const remove = pressed();
+          for (const pc of pcs) {
+            if (remove) breaks.delete(pc); else breaks.add(pc);
+          }
+          el.setAttribute('aria-pressed',String(pressed()));
         };
       }
       listing.append(el);
@@ -432,9 +470,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const info = get('trace-info');
     const at = span && snapshot && sourceSpan(snapshot,span);
     info.textContent = 'PC ' + pc + (at?.file ? ' · ' + at.file : '') + (at ? ' · Line ' + at.line : '');
+    const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
+    const instance = functions?.find(fn=>fn.template && fn.entry <= origin && origin < fn.end);
+    if (instance) info.textContent += ' · '+instance.node.text;
     if (locals.hidden) return;
     pc = origin;
-    const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
     const rows: string[] = [];
     if (functions) {
       const raw = functions.find(fn=>fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody');

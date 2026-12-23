@@ -4,6 +4,7 @@ export class Ty {
     readonly size = 1, readonly element?: Ty, readonly length?: number,
     readonly args?: Ty[], readonly result?: Ty) {}
   toString() { return this.name; }
+  get symbolic(): boolean { return this.kind === 'parameter' || (this.array && this.element!.symbolic); }
   get numeric() { return this === UINT || this === INT || this === BYTE; }
   get pointer() { return this.kind === 'pointer'; }
   get slice() { return this.kind === 'slice'; }

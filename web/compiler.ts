@@ -325,8 +325,9 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
   return output.join('\n');
 
   function ascii(n: Tree) { return Array.from(n.value! || '\0', c=>String(c.charCodeAt(0))); }
-  function named(name: string) {
-    return info.functions.get(name)?.label ?? portNames.get(name) ?? (name === 'null' ? '0' : '__'+name);
+  function named(node: Tree) {
+    const name = node.text;
+    return info.targets.get(node)?.label ?? info.functions.get(name)?.label ?? portNames.get(name) ?? (name === 'null' ? '0' : '__'+name);
   }
   function constant(n: Tree): string[] {
     const x = n.children[0];
@@ -335,7 +336,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       case 'Array': return n.children.flatMap(constant);
       case 'String': return type(n).slice ? [info.literals.get(n)!,String(n.value!.length)] : ascii(n);
       case 'Char': return ascii(n);
-      case 'Name': return [named(n.text)];
+      case 'Name': return [named(n)];
       case 'Sizeof': return [String(n.declared!.bytes)];
       case 'Number': return [String(Number(n.text))];
       case 'Bool': return [n.text === 'true' ? '1':'0'];
@@ -457,7 +458,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
     if (!direct) emit(n,'mov d, [sp + '+(count+Number(returning))*4+']');
     if (returning) local(n,info.temps.get(n)!,'e');
     for (const reg of 'abc'.slice(0,count)) pop(n,reg);
-    emit(n,'call '+(direct ? named(callee.text) : '__invoke'));
+    emit(n,'call '+(direct ? named(callee) : '__invoke'));
     if (count > 3) { emit(n,'add sp, '+(count-3)*4); depth -= count-3; }
     if (returning) pop(n,'e');
     if (!direct) { pop(n,'d'); pop(n,'d'); }
@@ -502,7 +503,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       }
       case 'Name':
         if (binding || info.globals.has(op)) { address(n); read(n); }
-        else out('mov a, '+named(op));
+        else out('mov a, '+named(n));
         break;
       case 'Index': address(n); read(n); break;
       case 'Range': address(n); break;

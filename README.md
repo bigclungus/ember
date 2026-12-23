@@ -38,7 +38,7 @@ When updating old drafts, multiply word offsets by four, use byte transfers for 
 
 ## Ember source workspace
 
-**Code** compiles the project from `/main` as you type, whichever file is open. Inspect tokens, an expandable AST, types and frame allocations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
+**Code** compiles the project from `/main` as you type, whichever file is open. Inspect tokens, an expandable AST, types and frame allocations, generic specializations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
 
 ### Project files
 
@@ -83,6 +83,29 @@ fn main() {
 ### Functions and values
 
 Use `fn name(parameters): result` for declarations. The default result is `()`. A final expression without a semicolon is the value of a block. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
+
+### Generic functions
+
+```ember
+fn max<T>(a: T, b: T): T {
+  if a > b { a } else { b }
+}
+
+fn main() {
+  let unsigned = max<uint>(2, 7);
+  let signed = max<int>(-3, 1);
+  let compare: (int, int) -> int = max<int>;
+  let again = compare(-2, -1);
+}
+```
+
+Specify type arguments explicitly, including when taking a function pointer. Multiple parameters use `fn apply<A, B>(x: A, f: (A) -> B): B { f(x) }`. Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. Entry points (`main` and IO handlers) must be concrete.
+
+Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
+
+Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version.
+
+### Function pointers
 
 ```ember
 static samples: [int; 3] = [-5, 2, 3];
@@ -222,7 +245,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 - Explore shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
-- Add structs and associated functions, then explore generics.
+- Add structs and associated functions. Explore generic structs and constraints once those are available.
 - Backlog items include modules, visibility rules and imports.
 
 ## Instructions

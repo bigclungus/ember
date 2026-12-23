@@ -76,6 +76,15 @@ fn main() {
   loop { *light = *button; }
 }</pre>
             <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+            <p>Give generic functions explicit type arguments. The compiler checks each requested version separately and reuses it for repeated calls. Open <b>Mono</b> to inspect the concrete functions.</p>
+            <pre>fn max&lt;T&gt;(a: T, b: T): T {
+  if a &gt; b { a } else { b }
+}
+
+fn main() {
+  let x = max&lt;uint&gt;(2, 7);
+  let y = max&lt;int&gt;(-3, 1);
+}</pre>
             <pre>fn inc(n: int): int { n + 1 }
 
 fn main(): () {
@@ -192,7 +201,7 @@ halt</textarea>
       <aside id="side-pane" aria-label="Tools">
         <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
           <div class="stage-tabs" aria-label="Compiler stage">
-            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>EmberASM</button><button>Machine</button>
+            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Mono</button><button>EmberASM</button><button>Machine</button>
           </div>
           <div id="stage"></div>
         </div>

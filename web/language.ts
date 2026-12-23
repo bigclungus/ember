@@ -12,6 +12,8 @@ export interface Tree extends Span {
   children: Tree[];
   annotation?: string;
   declared?: Ty;
+  typeParams?: Ty[];
+  typeArgs?: Ty[];
   value?: string;
   field?: Span;
 }
@@ -84,6 +86,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     if (!n || n > STACK_BOTTOM) throw new Diagnostic(tokens[i-1],'Array length must be 1 through '+STACK_BOTTOM);
     return n;
   }
+  const parameters = new Map<string,Ty>();
   function type(): Ty {
     if (eat('!')) return NEVER;
     if (is('(')) {
@@ -111,7 +114,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       }
       need(';');
       const length = count();
-      if (elem.bytes * length > STACK_BOTTOM) fail('an array that fits in memory');
+      if (!elem.symbolic && elem.bytes * length > STACK_BOTTOM) fail('an array that fits in memory');
       need(']');
       const t = array(elem,length);
       return indirect ? pointer(t) : t;
@@ -121,7 +124,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       if (!t.size) fail('a pointer target with storage');
       return pointer(t);
     }
-    const t = primitives.get(peek().text);
+    const t = primitives.get(peek().text) ?? parameters.get(peek().text);
     if (!t) fail('a type');
     i++;
     return t;
@@ -217,6 +220,11 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     i++;
     return reg;
   }
+  function isTypeListStart(first: Token) {
+    return primitives.has(first.text) || parameters.has(first.text) ||
+      ['*','&','[','(','!','>'].includes(first.text) ||
+      (first.kind === 'identifier' && tokens[i+2]?.text === '>');
+  }
   function atom(): Tree {
     const at = peek();
     if (eat('asm')) {
@@ -281,7 +289,26 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       i++;
       return node(at,at.kind === 'number' ? 'Number' : 'Bool',at.text);
     }
-    return node(at,'Name',name());
+    const id = name();
+    const next = tokens[i+1];
+    if (is('<') && isTypeListStart(next)) {
+      // A comparison can begin with e.g. x < *p. Commit only after a
+      // complete type list, or when the first token is unambiguously a type.
+      const saved = i++, first = peek();
+      if (is('>')) fail('a type argument');
+      if (first.kind === 'identifier' && !parameters.has(first.text))
+        throw new Diagnostic(first,'Unknown type argument ' + first.text);
+      try {
+        const args = [type()];
+        while (eat(',')) args.push(type());
+        need('>');
+        return {...node(at,'Name',id),typeArgs:args};
+      } catch (error) {
+        if (!(error instanceof Diagnostic) || primitives.has(first.text)) throw error;
+        i = saved;
+      }
+    }
+    return node(at,'Name',id);
   }
   function expression(min = 1): Tree {
     let lhs = prefix();
@@ -330,6 +357,14 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     const assembly = eat('asm');
     need('fn');
     const id = name();
+    if (eat('<')) {
+      do {
+        const param = peek(), key = name();
+        if (parameters.has(key)) throw new Diagnostic(param,'Duplicate type parameter ' + key);
+        parameters.set(key,new Ty(key,'parameter'));
+      } while (eat(','));
+      need('>');
+    }
     const params = list(() => {
       const at = peek(), param = name();
       need(':');
@@ -337,7 +372,10 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     });
     if (is('->')) fail(': before a function return type');
     const result = eat(':') ? type() : UNIT;
-    decls.push(node(at, 'Function', id, [...params, assembly ? asmBody() : block()], result));
+    const fn = node(at, 'Function', id, [...params, assembly ? asmBody() : block()], result);
+    if (parameters.size) fn.typeParams = [...parameters.values()];
+    parameters.clear();
+    decls.push(fn);
   }
   return node(start, 'Program', '', decls);
 }

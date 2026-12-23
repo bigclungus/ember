@@ -814,3 +814,82 @@ test('repeated statement includes share scope and keep distinct breakpoint lines
   assert.equal(bad.error?.at.start,source.indexOf('4000'));
   assert.match(bad.error!.message,/^\/main · Line 5/);
 });
+
+const maxSource = 'fn max<T>(a: T, b: T): T { if a > b { a } else { b } }';
+test('only referenced generic instances are emitted, reuse code and compare with concrete signedness',()=>{
+  const lib = maxSource+'\nfn unused<T>(a: T) { unknown(a); }';
+  const b = load(`@!include(/math)
+    fn main(){
+      *(4000 as *int) = max<int>(-1, 7);
+      *(4004 as *uint) = max<uint>(0xffffffff, 7);
+      *(4008 as *int) = max<int>(-3, -1);
+    }`,new Map([['/math',lib]]));
+  run();
+  assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)|0),[7,-1,-1]);
+  const a = b.analysis!, signed = a.functions.get('max<int>')!, unsigned = a.functions.get('max<uint>')!;
+  assert.equal(a.functions.size,3);
+  assert.equal(a.templates.size,2);
+  assert.equal(signed.sites.length,2);
+  assert.notEqual(signed.entry,unsigned.entry);
+  assert.equal(signed.type.name,'(int, int) -> int');
+  assert.equal(unsigned.type.name,'(uint, uint) -> uint');
+  assert.equal(signed.template!.declared!.name,'T');
+  assert.notEqual(signed.node.children[0],unsigned.node.children[0]);
+  assert.equal(sourceSpan(b,b.locations[signed.entry]).file,'/math');
+  assert.equal(b.assembly!.split('call '+signed.label).length,3);
+});
+test('generic recursion and forwarding resolve to a finite set of concrete functions',()=>{
+  const b = load(`fn main() { *(4000 as *uint) = sum<uint>(5); }
+    fn sum<T>(n: T): T { if n == 0 { 0 } else { n + again<T>(n-1) } }
+    fn again<U>(x: U): U { sum<U>(x) }`);
+  run();
+  assert.equal(cpu.memory_read(4000),15);
+  assert.equal(b.analysis!.functions.size,3);
+  assert.equal(b.analysis!.functions.get('sum<uint>')!.sites.length,2);
+});
+test('concrete types propagate through arrays, slices, pointers, casts, signatures and sizeof',()=>{
+  load(`static get: (&[char]) -> char = first<char>;
+    fn first<T>(a: &[T]): T { a[0] }
+    fn apply<A,B>(value: A, f: (A) -> B): B { f(value) }
+    fn id<T>(x: T): T { x }
+    fn pair<T>(p: *T): [T; 2] { let a: [T; 2] = [*p; 2]; a }
+    fn bytes<T>(): uint { sizeof([T; 3]) }
+    fn narrow<T>(n: uint): T { n as T }
+    fn main() {
+      let x = narrow<byte>(257);
+      let a = id<[byte; 2]>(pair<byte>(&x));
+      *(4000 as *uint) = a[1] as uint;
+      *(4004 as *uint) = bytes<char>() + bytes<int>();
+      *(4008 as *uint) = apply<&[char],char>("hi",get) as uint;
+      let f = id<(uint) -> uint>(id<uint>);
+      *(4012 as *uint) = f(42);
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[1,15,104,42]);
+});
+test('generic diagnostics preserve file locations and reject unbounded expansion',()=>{
+  const invalid = compile('@!include(/lib)\nfn main() { max<bool>(true,false); }',cpu.encode,new Map([['/lib',maxSource]]));
+  assert.match(invalid.error!.message,/\/lib · Line 1.*max<bool>.*Cannot compare bool/);
+  for (const [src,pattern] of [
+    ['fn main<T>(){}',/generic entry point/],
+    ['fn f<T,T>(){} fn main(){}',/Duplicate type parameter/],
+    ['fn f<T>(){} fn main(){ f(); }',/Specify type arguments/],
+    ['fn f<T>(){} fn main(){ f<missing>(); }',/Unknown type argument missing/],
+    ['fn f<T>(){} fn main(){ f<>(); }',/Expected a type argument/],
+    ['fn f<T>(){} fn main(){ f<uint,byte>(); }',/expects 1 type argument/],
+    ['fn f<T>(){} fn main(){ f<()>(); }',/must have storage/],
+    ['fn f(){} fn main(){ f<uint>(); }',/not a generic function/],
+    ['fn f<T>(x:T){} fn main(){ f<uint>(true); }',/Expected uint, got bool/],
+    ['fn f<T>(){ f<*T>(); } fn main(){ f<uint>(); }',/specialization limit/],
+    ['fn f<T>(){ f<(T,T) -> T>(); } fn main(){ f<uint>(); }',/grows too large/],
+    ['fn f<T>(){ sizeof([T; 100000]); } fn main(){ f<uint>(); }',/does not fit/],
+    ['fn f<T>(){} fn main(){ let x: T = 0; }',/Expected a type/]
+  ] as const) assert.match(compile(src,cpu.encode).error!.message,pattern,src);
+});
+test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
+  load(`fn main(){ let a = 1; let b = 3; let p = &b;
+    if a < b && a < *p && a < (b >> 1) + 1 { *(4000 as *uint) = 7; }
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),7);
+});

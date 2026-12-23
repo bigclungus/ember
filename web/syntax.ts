@@ -19,7 +19,8 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (['byte','uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
   if ((text === 'size' || text === 'ptr') && line[end-text.length-1] === '.') return 'symbol';
   if (keywords.has(text)) return 'keyword';
-  if (/^[a-z_]/i.test(text) && /^\s*\(/.test(line.slice(end))) return 'symbol';
+  if (/^[a-z_]/i.test(text) && /^\s*(?:\(|<[^\n]*>\s*\()/.test(line.slice(end))) return 'symbol';
+  if (/^[A-Z]$/.test(text)) return 'type';
   if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';
 }
 

@@ -67,3 +67,10 @@ test('include directives respect Ember strings, comments and raw assembly',()=>{
   const text = '// '+directive+'\n"'+directive+'"\nasm fn f() {\n'+directive+'\n}\n'+directive;
   assert.equal(lex(text).filter(t=>t.kind==='include').length,1);
 });
+
+test('Ember generic declarations and calls color function names and parameters',()=>{
+  const parts = colors('fn id<T>(x: T): T { x } id<uint>(1)','source');
+  assert.deepEqual(parts.filter(([name])=>name==='id' || name==='T'),[
+    ['id','symbol'],['T','type'],['T','type'],['T','type'],['id','symbol']
+  ]);
+});
