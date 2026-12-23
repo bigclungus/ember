@@ -9,6 +9,6 @@ cp web/target/wasm32-unknown-unknown/release/toy_cpu_web.wasm build/web/
 
 # Stage only runtime files. Tests import these same compiled modules.
 mkdir -p dist
-modules=(app.js debugger.js assembler.js program-storage.js cpu.js toy_cpu_web.wasm)
+modules=(language.js analysis.js compiler.js studio.js app.js debugger.js assembler.js program-storage.js cpu.js toy_cpu_web.wasm)
 cp deploy/start build/deploy/server.mjs web/{index.html,style.css} "${modules[@]/#/build/web/}" dist/
 node build/deploy/stamp.mjs dist/{index.html,style.css} "${modules[@]/#/dist/}"

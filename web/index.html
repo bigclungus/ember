@@ -10,6 +10,62 @@
   <main>
     <header class="page-header">
       <h1>Toy CPU</h1>
+        <div class="pane-tabs" role="tablist" aria-label="Workspace">
+          <button type="button" role="tab" id="tab-code" aria-selected="false" aria-controls="panel-code" tabindex="-1">Code</button>
+          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">Assembly</button>
+          <button type="button" role="tab" id="tab-debugger" aria-selected="false" aria-controls="panel-debugger" tabindex="-1">Debugger</button>
+        </div>
+      <div id="mobile-toggle"><button id="primary">Editor</button><button id="secondary">Inspect</button></div>
+      <a href="https://github.com/bigclungus/toy-cpu">GitHub ↗</a>
+    </header>
+    <div class="layout">
+      <section id="work">
+        <div id="source-work" hidden>
+          <div class="toolbar">
+            <strong>Source</strong>
+            <button id="transfer">Edit as assembly</button>
+            <button id="source-debug">Debug</button>
+            <button id="source-run" class="accent">▶ Run</button>
+          </div>
+          <div class="source-shell">
+            <div class="source-gutter"><div id="numbers"></div></div>
+            <textarea id="source" aria-label="Source code" spellcheck="false" wrap="off">io success: lamp;
+
+fn factorial(n: uint) -> uint {
+  if n &lt;= 1 {
+    1
+  } else {
+    n * factorial(n - 1)
+  }
+}
+
+fn main() -> () {
+  let result: uint = factorial(5);
+  *(1000 as *uint) = result;
+  *success = result == 120;
+}</textarea>
+          </div>
+          <div id="compiler-status" class="notice" role="status"></div>
+          <details id="guide">
+            <summary>Language quick reference</summary>
+            <p>Start with IO, then define functions including <code>fn main() {}</code>. Values are unsigned 32-bit words or word pointers. A final expression without a semicolon is the block’s value.</p>
+            <pre>io key: textin = textin(key_int);
+io display: textout = textout(32);
+io button: switch = switch(_);
+io light: lamp;
+
+fn key_int() {
+  *display = *key;
+}
+
+fn main() {
+  loop { *light = *button; }
+}</pre>
+            <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+          </details>
+        </div>
+        <div id="asm-work">
+          <div class="toolbar">
       <div class="gutter-mode" role="group" aria-label="Gutter numbering">
         <span>Gutter</span>
         <label title="Source line numbers, starting at 1">
@@ -19,10 +75,10 @@
           <input type="radio" name="gutter-mode" id="instruction-numbers">Instructions
         </label>
       </div>
-      <a href="https://github.com/bigclungus/toy-cpu">Source code on GitHub</a>
-    </header>
-    <div class="layout">
-      <section aria-label="Program">
+
+            <button id="load" disabled>Load / reset</button>
+            <button id="asm-run" class="accent" disabled>▶ Run</button>
+          </div>
         <div class="editor-shell">
           <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
           <div class="editor-area">
@@ -46,20 +102,35 @@ halt</textarea>
           <button id="save-slot" type="button">Save to slot</button><button id="load-slot" type="button">Open slot</button>
         </div>
         <p id="storage-status" role="status"></p>
-        <div class="buttons">
-          <button id="load" disabled>Load / reset</button>
-          <button id="step" disabled>Step</button>
-          <button id="run" disabled>Run</button>
-          <button id="stop" disabled>Stop</button>
+          <div class="notice" id="asm-status" role="status"></div>
         </div>
-        <p id="status" role="status" aria-live="polite">Loading CPU…</p>
-        <h3>I/O devices</h3>
+        <div id="runtime" hidden>
+          <div class="toolbar" id="run-tools">
+            <button id="reset">Reset</button>
+            <button id="step" disabled>Step</button>
+            <button id="step-line" disabled>Step line</button>
+            <button id="run" class="accent" disabled>▶ Run</button>
+            <button id="stop" disabled>Stop</button>
+          </div>
+          <div class="toolbar trace">
+            <button id="show-source">Source</button>
+            <button id="show-asm">Assembly</button>
+            <span id="trace-info"></span>
+          </div>
+          <div id="listing" tabindex="0" aria-label="Loaded program"></div>
+          <p id="status" role="status" aria-live="polite">Loading CPU…</p>
+          <div class="tip">Click an executable row to toggle a breakpoint.</div>
+          <h3>I/O devices</h3>
         <div id="devices">No I/O devices declared.</div>
+        </div>
       </section>
+      <div id="split" role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin="35" aria-valuemax="65" aria-valuenow="52" tabindex="0"></div>
       <aside id="side-pane" aria-label="Tools">
-        <div class="pane-tabs" role="tablist" aria-label="Tools">
-          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">Reference</button>
-          <button type="button" role="tab" id="tab-debugger" aria-selected="false" aria-controls="panel-debugger" tabindex="-1">Debugger</button>
+        <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
+          <div class="stage-tabs" aria-label="Compiler stage">
+            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Assembly</button><button>Machine</button>
+          </div>
+          <div id="stage"></div>
         </div>
         <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
         <div class="reference-tabs" role="tablist" aria-label="Reference tables">
@@ -171,6 +242,7 @@ halt</textarea>
           <div class="viewer-tabs" role="tablist" aria-label="Debugger views">
           <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory">Memory</button>
           <button type="button" role="tab" id="tab-stack" aria-selected="false" aria-controls="panel-stack" tabindex="-1">Stack</button>
+          <button type="button" role="tab" id="tab-locals" aria-selected="false" aria-controls="panel-locals" tabindex="-1">Locals</button>
         </div>
           <div id="debug-empty" hidden>Load a program to inspect it.</div>
           <div id="debug-content">
@@ -208,7 +280,8 @@ halt</textarea>
               <div class="word-space" id="stack-space"></div>
             </div>
           </div>
-            <div class="word-legend"><span>PC</span><span>Stack</span><span>SP</span><span>I/O</span><span>Written</span></div>
+            <div id="panel-locals" role="tabpanel" aria-labelledby="tab-locals" hidden></div>
+          <div class="word-legend"><span>PC</span><span>Stack</span><span>SP</span><span>I/O</span><span>Written</span></div>
             <section class="inspector" aria-label="Selected word">
               <div class="selected-title">Word <strong id="selected-address"></strong><span id="selected-info"></span></div>
               <dl>

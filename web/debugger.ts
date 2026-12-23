@@ -105,7 +105,7 @@ export function createDebugger(cpu: Cpu) {
       // Leave space below the scroll window for the legend and selected word.
       // The controls above it can wrap on narrow screens.
       const controls = grid.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
-      const room = window.innerHeight - controls - (width < 375 ? 245 : 225);
+      const room = window.innerHeight - controls - (width < 375 ? 245 : 225) - (pane.offsetTop || 0) + 32;
       const auto = Math.max(3, Math.min(32, Math.floor(room / size) - 1));
       const nextCount = Number(rows.value) || auto;
       const cellWidth = format.value === 'ASM' ? 185 : format.value === 'ASCII' ? 48 : 88;

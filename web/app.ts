@@ -1,3 +1,5 @@
+import { studio } from './studio.js';
+import type { Build } from './compiler.js';
 import { createDebugger } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage } from './program-storage.js';
@@ -27,6 +29,9 @@ const run = field('run', 'button');
 const stop = field('stop', 'button');
 let inspector: ReturnType<typeof createDebugger> | undefined;
 let cpu: Cpu;
+let ui: ReturnType<typeof studio> | undefined;
+let snapshot: { text: string; build?: Build } | undefined;
+let runId = 0;
 let length = 0;
 let ready = false;
 let running = false;
@@ -48,7 +53,7 @@ try {
 } catch { /* Use the default when storage is unavailable. */ }
 
 function updateLines() {
-  const current = loaded && cpu ? cpu.pc() >>> 0 : null;
+  const current = loaded && cpu && snapshot?.text === editor.value ? cpu.pc() >>> 0 : null;
   const rows = editor.value.split(/\r?\n/);
   const showAddresses = instructionNumbers.checked;
   let width = 5;
@@ -91,11 +96,16 @@ function render(message: string) {
   inspector?.refresh();
   for (const refresh of refreshDevices) refresh();
   status.textContent = message;
-  updateLines();
+  if (!$('asm-work').hidden) updateLines();
+  ui?.trace();
   load.disabled = running;
+  for (const id of ['tab-reference','tab-code']) ($(id) as HTMLButtonElement).disabled = running;
+  for (const name of ['asm-run','reset']) ($(name) as HTMLButtonElement).disabled = running || (name === 'reset' && !snapshot);
   saveSlot.disabled = loadSlot.disabled = slotSelect.disabled = running;
   step.disabled = run.disabled = !ready || running || (cpu.pc() >>> 0) >= length;
   stop.disabled = !running;
+  $('step-line').hidden = !snapshot?.build;
+  ($('step-line') as HTMLButtonElement).disabled = step.disabled;
   editor.disabled = running;
 }
 
@@ -191,10 +201,14 @@ function buildDevices() {
   }
 }
 
-function loadProgram() {
+function loadProgram(text = editor.value, build?: Build, autoRun = false, show = true, reset = false) {
+  if (running) return;
+  let started = false;
   try {
-    lineAddresses = [];
-    const assembled = assemble(editor.value, cpu.encode, lineAddresses);
+    const ranges: LineAddresses = [];
+    const assembled = assemble(text, cpu.encode, ranges);
+    if (text === editor.value) lineAddresses = ranges;
+    started = true;
     const { words } = assembled;
     cpu.reset();
     if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
@@ -207,14 +221,28 @@ function loadProgram() {
       }
       if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler)) throw new Error('Could not configure interrupt handler.');
     }
+    if (build?.analysis) {
+      const symbols = new Map(assembled.symbols);
+      for (const [name,fn] of build.analysis.functions) symbols.set(name.toUpperCase(),fn.entry);
+      for (const [name,port] of build.analysis.ports) symbols.set(name.toUpperCase(),port.address);
+      assembled.symbols = symbols;
+    }
     inspector?.load(assembled);
     devices = assembled.devices;
     buildDevices();
     length = words.length;
     ready = true;
     loaded = true;
+    snapshot = {text, build};
+    ui?.snapshot(text, ranges, build, reset);
+    if (show) $('tab-debugger').click();
     render(length ? `Loaded ${length} word(s).` : 'Program is empty.');
+    if (autoRun && length) run.click();
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    $('asm-status').classList.toggle('error',true);
+    $('asm-status').textContent = message;
+    if (!started && snapshot) return;
     ready = false;
     loaded = false;
     inspector?.load();
@@ -267,6 +295,7 @@ loadSlot.addEventListener('click', () => {
 function bindTabs(selector: string, onSelect?: (tab: HTMLButtonElement) => void) {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(selector)];
   function select(tab: HTMLButtonElement) {
+    if (tab.disabled) return;
     for (const item of tabs) {
       const selected = item === tab;
       item.setAttribute('aria-selected', String(selected));
@@ -290,40 +319,68 @@ function bindTabs(selector: string, onSelect?: (tab: HTMLButtonElement) => void)
   }
 }
 bindTabs('.reference-tabs [role="tab"]');
-bindTabs('.pane-tabs [role="tab"]', () => {
+bindTabs('.pane-tabs [role="tab"]', tab => {
+  ui?.workspaceChanged(tab.id);
+  if (tab.id === 'tab-reference') updateLines();
   $('side-pane').scrollTop = 0;
   inspector?.refresh();
 });
-bindTabs('.viewer-tabs [role="tab"]', () => inspector?.refresh());
+bindTabs('.viewer-tabs [role="tab"]', () => { inspector?.refresh(); ui?.trace(); });
 
-load.addEventListener('click', loadProgram);
+load.addEventListener('click', () => loadProgram(editor.value,ui?.compiled()));
+$('asm-run').addEventListener('click', () => loadProgram(editor.value,ui?.compiled(),true));
+$('reset').addEventListener('click', () => {
+  if (snapshot) loadProgram(snapshot.text,snapshot.build,false,true,true);
+});
 editor.addEventListener('input', () => {
   try { storage?.saveDraft(editor.value); $('storage-status').textContent = ''; } catch (_) { $('storage-status').textContent = 'Could not save draft in browser storage.'; }
-  ready = false;
-  loaded = false;
-  inspector?.load();
-  lineAddresses = [];
-  devices = [];
-  buildDevices();
-  try { assemble(editor.value, cpu.encode, lineAddresses); } catch (_) { /* Keep addresses through the last valid line. */ }
-  render('Program changed. Load it before executing.');
+  checkAssembly();
 });
+function checkAssembly() {
+  lineAddresses = [];
+  const info = $('asm-status');
+  try {
+    const draft = assemble(editor.value, cpu.encode, lineAddresses);
+    info.textContent = 'Assembled · ' + draft.words.length + ' words';
+    info.classList.toggle('error',false);
+  } catch (error) {
+    info.textContent = error instanceof Error ? error.message : String(error);
+    info.classList.toggle('error',true);
+  }
+  updateLines();
+}
 editor.addEventListener('scroll', syncScroll);
 step.addEventListener('click', () => render(executeOne()));
 stop.addEventListener('click', () => { running = false; render('Stopped.'); });
-run.addEventListener('click', () => {
+function execute(lineStep: boolean) {
+  if (running || !ready) return;
+  const session = ++runId;
+  const initial = snapshot?.build?.locations[cpu.pc()]?.line;
+  let steps = 0;
   running = true;
   render('Running…');
   function batch() {
-    if (!running) return;
+    if (!running || session !== runId) return;
     let message = '';
-    for (let i = 0; i < 256 && running && ready && (cpu.pc() >>> 0) < length; i++) message = executeOne();
-    if (running && ready && (cpu.pc() >>> 0) < length) { render('Running…'); return setTimeout(batch, 0); }
+    for (let i=0;i<256;i++) {
+      const pc = cpu.pc()>>>0;
+      if (steps && ui?.breaks.has(pc)) { message = 'Breakpoint at ' + pc + '.'; break; }
+      if (lineStep && steps && (snapshot?.build?.locations[pc]?.line !== initial || steps >= 10000)) {
+        message = steps >= 10000 ? 'Paused after 10,000 instructions on one line.' : 'Stepped one source line.';
+        break;
+      }
+      message = executeOne();
+      steps++;
+      if (!ready || (cpu.pc()>>>0) >= length) break;
+      if (i===255) { render('Running…'); setTimeout(batch,0); return; }
+    }
     running = false;
     render(message);
   }
-  setTimeout(batch, 0);
-});
+  setTimeout(batch,0);
+}
+run.addEventListener('click', () => execute(false));
+$('step-line').addEventListener('click', () => execute(true));
 
 try {
   // Match the module's release version so cached WASM cannot outlive its JS.
@@ -333,7 +390,19 @@ try {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   cpu = await instantiateCpu(await response.arrayBuffer());
   inspector = createDebugger(cpu);
-  loadProgram();
+  if (document.getElementById('source')) {
+    ui = studio(cpu,loadProgram,() => inspector?.refresh());
+    $(ui.initial === 'tab-code' ? 'tab-code' : 'tab-reference').click();
+  }
+  const initial = ui?.initial === 'tab-code' ? ui.sourceBuild() : undefined;
+  if (initial?.program) {
+    checkAssembly();
+    loadProgram(initial.assembly!,initial,false,false);
+  } else {
+    loadProgram(editor.value,undefined,false,false);
+    if (snapshot) $('asm-status').textContent = 'Assembled · ' + length + ' words';
+  }
 } catch (error) {
   status.textContent = `Could not load the CPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;
+  $('asm-status').textContent = $('compiler-status').textContent = status.textContent;
 }

@@ -16,6 +16,41 @@ mov [100], b
 halt
 ```
 
+## Source workspace
+
+**Code** compiles a single source file as you type. Inspect tokens, an expandable AST, types and frame allocations, assembly, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as assembly** copies the generated listing into the independent assembly draft after confirming replacement.
+
+```rust
+io key: textin = textin(on_key);
+io display: textout = textout(32);
+io button: switch = switch(_);
+io light: lamp;
+
+fn on_key() {
+    *display = *key;
+}
+
+fn main() {
+    loop { *light = *button; }
+}
+```
+
+- Declare IO first. Allocation proceeds down from 31744 in word units. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. This example echoes printable characters. A newline faults on the display.
+- Define `fn main() -> ()`. Omitting the return type means unit. Use `uint`, `*uint` and further pointer levels. Variables are mutable and may infer their type. A final expression without a semicolon supplies the value of a block. Explicit `return value;`, `if` and `else`, `while`, `loop`, `break;` and `continue;` are supported.
+- Arithmetic wraps at 32 bits. Use decimal, hexadecimal or binary integers. Comparisons and logical operations yield 0 or 1. Nonzero is true. `&&` and `||` short circuit. Use `&x` for a local’s address, `*p` for dereferencing, and `1000 as *uint` for a raw address. Pointers are unchecked. Keep local addresses within their lifetimes. Direct IO access is checked statically and indirect access can fault at runtime.
+- Arguments evaluate left to right. The first three travel in A, B and C. The fourth starts at [F + 2]. The caller removes stack arguments. Results use A. D, E and F are preserved. [F] stores the caller’s F and [F + 1] holds the return PC. Register arguments spill to fixed frame slots followed by locals at negative offsets. Generated names use `fn_` for functions. Global declarations must have unique names ignoring case.
+
+**Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
+
+The two drafts and pane split persist locally. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
+
+### Planned work
+
+- Rename the language, assembly and CPU to Ember, EmberASM and EmberCPU.
+- Explore multiple source files, followed by shared program and library storage with uploads restricted to authorized GitHub identities.
+- Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
+- Add boolean, ASCII character and signed integer types, then user-defined structs and associated functions.
+
 ## Instructions
 
 | Mnemonic | Syntax | Effect |
@@ -94,7 +129,7 @@ halt
 
 ## Debugger
 
-Load a program and open **Debugger** beside **Reference** to see the registers and flags while stepping or running.
+Load a program and open **Debugger** beside **Assembly** to see the registers and flags while stepping or running.
 
 - **Memory** shows decimal row addresses. Add the column offset to get the word address. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
 - **Stack** shows the reserved words from 31744 to 32767 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 32768.

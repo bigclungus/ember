@@ -62,7 +62,7 @@ async function page(entry = `./app.js?instance=${serial++}`) {
   const viewers = group(['memory', 'stack']);
   Object.assign(globalThis, {
     document: {
-      getElementById: get, querySelector: () => get('editor-shell'),
+      getElementById: (id: string) => id === 'source' ? null : get(id), querySelector: () => get('editor-shell'),
       querySelectorAll: (selector: string) => selector.startsWith('.pane-') ? panes : selector.startsWith('.viewer-') ? viewers : tabs, createElement: (tag: string) => new Element('', tag),
     },
     window: { localStorage, innerHeight: 800 },
@@ -238,7 +238,8 @@ test('gutter switches between source lines and addresses without resetting the C
   get('program').value = 'nop\n; comment\ninvalid';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
-  assert.match(get('status').textContent, /Line 3/);
+  assert.match(get('asm-status').textContent, /Line 3/);
+  assert.equal(get('pc').textContent, '0', 'invalid assembly preserves the running snapshot');
   assert.deepEqual(labels(), ['1','2','3']);
 });
 
