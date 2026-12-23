@@ -1,3 +1,5 @@
+//! EmberCPU, a word-addressed 32-bit processor for EmberASM programs.
+
 use std::sync::Arc;
 use std::collections::BTreeMap;
 

@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "toy-cpu"
+name = "ember-cpu"
 version = "0.1.0"
 
 [[package]]
-name = "toy-cpu-web"
+name = "ember-cpu-web"
 version = "0.1.0"
 dependencies = [
- "toy-cpu",
+ "ember-cpu",
 ]

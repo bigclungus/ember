@@ -1,3 +1,4 @@
+import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
 import { compile, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
@@ -13,10 +14,10 @@ function create<K extends keyof HTMLElementTagNameMap>(tag: K, content = '', cls
   return item;
 }
 function read(key: string) {
-  try { return localStorage.getItem('toy-cpu.' + key); } catch { return null; }
+  try { return readSetting(localStorage, key); } catch { return null; }
 }
 function save(key: string, value: string) {
-  try { localStorage.setItem('toy-cpu.' + key, value); return true; } catch { return false; }
+  try { writeSetting(localStorage, key, value); return true; } catch { return false; }
 }
 
 export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boolean) => void, refresh: () => void) {
@@ -103,7 +104,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         if (['Block','Function','Let','Parameter','IO','Discard'].includes(expr.kind)) continue;
         row(stage,expr,t,b.source.slice(expr.start,expr.end).split('\n')[0]);
       }
-    } else if (activeStage === 'Assembly' && b.assembly) {
+    } else if (activeStage === 'EmberASM' && b.assembly) {
       b.assembly.split('\n').forEach((line,i) => row(stage,b.lines[i],String(b.addresses[i]?.start ?? ''),line));
     } else if (activeStage === 'Machine' && b.program) {
       b.program.words.forEach((word,i) => row(stage,b.locations[i],String(i),'0x' + (word>>>0).toString(16).padStart(8,'0') + '   ' + (word>>>0)));
@@ -178,11 +179,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   button('transfer').onclick = () => {
     if (source.value !== current.source) update();
     if (!current.program) return;
-    if (asm.value && asm.value !== current.assembly && !confirm('Replace the assembly draft with compiled code? Save your edits to a slot first to keep them.')) return;
+    if (asm.value && asm.value !== current.assembly && !confirm('Replace your EmberASM draft with the compiled program? Save your edits to a slot first to keep them.')) return;
     asm.value = current.assembly!;
     asm.dispatchEvent(new Event('input'));
     transferred = current;
-    get('asm-status').textContent = 'Linked to source · Editing assembly removes source mappings.';
+    get('asm-status').textContent = 'Linked to Ember source · Editing EmberASM removes source mappings.';
     get('tab-reference').click();
   };
   asm.addEventListener('input', () => { transferred = undefined; });
@@ -221,7 +222,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     get('asm-work').hidden = id !== 'tab-reference';
     get('runtime').hidden = id !== 'tab-debugger';
     button('primary').textContent = id === 'tab-debugger' ? 'Program & IO' : 'Editor';
-    button('secondary').textContent = id === 'tab-debugger' ? 'CPU' : id === 'tab-code' ? 'Compiler' : 'Reference';
+    button('secondary').textContent = id === 'tab-debugger' ? 'EmberCPU' : id === 'tab-code' ? 'Compiler' : 'Reference';
     mobile(false);
     if (id !== 'tab-debugger') save('workspace',id);
     if (id === 'tab-debugger') { activeRow?.classList.remove('active'); activeRow = undefined; trace(); }
@@ -316,7 +317,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         f = parent;
       }
     }
-    const text = rows.join('\n') || (functions ? 'No active source frame at this instruction.' : 'Load a compiled source program to see locals.');
+    const text = rows.join('\n') || (functions ? 'No active source frame at this instruction.' : 'Load a compiled Ember program to see locals.');
     if (locals.textContent !== text) locals.textContent = text;
   }
   return {

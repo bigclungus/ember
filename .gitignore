@@ -1,6 +1,6 @@
 /target
 /web/target
-/web/toy_cpu_web.wasm
+/web/*_cpu_web.wasm
 
 /node_modules/
 /build/

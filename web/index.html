@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Toy CPU</title>
+  <title>Ember · EmberASM &amp; EmberCPU</title>
+  <meta name="description" content="Write Ember, inspect the generated EmberASM and step through programs on EmberCPU.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main>
     <header class="page-header">
-      <h1>Toy CPU</h1>
+      <h1>Ember</h1>
         <div class="pane-tabs" role="tablist" aria-label="Workspace">
           <button type="button" role="tab" id="tab-code" aria-selected="false" aria-controls="panel-code" tabindex="-1">Code</button>
-          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">Assembly</button>
+          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">EmberASM</button>
           <button type="button" role="tab" id="tab-debugger" aria-selected="false" aria-controls="panel-debugger" tabindex="-1">Debugger</button>
         </div>
       <div id="mobile-toggle"><button id="primary">Editor</button><button id="secondary">Inspect</button></div>
@@ -22,14 +23,14 @@
       <section id="work">
         <div id="source-work" hidden>
           <div class="toolbar">
-            <strong>Source</strong>
-            <button id="transfer">Edit as assembly</button>
+            <strong>Ember</strong>
+            <button id="transfer">Edit as EmberASM</button>
             <button id="source-debug">Debug</button>
             <button id="source-run" class="accent">▶ Run</button>
           </div>
           <div class="source-shell">
             <div class="source-gutter"><div id="numbers"></div></div>
-            <textarea id="source" aria-label="Source code" spellcheck="false" wrap="off">io success: lamp;
+            <textarea id="source" aria-label="Ember source code" spellcheck="false" wrap="off">io success: lamp;
 
 fn factorial(n: uint) -> uint {
   if n &lt;= 1 {
@@ -47,7 +48,7 @@ fn main() -> () {
           </div>
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
-            <summary>Language quick reference</summary>
+            <summary>Ember quick reference</summary>
             <p>Start with IO, then define functions including <code>fn main() {}</code>. Values are unsigned 32-bit words or word pointers. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);
@@ -68,7 +69,7 @@ fn main() {
           <div class="toolbar">
       <div class="gutter-mode" role="group" aria-label="Gutter numbering">
         <span>Gutter</span>
-        <label title="Source line numbers, starting at 1">
+        <label title="EmberASM line numbers, starting at 1">
           <input type="radio" name="gutter-mode" id="line-numbers" checked>Lines
         </label>
         <label title="Word addresses matching the PC, starting at 0">
@@ -83,7 +84,7 @@ fn main() {
           <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
           <div class="editor-area">
             <div class="highlights-clip" aria-hidden="true"><div id="highlights"></div></div>
-            <textarea id="program" aria-label="Assembly program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1 at address 100
+            <textarea id="program" aria-label="EmberASM program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1 at address 100
 @pp:define count, 5
 mov a, %count
 mov b, 0
@@ -106,6 +107,7 @@ halt</textarea>
         </div>
         <div id="runtime" hidden>
           <div class="toolbar" id="run-tools">
+            <strong>EmberCPU</strong>
             <button id="reset">Reset</button>
             <button id="step" disabled>Step</button>
             <button id="step-line" disabled>Step line</button>
@@ -113,12 +115,12 @@ halt</textarea>
             <button id="stop" disabled>Stop</button>
           </div>
           <div class="toolbar trace">
-            <button id="show-source">Source</button>
-            <button id="show-asm">Assembly</button>
+            <button id="show-source">Ember</button>
+            <button id="show-asm">EmberASM</button>
             <span id="trace-info"></span>
           </div>
           <div id="listing" tabindex="0" aria-label="Loaded program"></div>
-          <p id="status" role="status" aria-live="polite">Loading CPU…</p>
+          <p id="status" role="status" aria-live="polite">Loading EmberCPU…</p>
           <div class="tip">Click an executable row to toggle a breakpoint.</div>
           <h3>I/O devices</h3>
         <div id="devices">No I/O devices declared.</div>
@@ -128,12 +130,12 @@ halt</textarea>
       <aside id="side-pane" aria-label="Tools">
         <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
           <div class="stage-tabs" aria-label="Compiler stage">
-            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Assembly</button><button>Machine</button>
+            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>EmberASM</button><button>Machine</button>
           </div>
           <div id="stage"></div>
         </div>
         <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
-        <div class="reference-tabs" role="tablist" aria-label="Reference tables">
+        <div class="reference-tabs" role="tablist" aria-label="EmberASM reference">
           <button type="button" role="tab" id="tab-instructions" aria-selected="true" aria-controls="panel-instructions">Instructions</button>
           <button type="button" role="tab" id="tab-directives" aria-selected="false" aria-controls="panel-directives" tabindex="-1">Directives</button>
           <button type="button" role="tab" id="tab-terms" aria-selected="false" aria-controls="panel-terms" tabindex="-1">Terms</button>
@@ -222,7 +224,7 @@ halt</textarea>
         </div>
         </div>
         <div id="panel-debugger" role="tabpanel" aria-labelledby="tab-debugger" hidden>
-          <dl class="cpu-state" aria-label="Registers">
+          <dl class="cpu-state" aria-label="EmberCPU registers">
             <div><dt>A</dt><dd id="a">0</dd></div>
             <div><dt>B</dt><dd id="b">0</dd></div>
             <div><dt>C</dt><dd id="c">0</dd></div>
@@ -239,7 +241,7 @@ halt</textarea>
             <span id="flag-overflow">Overflow</span>
             <span id="flag-interrupt">Interrupts</span>
           </div>
-          <div class="viewer-tabs" role="tablist" aria-label="Debugger views">
+          <div class="viewer-tabs" role="tablist" aria-label="EmberCPU debugger views">
           <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory">Memory</button>
           <button type="button" role="tab" id="tab-stack" aria-selected="false" aria-controls="panel-stack" tabindex="-1">Stack</button>
           <button type="button" role="tab" id="tab-locals" aria-selected="false" aria-controls="panel-locals" tabindex="-1">Locals</button>
@@ -248,7 +250,7 @@ halt</textarea>
           <div id="debug-content">
           <div id="panel-memory" role="tabpanel" aria-labelledby="tab-memory">
             <div class="viewer-tools">
-              <label>Format <select id="memory-format" aria-label="Memory format"><option>DEC</option><option>HEX</option><option>ASCII</option><option>ASM</option></select></label>
+              <label>Format <select id="memory-format" aria-label="Memory format"><option>DEC</option><option>HEX</option><option>ASCII</option><option value="ASM">EmberASM</option></select></label>
               <label>Rows <select id="memory-rows" aria-label="Memory rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
               <label class="follow"><input type="checkbox" id="memory-follow"> Follow PC</label>
             </div>
@@ -265,7 +267,7 @@ halt</textarea>
           </div>
           <div id="panel-stack" role="tabpanel" aria-labelledby="tab-stack" hidden>
             <div class="viewer-tools">
-              <label>Format <select id="stack-format" aria-label="Stack format"><option>DEC</option><option>HEX</option><option>ASCII</option><option>ASM</option></select></label>
+              <label>Format <select id="stack-format" aria-label="Stack format"><option>DEC</option><option>HEX</option><option>ASCII</option><option value="ASM">EmberASM</option></select></label>
               <label>Rows <select id="stack-rows" aria-label="Stack rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
               <label class="follow"><input type="checkbox" id="stack-follow" checked> Follow SP</label>
             </div>
@@ -288,7 +290,7 @@ halt</textarea>
                 <div><dt>DEC</dt><dd id="selected-dec"></dd></div>
                 <div><dt>HEX</dt><dd id="selected-hex"></dd></div>
                 <div><dt>ASCII</dt><dd id="selected-ascii"></dd></div>
-                <div><dt>ASM</dt><dd id="selected-asm"></dd></div>
+                <div><dt>EmberASM</dt><dd id="selected-asm"></dd></div>
               </dl>
             </section>
           </div>

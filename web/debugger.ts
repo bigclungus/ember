@@ -1,3 +1,4 @@
+import { readSetting, writeSetting } from './program-storage.js';
 import { disassemble, type Device, type Program } from './assembler.js';
 import type { Cpu } from './cpu.js';
 
@@ -84,9 +85,9 @@ export function createDebugger(cpu: Cpu) {
     const follow = element<HTMLInputElement>(id + '-follow');
     const input = element<HTMLInputElement>(stack ? 'stack-address' : 'address');
     const error = element(id + '-error');
-    const key = 'toy-cpu.' + id + '.rows';
+    const key = id + '.rows';
     try {
-      const saved = window.localStorage.getItem(key);
+      const saved = readSetting(window.localStorage, key);
       if (saved && Array.from(rows.options).some(o => o.value === saved)) rows.value = saved;
     } catch { /* Auto sizing works without storage. */ }
 
@@ -253,7 +254,7 @@ export function createDebugger(cpu: Cpu) {
     follow.addEventListener('change', draw);
     format.addEventListener('change', () => { pendingJump = true; draw(); });
     rows.addEventListener('change', () => {
-      try { window.localStorage.setItem(key, rows.value); } catch { /* Session only. */ }
+      try { writeSetting(window.localStorage, key, rows.value); } catch { /* Session only. */ }
       draw();
     });
     grid.addEventListener('scroll', paint);

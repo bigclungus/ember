@@ -14,7 +14,7 @@ const files: Record<string, [string, string]> = {
   '/assembler.js': ['assembler.js', 'text/javascript; charset=utf-8'],
   '/program-storage.js': ['program-storage.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/toy_cpu_web.wasm': ['toy_cpu_web.wasm', 'application/wasm'],
+  '/ember_cpu_web.wasm': ['ember_cpu_web.wasm', 'application/wasm'],
 };
 
 http.createServer(async (req, res) => {

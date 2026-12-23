@@ -1,6 +1,6 @@
-//! WebAssembly execution session around the CPU library.
+//! WebAssembly execution session around the EmberCPU library.
 use std::cell::RefCell;
-use toy_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_WORDS, STACK_BOTTOM};
+use ember_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_WORDS, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -211,7 +211,7 @@ mod tests {
         for _ in 0..5 { assert_eq!(s.step(), 1); }
         assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(true)));
         assert_eq!((s.cpu.c, s.cpu.pc), (1, 5));
-        assert_eq!(s.cpu.memory.read(100), Err(toy_cpu::MemoryAccessError { address: 100 }));
+        assert_eq!(s.cpu.memory.read(100), Err(ember_cpu::MemoryAccessError { address: 100 }));
         assert!(s.cpu.memory.write(100, 0).is_ok());
         assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
         s.cpu.pc = 4;

@@ -1,4 +1,4 @@
-use toy_cpu::*;
+use ember_cpu::*;
 
 fn stack() -> Cpu {
     let mut c = Cpu::default();

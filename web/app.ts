@@ -2,7 +2,7 @@ import { studio } from './studio.js';
 import type { Build } from './compiler.js';
 import { createDebugger } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
-import { programStorage } from './program-storage.js';
+import { programStorage, readSetting, writeSetting } from './program-storage.js';
 import { instantiateCpu, type Cpu } from './cpu.js';
 
 function $(id: string): HTMLElement {
@@ -47,9 +47,9 @@ const highlights = $('highlights');
 
 const lineNumbers = field('line-numbers', 'input');
 const instructionNumbers = field('instruction-numbers', 'input');
-const gutterKey = 'toy-cpu.gutter';
+const gutterKey = 'gutter';
 try {
-  if (window.localStorage.getItem(gutterKey) === 'instructions') instructionNumbers.checked = true;
+  if (readSetting(window.localStorage, gutterKey) === 'instructions') instructionNumbers.checked = true;
 } catch { /* Use the default when storage is unavailable. */ }
 
 function updateLines() {
@@ -80,7 +80,7 @@ for (const option of [lineNumbers, instructionNumbers]) {
   option.addEventListener('change', () => {
     updateLines();
     try {
-      window.localStorage.setItem(gutterKey, instructionNumbers.checked ? 'instructions' : 'lines');
+      writeSetting(window.localStorage, gutterKey, instructionNumbers.checked ? 'instructions' : 'lines');
     } catch { /* Switching still works for this page. */ }
   });
 }
@@ -257,7 +257,7 @@ function executeOne() {
   if (result === 12) { ready = false; return 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
-  if (result === 10) { ready = false; return 'Division by zero. CPU state unchanged.'; }
+  if (result === 10) { ready = false; return 'Division by zero. EmberCPU state unchanged.'; }
   if (result === 11) { ready = false; return 'IRET outside an interrupt handler.'; }
   const stackErrors: Partial<Record<number, string>> = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
   if (stackErrors[result]) { ready = false; return stackErrors[result]; }
@@ -384,7 +384,7 @@ $('step-line').addEventListener('click', () => execute(true));
 
 try {
   // Match the module's release version so cached WASM cannot outlive its JS.
-  const wasmUrl = new URL('toy_cpu_web.wasm', import.meta.url);
+  const wasmUrl = new URL('ember_cpu_web.wasm', import.meta.url);
   wasmUrl.search = new URL(import.meta.url).search;
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -403,6 +403,6 @@ try {
     if (snapshot) $('asm-status').textContent = 'Assembled · ' + length + ' words';
   }
 } catch (error) {
-  status.textContent = `Could not load the CPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;
+  status.textContent = `Could not load EmberCPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;
   $('asm-status').textContent = $('compiler-status').textContent = status.textContent;
 }

@@ -5,7 +5,7 @@ import { assemble } from './assembler.js';
 import { instantiateCpu } from './cpu.js';
 
 test('HALT assembles, stops WASM execution and interrupts, and reset allows a fresh run', async () => {
-  const cpu = await instantiateCpu(await readFile(new URL('./toy_cpu_web.wasm', import.meta.url)));
+  const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
   const source = `@io:switch button, 100, handler
 @conf:stack
 ENABLEINT

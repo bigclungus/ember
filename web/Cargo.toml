@@ -1,5 +1,5 @@
 [package]
-name = "toy-cpu-web"
+name = "ember-cpu-web"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,4 +8,4 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-toy-cpu = { path = ".." }
+ember-cpu = { path = ".." }

@@ -1,4 +1,4 @@
-use toy_cpu::{Cpu, Device, EncodedInstruction as I, Instruction, InstructionExecutionError as E, INTERRUPT_FLAG, STACK_BOTTOM, STACK_TOP};
+use ember_cpu::{Cpu, Device, EncodedInstruction as I, Instruction, InstructionExecutionError as E, INTERRUPT_FLAG, STACK_BOTTOM, STACK_TOP};
 
 fn cpu() -> Cpu {
     let mut c = Cpu::default();

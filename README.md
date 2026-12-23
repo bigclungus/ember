@@ -1,6 +1,8 @@
-# Toy CPU
+# Ember
 
-A 32-bit Rust CPU with six general-purpose registers, a status register, a program counter, a stack pointer and unified word-addressed memory. Try the [browser interface](https://apps.clung.us/toy-cpu/).
+[Open Ember](https://apps.clung.us/ember/) to write a program, inspect its compilation to EmberASM, and step through it on EmberCPU. The 32-bit processor is written in Rust and has six general-purpose registers, a status register, a program counter, a stack pointer and unified word-addressed memory.
+
+## EmberASM example
 
 ```asm
 ; Sum 5 + 4 + 3 + 2 + 1 at address 100
@@ -16,11 +18,11 @@ mov [100], b
 halt
 ```
 
-## Source workspace
+## Ember source workspace
 
-**Code** compiles a single source file as you type. Inspect tokens, an expandable AST, types and frame allocations, assembly, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as assembly** copies the generated listing into the independent assembly draft after confirming replacement.
+**Code** compiles a single Ember source file as you type. Inspect tokens, an expandable AST, types and frame allocations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
 
-```rust
+```ember
 io key: textin = textin(on_key);
 io display: textout = textout(32);
 io button: switch = switch(_);
@@ -42,11 +44,10 @@ fn main() {
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
 
-The two drafts and pane split persist locally. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
+The two drafts and pane split persist locally. Ember reads previous drafts, slots and display preferences on the same browser and origin. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
 
 ### Planned work
 
-- Rename the language, assembly and CPU to Ember, EmberASM and EmberCPU.
 - Explore multiple source files, followed by shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
 - Add boolean, ASCII character and signed integer types, then user-defined structs and associated functions.
@@ -129,7 +130,7 @@ The two drafts and pane split persist locally. Symbols, source mappings and brea
 
 ## Debugger
 
-Load a program and open **Debugger** beside **Assembly** to see the registers and flags while stepping or running.
+Load a program and open **Debugger** beside **EmberASM** to see the registers and flags while stepping or running.
 
 - **Memory** shows decimal row addresses. Add the column offset to get the word address. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
 - **Stack** shows the reserved words from 31744 to 32767 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 32768.
@@ -137,7 +138,7 @@ Load a program and open **Debugger** beside **Assembly** to see the registers an
 - Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
 - Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.
 
-## Encoding
+## EmberCPU encoding
 
 Each instruction occupies one 32-bit word. The low byte selects the opcode.
 Register IDs 0 through 8 denote A, B, C, S, PC, SP, D, E and F in that order.
@@ -185,4 +186,6 @@ pnpm test
 
 `pnpm test` rebuilds first and runs the compiled tests in Node against
 the same modules and WASM used by the page. On the Clungus host, publish
-a successful build with `clungus-app publish toy-cpu dist`.
+a successful build with `clungus-app publish ember dist`.
+
+The Rust crates are `ember-cpu` and `ember-cpu-web`. The latter builds `ember_cpu_web.wasm`. The old address uses a separate redirect in `deploy/legacy`, published with `clungus-app publish toy-cpu deploy/legacy` after verifying Ember. Ordinary releases only need to publish `ember`.

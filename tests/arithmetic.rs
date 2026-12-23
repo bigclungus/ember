@@ -1,4 +1,4 @@
-use toy_cpu::*;
+use ember_cpu::*;
 
 fn binary(opcode: u8, dst: Register, src: Register) -> EncodedInstruction {
     EncodedInstruction::decode(opcode as u32 | (dst as u32) << 8 | (src as u32) << 12).unwrap()

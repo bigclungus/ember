@@ -1,4 +1,4 @@
-use toy_cpu::{Cpu, DecodeError, Device, EncodedInstruction, Instruction, INTERRUPT_FLAG};
+use ember_cpu::{Cpu, DecodeError, Device, EncodedInstruction, Instruction, INTERRUPT_FLAG};
 
 #[test]
 fn halt_is_terminal_and_interrupts_cannot_wake_it() {

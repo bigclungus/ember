@@ -40,7 +40,7 @@ export async function instantiateCpu(bytes: BufferSource): Promise<Cpu> {
   for (const [name, count] of Object.entries(arities)) {
     const fn = instance.exports[name];
     if (typeof fn !== 'function' || fn.length !== count) {
-      throw new Error(`Incompatible CPU module, expected ${name} with ${count} arguments`);
+      throw new Error(`Incompatible EmberCPU module, expected ${name} with ${count} arguments`);
     }
   }
   return instance.exports as WebAssembly.Exports & Cpu;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { assemble } from './assembler.js';
 
-const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
+const bytes = await readFile(new URL('./ember_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
 function load(source: string) {
   const program = assemble(source, cpu.encode);

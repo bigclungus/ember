@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { assemble } from './assembler.js';
 
-const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
+const bytes = await readFile(new URL('./ember_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
 const kinds = { lamp: 1, switch: 2, textout: 3, textin: 4 };
 function load(source: string) {

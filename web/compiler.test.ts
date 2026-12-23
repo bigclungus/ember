@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { instantiateCpu } from './cpu.js';
 import { compile } from './compiler.js';
 
-const cpu = await instantiateCpu(await readFile(new URL('./toy_cpu_web.wasm', import.meta.url)));
+const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
 function load(source: string) {
   const result = compile(source, cpu.encode);
   assert.ok(result.program, result.error?.message);

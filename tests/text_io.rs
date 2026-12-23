@@ -1,4 +1,4 @@
-use toy_cpu::{Cpu, Device, Instruction, Load, Memory, Register, Store};
+use ember_cpu::{Cpu, Device, Instruction, Load, Memory, Register, Store};
 
 #[test]
 fn single_character_input_drops_new_and_consumes_atomically() {
