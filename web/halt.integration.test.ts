@@ -7,14 +7,14 @@ import { instantiateCpu } from './cpu.js';
 test('HALT assembles, stops WASM execution and interrupts, and reset allows a fresh run', async () => {
   const cpu = await instantiateCpu(await readFile(new URL('./toy_cpu_web.wasm', import.meta.url)));
   const source = `@io:switch button, 100, handler
-@asm:stack
+@conf:stack
 ENABLEINT
 halt
-MOVI A, 99
-handler: MOVI B, 7
+MOV A, 99
+handler: MOV B, 7
 IRET`;
   const program = assemble(source, cpu.encode);
-  assert.deepEqual(program.words.slice(0, 3), [28, 31, 2 | (99 << 10)]);
+  assert.deepEqual(program.words.slice(0, 3), [28, 31, 2 | (99 << 12)]);
   assert.throws(() => assemble('HALT A', cpu.encode), /takes no operands/);
   assert.equal(cpu.encode(31, 1, 0), 0);
   assert.equal(cpu.valid_instruction(31), 1);

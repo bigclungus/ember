@@ -1,64 +1,94 @@
 use toy_cpu::*;
 
 fn binary(opcode: u8, dst: Register, src: Register) -> EncodedInstruction {
-    match opcode {
-        22 => EncodedInstruction::Multiply(Multiply { dst, src }),
-        23 => EncodedInstruction::Divide(Divide { dst, src }),
-        24 => EncodedInstruction::ShiftLeft(ShiftLeft { dst, src }),
-        25 => EncodedInstruction::ShiftRight(ShiftRight { dst, src }),
-        26 => EncodedInstruction::RotateLeft(RotateLeft { dst, src }),
-        27 => EncodedInstruction::RotateRight(RotateRight { dst, src }),
-        _ => panic!("bad opcode"),
-    }
+    EncodedInstruction::decode(opcode as u32 | (dst as u32) << 8 | (src as u32) << 12).unwrap()
 }
 
 #[test]
 fn new_encodings_roundtrip_all_registers_and_reject_bad_fields() {
     use Register::*;
     for op in 22..=27 {
-        for dst in [A, B, C, S, PC, SP] {
-            for src in [A, B, C, S, PC, SP] {
+        for dst in [A, B, C, S, PC, SP, D, E, F] {
+            for src in [A, B, C, S, PC, SP, D, E, F] {
                 let instruction = binary(op, dst, src);
                 let word = instruction.encode().unwrap();
                 assert_eq!(EncodedInstruction::decode(word), Ok(instruction));
-                assert_eq!(EncodedInstruction::decode(word | (1 << 14)), Err(DecodeError::ReservedBits));
+                assert_eq!(EncodedInstruction::decode(word | (1 << 16)), Err(DecodeError::ReservedBits));
             }
         }
-        assert_eq!(EncodedInstruction::decode(op as u32 | 2 << 8 | 1 << 12), Err(DecodeError::InvalidRegister));
-        assert_eq!(EncodedInstruction::decode(op as u32 | 3 << 10 | 1 << 13), Err(DecodeError::InvalidRegister));
+        assert_eq!(EncodedInstruction::decode(op as u32 | 9 << 8), Err(DecodeError::InvalidRegister));
+        assert_eq!(EncodedInstruction::decode(op as u32 | 9 << 12), Err(DecodeError::InvalidRegister));
     }
-    // Existing wire encodings stay unchanged.
-    assert_eq!(EncodedInstruction::Add(Add { dst: B, src: C }).encode(), Ok(4 | 1 << 8 | 2 << 10));
-    assert_eq!(EncodedInstruction::MoveImmediate(MoveImmediate { dst: A, value: 0x3f_ffff }).encode(), Ok(2 | 0x3f_ffff << 10));
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Add, dst: B, src: Operand::Register(C) }.encode(),
+        Ok(4 | 1 << 8 | 2 << 12)
+    );
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Move, dst: A, src: Operand::Immediate(0xf_ffff) }.encode(),
+        Ok(2 | 0xf_ffff << 12)
+    );
 }
 
 #[test]
 fn multiply_divide_results_faults_and_flags() {
     use Register::*;
     let cpu = Cpu { a: 21, b: 4, s: 0x83, pc: 9, ..Cpu::default() };
-    let result = Multiply { dst: A, src: B }.execute(&cpu).unwrap();
+    let result = EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(B) }
+        .execute(&cpu)
+        .unwrap();
     assert_eq!((result.a, result.s, result.pc), (84, 0x81, 10));
-    let result = Divide { dst: A, src: B }.execute(&cpu).unwrap();
+    let result = EncodedInstruction::Binary { op: Operation::Divide, dst: A, src: Operand::Register(B) }
+        .execute(&cpu)
+        .unwrap();
     assert_eq!((result.a, result.s, result.pc), (5, 0x81, 10));
-    let result = Multiply { dst: A, src: A }.execute(&cpu).unwrap();
+    let result = EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(A) }
+        .execute(&cpu)
+        .unwrap();
     assert_eq!(result.a, 441);
-    let result = Divide { dst: A, src: A }.execute(&cpu).unwrap();
+    let result = EncodedInstruction::Binary { op: Operation::Divide, dst: A, src: Operand::Register(A) }
+        .execute(&cpu)
+        .unwrap();
     assert_eq!(result.a, 1);
     let overflow = Cpu { a: u32::MAX, b: 2, s: 0x81, pc: 9, ..Cpu::default() };
-    let Err(InstructionExecutionError::ArithmeticOverflow(next)) = (Multiply { dst: A, src: B }).execute(&overflow) else { panic!("expected overflow"); };
-    assert_eq!((next.a, next.b, next.s, next.pc), (u32::MAX, 2, 0x83, 10));
+    let next = (EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(B) })
+        .execute(&overflow)
+        .unwrap();
+    assert_eq!((next.a, next.b, next.s, next.pc), (u32::MAX - 1, 2, 0x83, 10));
     assert_eq!(overflow.s, 0x81);
     let zero = Cpu { b: 0, ..cpu.clone() };
-    assert_eq!(Divide { dst: A, src: B }.execute(&zero), Err(InstructionExecutionError::DivisionByZero));
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Divide, dst: A, src: Operand::Register(B) }.execute(&zero),
+        Err(InstructionExecutionError::DivisionByZero)
+    );
     assert_eq!((zero.a, zero.s, zero.pc), (21, 0x83, 9));
     let s_dst = Cpu { s: 6, a: 2, ..Cpu::default() };
-    assert_eq!(Divide { dst: S, src: A }.execute(&s_dst).unwrap().s, 1);
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Divide, dst: S, src: Operand::Register(A) }
+            .execute(&s_dst)
+            .unwrap()
+            .s,
+        1
+    );
     let s_overflow = Cpu { s: u32::MAX - 2, a: 2, ..Cpu::default() };
-    let Err(InstructionExecutionError::ArithmeticOverflow(next)) = (Multiply { dst: S, src: A }).execute(&s_overflow) else { panic!("expected overflow"); };
-    assert_eq!(next.s, u32::MAX);
+    let next = (EncodedInstruction::Binary { op: Operation::Multiply, dst: S, src: Operand::Register(A) })
+        .execute(&s_overflow)
+        .unwrap();
+    assert_eq!(next.s, u32::MAX - 5);
     let pc = Cpu { pc: 10, a: 2, ..Cpu::default() };
-    assert_eq!(Divide { dst: PC, src: A }.execute(&pc).unwrap().pc, 6);
-    assert_eq!(Multiply { dst: SP, src: PC }.execute(&Cpu { sp: 3, ..pc }).unwrap().sp, 30);
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Divide, dst: PC, src: Operand::Register(A) }
+            .execute(&pc)
+            .unwrap()
+            .pc,
+        6
+    );
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::Multiply, dst: SP, src: Operand::Register(PC) }
+            .execute(&Cpu { sp: 3, ..pc })
+            .unwrap()
+            .sp,
+        30
+    );
 }
 
 #[test]
@@ -77,8 +107,32 @@ fn shifts_rotates_cover_edges_and_special_registers() {
         }
     }
     let cpu = Cpu { a: 1, s: 3, pc: 7, sp: 33, ..Cpu::default() };
-    assert_eq!(ShiftLeft { dst: S, src: A }.execute(&cpu).unwrap().s, 6);
-    assert_eq!(RotateLeft { dst: A, src: SP }.execute(&cpu).unwrap().a, 2);
-    assert_eq!(ShiftRight { dst: PC, src: A }.execute(&cpu).unwrap().pc, 4);
-    assert_eq!(ShiftLeft { dst: A, src: A }.execute(&cpu).unwrap().a, 2);
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::ShiftLeft, dst: S, src: Operand::Register(A) }
+            .execute(&cpu)
+            .unwrap()
+            .s,
+        6
+    );
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::RotateLeft, dst: A, src: Operand::Register(SP) }
+            .execute(&cpu)
+            .unwrap()
+            .a,
+        2
+    );
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::ShiftRight, dst: PC, src: Operand::Register(A) }
+            .execute(&cpu)
+            .unwrap()
+            .pc,
+        4
+    );
+    assert_eq!(
+        EncodedInstruction::Binary { op: Operation::ShiftLeft, dst: A, src: Operand::Register(A) }
+            .execute(&cpu)
+            .unwrap()
+            .a,
+        2
+    );
 }

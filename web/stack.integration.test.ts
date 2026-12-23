@@ -16,12 +16,12 @@ function load(source: string) {
 }
 
 test('assembled stack program executes nested calls and returns in the actual wasm', () => {
-  load(`@asm:stack
-MOVI A, 42
+  load(`@conf:stack
+MOV A, 42
 CALL first
 JMP end
 first: PUSH A
-MOVI A, 9
+MOV A, 9
 CALL second
 POP C
 RET
@@ -39,21 +39,21 @@ end: NOP`);
 });
 
 test('stack faults, invalid return and writable PC and SP through assembler', () => {
-  load('@asm:stack\nPOP PC');
+  load('@conf:stack\nPOP PC');
   const before = [cpu.pc(), cpu.register_sp(), cpu.register_s()];
   assert.equal(cpu.step(), 7);
   assert.deepEqual([cpu.pc(), cpu.register_sp(), cpu.register_s()], before);
   load('PUSH A');
   assert.equal(cpu.register_sp(), 0);
   assert.equal(cpu.step(), 5);
-  load('@asm:stack\nMOVI SP, 1\nPUSH PC');
+  load('@conf:stack\nMOV SP, 1\nPUSH PC');
   assert.equal(cpu.step(), 1);
   assert.equal(cpu.step(), 8);
   assert.equal(cpu.pc(), 1);
-  load('@asm:stack\nMOVI A, 32768\nPUSH A\nRET');
+  load('@conf:stack\nMOV A, 32768\nPUSH A\nRET');
   assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1);
   assert.equal(cpu.step(), 9); assert.equal(cpu.register_sp(), 32767); assert.equal(cpu.pc(), 2);
-  load('MOVI PC, 1\nMOVI A, 9\nMOVI B, 7');
+  load('MOV PC, 1\nMOV A, 9\nMOV B, 7');
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 2);
   assert.equal(cpu.step(), 1); assert.equal(cpu.register_b(), 7);
 });
@@ -68,4 +68,47 @@ test('loader enforces stack device collisions before and after setup', () => {
   assert.equal(cpu.device_add(31743, 1), 1);
   cpu.reset();
   assert.equal(cpu.register_sp(), 0);
+});
+
+test('recursive factorial returns 120 at word 1000 and balances the stack', () => {
+  load(`@conf:stack
+mov a, 5
+call factorial
+mov b, 1000
+mov [b], a
+halt
+
+factorial:
+  cmp a, 1
+  jle base
+  push a
+  sub a, 1
+  call factorial
+  pop b
+  mul a, b
+  ret
+base:
+  mov a, 1
+  ret`);
+  let status = 1;
+  for (let i=0; i<100 && status===1; i++) status = cpu.step();
+  assert.equal(status, 12);
+  assert.equal(cpu.memory_read(1000), 120);
+  assert.equal(cpu.register_sp(), 32768);
+});
+
+test('multi-register save and restore run left to right with signed stack offsets', () => {
+  load(`@conf:stack
+mov d, 10
+mov e, 20
+mov f, 30
+@asm:push d, e, f
+mov a, [sp + 2]
+mov [sp + 1], f
+@asm:pop f, e, d
+mov b, [sp - 3]`);
+  for (let i = 0; i < 12; i++) assert.equal(cpu.step(), 1);
+  assert.equal(cpu.step(), 0);
+  assert.deepEqual([cpu.register_a(), cpu.register_b(), cpu.register_d(), cpu.register_e(), cpu.register_f()], [10,30,10,30,30]);
+  assert.equal(cpu.register_sp(), 32768);
 });

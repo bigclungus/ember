@@ -140,6 +140,9 @@ pub struct Cpu {
     pub a: Word,
     pub b: Word,
     pub c: Word,
+    pub d: Word,
+    pub e: Word,
+    pub f: Word,
     pub pc: Word,
     pub sp: Word,
     pub memory: Memory,
@@ -190,9 +193,6 @@ pub enum InstructionExecutionError {
     NotInInterrupt,
     /// Division by zero leaves the CPU state unchanged.
     DivisionByZero,
-    /// The operation did not write its destination. The supplied state has the
-    /// overflow flag set and PC advanced, allowing a debugger to resume at JO.
-    ArithmeticOverflow(Box<Cpu>),
 }
 
 pub trait Instruction {

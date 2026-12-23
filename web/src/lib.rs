@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, Divide, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Multiply, Register, RotateLeft, RotateRight, ShiftLeft, ShiftRight, Store, Subtract, Push, Pop, Call, Word, MEMORY_WORDS, STACK_BOTTOM};
+use toy_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_WORDS, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -17,7 +17,7 @@ impl Session {
         true
     }
 
-    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault, 12 = halted.
+    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 12 = halted.
     fn step(&mut self) -> u32 {
         if self.cpu.halted { return 12; }
         if self.cpu.pc as usize >= self.length { return 0; }
@@ -31,7 +31,6 @@ impl Session {
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
         match instruction.execute(&candidate) {
             Ok(next) => { self.cpu = next; if self.cpu.halted { 12 } else { 1 } }
-            Err(InstructionExecutionError::ArithmeticOverflow(mut state)) => { state.memory = self.cpu.memory.clone(); self.cpu = *state; 4 }
             Err(error) => error_code(error),
         }
     }
@@ -47,59 +46,30 @@ fn error_code(error: InstructionExecutionError) -> u32 {
         InstructionExecutionError::InvalidReturnAddress(_) => 9,
         InstructionExecutionError::DivisionByZero => 10,
         InstructionExecutionError::NotInInterrupt => 11,
-        InstructionExecutionError::ArithmeticOverflow(_) => 4,
     }
 }
 
-fn register(value: u32) -> Option<Register> {
-    match value { 0 => Some(Register::A), 1 => Some(Register::B), 2 => Some(Register::C), 3 => Some(Register::S), 4 => Some(Register::PC), 5 => Some(Register::SP), _ => None }
-}
-
-// Returns zero for invalid operands or unknown instructions; no valid encoding is zero.
-fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
-    let instruction = match op {
-        1 if dst == 0 && operand == 0 => EncodedInstruction::Nop,
-        2 => match register(dst) { Some(dst) => EncodedInstruction::MoveImmediate(MoveImmediate { dst, value: operand }), None => return 0 },
-        3..=8 | 12..=14 | 22..=27 => {
-            let (Some(dst), Some(src)) = (register(dst), register(operand)) else { return 0; };
-            match op {
-                3 => EncodedInstruction::Move(Move { dst, src }),
-                4 => EncodedInstruction::Add(Add { dst, src }),
-                5 => EncodedInstruction::Subtract(Subtract { dst, src }),
-                6 => EncodedInstruction::Load(Load { dst, src }),
-                7 => EncodedInstruction::Store(Store { dst, src }),
-                8 => EncodedInstruction::Compare(Compare { dst, src }),
-                12 => EncodedInstruction::And(And { dst, src }),
-                13 => EncodedInstruction::Or(Or { dst, src }),
-                14 => EncodedInstruction::Xor(Xor { dst, src }),
-                22 => EncodedInstruction::Multiply(Multiply { dst, src }),
-                23 => EncodedInstruction::Divide(Divide { dst, src }),
-                24 => EncodedInstruction::ShiftLeft(ShiftLeft { dst, src }),
-                25 => EncodedInstruction::ShiftRight(ShiftRight { dst, src }),
-                26 => EncodedInstruction::RotateLeft(RotateLeft { dst, src }),
-                27 => EncodedInstruction::RotateRight(RotateRight { dst, src }),
-                _ => unreachable!(),
-            }
-        }
-        18 if operand == 0 => match register(dst) { Some(reg) => EncodedInstruction::Push(Push { reg }), None => return 0 },
-        19 if operand == 0 => match register(dst) { Some(reg) => EncodedInstruction::Pop(Pop { reg }), None => return 0 },
-        20 if dst == 0 => EncodedInstruction::Call(Call { target: operand }),
-        21 if dst == 0 && operand == 0 => EncodedInstruction::Ret,
-        28 if dst == 0 && operand == 0 => EncodedInstruction::EnableInterrupts,
-        29 if dst == 0 && operand == 0 => EncodedInstruction::DisableInterrupts,
-        30 if dst == 0 && operand == 0 => EncodedInstruction::InterruptReturn,
-        31 if dst == 0 && operand == 0 => EncodedInstruction::Halt,
-        9..=11 | 15 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() } }),
+// Reject out-of-range fields before packing. The same decoder used by step()
+// validates register numbers, allowed opcodes and reserved bits.
+fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Word {
+    if op > 255 || dst > 15 || (!(6..=7).contains(&op) && offset != 0) { return 0; }
+    let word = match op {
+        9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_WORDS as Word => op | operand << 8,
+        2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
+        3..=8 | 12..=14 | 22..=27 if operand < 16 && i16::try_from(offset).is_ok() =>
+            op | dst << 8 | operand << 12 | (offset as Word) << 16,
+        18 | 19 if operand == 0 => op | dst << 8,
+        1 | 21 | 28..=31 if dst == 0 && operand == 0 => op,
         _ => return 0,
     };
-    instruction.encode().unwrap_or(0)
+    if EncodedInstruction::decode(word).is_ok() { word } else { 0 }
 }
 
 thread_local! { static SESSION: RefCell<Session> = RefCell::new(Session::default()); }
 
 // SAFETY: These export names are unique within this WebAssembly module.
 #[unsafe(no_mangle)]
-pub extern "C" fn encode(op: u32, dst: u32, operand: u32) -> Word { encode_instruction(op, dst, operand) }
+pub extern "C" fn encode(op: u32, dst: u32, operand: u32, offset: i32) -> Word { encode_instruction(op, dst, operand, offset) }
 // The inspector uses the same strict decoder as execution before displaying operands.
 #[unsafe(no_mangle)]
 pub extern "C" fn valid_instruction(word: Word) -> u32 { u32::from(EncodedInstruction::decode(word).is_ok()) }
@@ -121,6 +91,12 @@ pub extern "C" fn register_a() -> Word { SESSION.with(|s| s.borrow().cpu.a) }
 pub extern "C" fn register_b() -> Word { SESSION.with(|s| s.borrow().cpu.b) }
 #[unsafe(no_mangle)]
 pub extern "C" fn register_c() -> Word { SESSION.with(|s| s.borrow().cpu.c) }
+#[unsafe(no_mangle)]
+pub extern "C" fn register_d() -> Word { SESSION.with(|s| s.borrow().cpu.d) }
+#[unsafe(no_mangle)]
+pub extern "C" fn register_e() -> Word { SESSION.with(|s| s.borrow().cpu.e) }
+#[unsafe(no_mangle)]
+pub extern "C" fn register_f() -> Word { SESSION.with(|s| s.borrow().cpu.f) }
 #[unsafe(no_mangle)]
 pub extern "C" fn pc() -> Word { SESSION.with(|s| s.borrow().cpu.pc) }
 #[unsafe(no_mangle)]
@@ -186,9 +162,9 @@ mod tests {
     #[test]
     fn devices_route_reads_writes_faults_and_reset() {
         let mut s = Session::default();
-        // movi a, 100; movi b, 7; store a,b; movi a, 101; load c,a
+        // mov a, 100; mov b, 7; mov [a], b; mov a, 101; mov c, [a]
         for (op, dst, arg) in [(2,0,100), (2,1,7), (7,0,1), (2,0,101), (6,2,0)] {
-            assert!(s.append(encode_instruction(op, dst, arg)));
+            assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
         assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
@@ -222,9 +198,9 @@ mod tests {
     #[test]
     fn instruction_fetch_obeys_device_read_rules() {
         let mut s = Session::default();
-        assert!(s.append(encode_instruction(9, 0, 1)));
+        assert!(s.append(encode_instruction(9, 0, 1, 0)));
         assert!(s.append(0)); // A loader-created gap inside the loaded image.
-        assert!(s.append(encode_instruction(1, 0, 0)));
+        assert!(s.append(encode_instruction(1, 0, 0, 0)));
         assert!(s.cpu.memory.map_device(1, Device::Lamp(false)));
         assert_eq!(s.step(), 1);
         assert_eq!(s.cpu.pc, 1);
@@ -234,15 +210,15 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_fault_stops_then_can_branch_on_overflow() {
+    fn wrapping_arithmetic_continues_and_can_branch_on_overflow() {
         let mut s = Session::default();
         for (op, dst, arg) in [(2,0,0), (2,1,1), (5,0,1), (15,0,5), (2,2,99), (2,2,42)] {
-            assert!(s.append(encode_instruction(op, dst, arg)));
+            assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         assert_eq!(s.step(), 1);
         assert_eq!(s.step(), 1);
-        assert_eq!(s.step(), 4);
-        assert_eq!((s.cpu.a, s.cpu.s, s.cpu.pc), (0, 2, 3));
+        assert_eq!(s.step(), 1);
+        assert_eq!((s.cpu.a, s.cpu.s, s.cpu.pc), (Word::MAX, 2, 3));
         assert_eq!(s.step(), 1);
         assert_eq!(s.cpu.pc, 5);
         assert_eq!(s.step(), 1);
@@ -252,7 +228,7 @@ mod tests {
     fn all_instructions_execute_from_unified_memory() {
         let mut s = Session::default();
         for (op, dst, arg) in [(2,0,100), (2,1,41), (2,2,1), (4,1,2), (7,0,1), (6,2,0), (3,0,2), (5,0,1), (1,0,0)] {
-            let word = encode_instruction(op, dst, arg);
+            let word = encode_instruction(op, dst, arg, 0);
             assert_ne!(word, 0);
             assert!(s.append(word));
         }
@@ -263,15 +239,15 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_encodings_and_operands_and_propagates_memory_errors() {
-        assert_eq!(encode_instruction(0, 0, 0), 0);
-        assert_eq!(encode_instruction(2, 0, 0x40_0000), 0);
-        assert_eq!(encode_instruction(3, 6, 0), 0);
-        assert_eq!(encode_instruction(3, 0, 6), 0);
-        assert_eq!(encode_instruction(9, 0, MEMORY_WORDS as u32), 0);
+        assert_eq!(encode_instruction(0, 0, 0, 0), 0);
+        assert_eq!(encode_instruction(2, 0, 0x40_0000, 0), 0);
+        assert_eq!(encode_instruction(3, 9, 0, 0), 0);
+        assert_eq!(encode_instruction(3, 0, 9, 0), 0);
+        assert_eq!(encode_instruction(9, 0, MEMORY_WORDS as u32, 0), 0);
         let mut s = Session::default();
         assert!(s.append(0));
         assert_eq!(s.step(), 2);
-        s.cpu.memory.write(0, encode_instruction(6, 0, 1)).unwrap();
+        s.cpu.memory.write(0, encode_instruction(6, 0, 1, 0)).unwrap();
         s.cpu.b = MEMORY_WORDS as Word;
         assert_eq!(s.step(), 3);
         assert_eq!(s.cpu.pc, 0);
@@ -280,7 +256,7 @@ mod tests {
     fn bitwise_instructions_encode_and_execute() {
         let mut s = Session::default();
         for (op, dst, arg) in [(2,0,10), (2,1,12), (12,0,1), (13,0,1), (14,0,1)] {
-            let word = encode_instruction(op, dst, arg);
+            let word = encode_instruction(op, dst, arg, 0);
             assert_ne!(word, 0);
             assert_eq!(valid_instruction(word), 1);
             assert!(s.append(word));
@@ -290,10 +266,10 @@ mod tests {
     }
     #[test]
     fn inspector_uses_execution_decoder() {
-        for (op, dst, arg) in [(1,0,0), (2,2,0x3fffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
-            assert_eq!(valid_instruction(encode_instruction(op, dst, arg)), 1);
+        for (op, dst, arg) in [(1,0,0), (2,2,0xfffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
+            assert_eq!(valid_instruction(encode_instruction(op, dst, arg, 0)), 1);
         }
-        for word in [0, 0x101, 3 | (1 << 14), 9 | (32768 << 8)] {
+        for word in [0, 0x101, 3 | (1 << 16), 9 | (32768 << 8)] {
             assert_eq!(valid_instruction(word), 0);
         }
     }
@@ -301,7 +277,7 @@ mod tests {
     fn branch_program_uses_status_register() {
         let mut s = Session::default();
         for (op, dst, arg) in [(2,0,7), (2,1,7), (8,0,1), (10,0,5), (2,2,99), (11,0,7), (9,0,8), (2,2,88), (3,2,3)] {
-            assert!(s.append(encode_instruction(op, dst, arg)));
+            assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         for _ in 0..7 { assert_eq!(s.step(), 1); }
         assert_eq!((s.cpu.s, s.cpu.c, s.cpu.pc), (1, 1, 9));
@@ -309,8 +285,8 @@ mod tests {
     #[test]
     fn modified_instructions_are_decoded_at_execution_time_and_capacity_is_bounded() {
         let mut s = Session::default();
-        assert!(s.append(encode_instruction(1, 0, 0)));
-        s.cpu.memory.write(0, encode_instruction(2, 1, 123)).unwrap();
+        assert!(s.append(encode_instruction(1, 0, 0, 0)));
+        s.cpu.memory.write(0, encode_instruction(2, 1, 123, 0)).unwrap();
         assert_eq!(s.step(), 1);
         assert_eq!(s.cpu.b, 123);
         while s.length < MEMORY_WORDS { assert!(s.append(1)); }

@@ -1,6 +1,6 @@
 // Exports from web/src/lib.rs. WebAssembly i32 results are signed JS numbers.
 export interface Cpu {
-  encode(op: number, dst: number, operand: number): number;
+  encode(op: number, dst: number, operand: number, offset?: number): number;
   valid_instruction(word: number): number;
   reset(): void;
   enable_stack(): number;
@@ -10,6 +10,9 @@ export interface Cpu {
   register_a(): number;
   register_b(): number;
   register_c(): number;
+  register_d(): number;
+  register_e(): number;
+  register_f(): number;
   register_sp(): number;
   pc(): number;
   memory_read(address: number): number;
@@ -25,8 +28,8 @@ export interface Cpu {
 }
 
 const arities: { [K in keyof Cpu]: Parameters<Cpu[K]>['length'] } = {
-  encode: 3, valid_instruction: 1, reset: 0, enable_stack: 0, append: 1, step: 0,
-  register_s: 0, register_a: 0, register_b: 0, register_c: 0, register_sp: 0, pc: 0,
+  encode: 4, valid_instruction: 1, reset: 0, enable_stack: 0, append: 1, step: 0,
+  register_s: 0, register_a: 0, register_b: 0, register_c: 0, register_d: 0, register_e: 0, register_f: 0, register_sp: 0, pc: 0,
   memory_read: 1, device_add: 2, device_handler: 2, device_set_switch: 2, device_state: 1,
   text_stage_clear: 0, text_stage_push: 1, text_submit: 1, text_length: 1, text_byte: 2,
 };

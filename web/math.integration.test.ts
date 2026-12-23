@@ -2,7 +2,7 @@ import { instantiateCpu } from './cpu.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { assemble } from './assembler.js';
+import { assemble, disassemble } from './assembler.js';
 
 const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
@@ -15,31 +15,31 @@ const state = () => [cpu.register_s(), cpu.register_a(), cpu.register_b(), cpu.r
 
 test('new instructions assemble and encode every register pair, reject invalid syntax', () => {
   for (const [name, opcode] of Object.entries({MUL:22, DIV:23, SHL:24, SHR:25, ROL:26, ROR:27})) {
-    for (const [i, dst] of ['A','B','C','S','PC','SP'].entries()) {
-      for (const [j, src] of ['A','B','C','S','PC','SP'].entries()) {
+    for (const [i, dst] of ['A','B','C','S','PC','SP','D','E','F'].entries()) {
+      for (const [j, src] of ['A','B','C','S','PC','SP','D','E','F'].entries()) {
         const word = assemble(`${name.toLowerCase()} ${dst}, ${src}`, cpu.encode).words[0];
         assert.equal(word & 255, opcode);
         assert.equal(word, cpu.encode(opcode, i, j) >>> 0);
         assert.equal(cpu.valid_instruction(word), 1);
-        assert.equal(cpu.valid_instruction(word | (1 << 14)), 0);
+        assert.equal(cpu.valid_instruction(word | (1 << 16)), 0);
       }
     }
-    for (const syntax of [name, `${name} A`, `${name} A, 1`, `${name} A, B, C`]) assert.throws(() => assemble(syntax, cpu.encode), /Line 1/);
+    for (const syntax of [name, `${name} A`, `${name} A, 1048576`, `${name} A, B, C`]) assert.throws(() => assemble(syntax, cpu.encode), /Line 1/);
   }
 });
 
 test('assembled program exercises all new operations in WASM', () => {
-  load('MOVI A, 21\nMOVI B, 4\nMUL A, B\nDIV A, B\nMOVI B, 1\nSHL A, B\nSHR A, B\nROL A, B\nROR A, B');
+  load('MOV A, 21\nMOV B, 4\nMUL A, B\nDIV A, B\nMOV B, 1\nSHL A, B\nSHR A, B\nROL A, B\nROR A, B');
   for (let i = 0; i < 9; i++) assert.equal(cpu.step(), 1);
   assert.deepEqual(state(), [0, 21, 1, 0, 9, 0]);
   assert.equal(cpu.step(), 0);
 });
 
 test('overflow advances and can branch, zero division stops without mutation', () => {
-  load('MOVI A, 0x3fffff\nMOVI B, 2048\nMUL A, B\nJO target\nMOVI C, 1\ntarget: DIV A, C');
+  load('MOV A, 0x80000\nMOV B, 8192\nMUL A, B\nJO target\nMOV C, 1\ntarget: DIV A, C');
   assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1);
-  assert.equal(cpu.step(), 4);
-  assert.deepEqual(state(), [2, 0x3fffff, 2048, 0, 3, 0]);
+  assert.equal(cpu.step(), 1);
+  assert.deepEqual(state(), [2, 0, 8192, 0, 3, 0]);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 5);
   const before = state();
   assert.equal(cpu.step(), 10);
@@ -55,9 +55,67 @@ test('32-bit shift and rotate counts 0, 31, 32, 33 and huge', () => {
     [0xffffffff, 0, 0, 0xc0000000, 3],
   ]) {
     for (const [op, expected] of [['SHL', left], ['SHR', right], ['ROL', rol], ['ROR', ror]] as const) {
-      load(`MOVI C, value\nLOAD A, C\nMOVI C, count\nLOAD B, C\n${op} A, B\nJMP end\nvalue: @asm:data 0x80000001\ncount: @asm:data ${count}\nend: NOP`);
+      load(`MOV C, value\nMOV A, [C]\nMOV C, count\nMOV B, [C]\n${op} A, B\nJMP end\nvalue: @asm:data 0x80000001\ncount: @asm:data ${count}\nend: NOP`);
       for (let i = 0; i < 5; i++) assert.equal(cpu.step(), 1);
       assert.equal(cpu.register_a() >>> 0, expected >>> 0, `${op} ${count}`);
     }
+  }
+});
+
+test('every operand form round trips through the WASM decoder and the inspector', () => {
+  const forms = ['MOV A, [B]', 'MOV [F - 32768], D', 'MOV E, [SP + 32767]', 'PUSH F', 'POP SP', 'HALT'];
+  for (const op of ['MOV','ADD','SUB','MUL','DIV','AND','OR','XOR','SHL','SHR','ROL','ROR','CMP']) {
+    forms.push(`${op} F, 1048575`, `${op} F, E`);
+  }
+  for (const op of ['JMP','JO','JE','JNE','JLT','JGT','JLE','JGE','CALL']) forms.push(`${op} 32767`);
+  const { words } = assemble(forms.join('\n'), cpu.encode);
+  assert.deepEqual(words.map(w => disassemble(w, cpu.valid_instruction)), forms);
+  for (const offset of [32768, -32769]) assert.equal(cpu.encode(6, 0, 1, offset), 0);
+  assert.equal(cpu.encode(4, 0, 1, 1), 0);
+  assert.equal(cpu.encode(2, 0, 1048576), 0);
+  assert.equal(cpu.valid_instruction(0x83), 0);
+});
+
+test('unsigned branches include equality and preserve interrupt and overflow flags', () => {
+  for (const [x, y] of [[2, 3], [3, 3], [4, 3], [0xffffffff, 1]]) {
+    for (const [op, take] of Object.entries({ JLT:x<y, JGT:x>y, JLE:x<=y, JGE:x>=y, JE:x===y, JNE:x!==y })) {
+      load(`mov f, data\nmov d, [f]\nmov s, 6\ncmp d, ${y}\n${op} target\nhalt\ntarget: halt\ndata: @asm:data ${x}`);
+      for (let i=0; i<5; i++) assert.equal(cpu.step(), 1);
+      assert.equal(cpu.pc(), take ? 6 : 5, `${x} ${op} ${y}`);
+      assert.equal(cpu.register_s(), 6 | (x < y ? 8 : x === y ? 1 : 0));
+    }
+  }
+});
+
+test('immediate operations wrap, shifts and rotates agree with register forms, zero division faults', () => {
+  load(`mov d, 0
+sub d, 1
+add d, 2
+mul d, 100
+div d, 4
+and d, 15
+or d, 2
+xor d, 1
+shl d, 2
+shr d, 1
+ror d, 4
+rol d, 4
+div d, 0`);
+  for (const expected of [0, 0xffffffff, 1, 100, 25, 9, 11, 10, 40, 20, 0x40000001, 20]) {
+    assert.equal(cpu.step(), 1);
+    assert.equal(cpu.register_d() >>> 0, expected);
+  }
+  assert.equal(cpu.step(), 10);
+  assert.equal(cpu.pc(), 12);
+});
+
+test('effective addresses reject out-of-range cells without wrapping or mutating state', () => {
+  for (const [init, bad] of [['mov e, 0', 'mov f, [e - 1]'], ['mov e, 32767', 'mov [e + 1], f'], ['sub e, 1', 'mov [e + 1], f']]) {
+    load(init + '\n' + bad);
+    const before = cpu.memory_read(0);
+    assert.equal(cpu.step(), 1);
+    assert.equal(cpu.step(), 3);
+    assert.equal(cpu.pc(), 1);
+    assert.equal(cpu.memory_read(0), before);
   }
 });

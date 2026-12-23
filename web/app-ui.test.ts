@@ -11,6 +11,7 @@ const tags: Record<string, string> = {
 
 class Element {
   value = '';
+  className = '';
   textContent = '';
   attributes: Record<string, string> = {};
   listeners: Record<string, ((event: PageEvent) => void)[]> = {};
@@ -68,16 +69,16 @@ test('working draft and four slots persist through a page reload, with accessibl
   let { get, tabs } = await page();
   for (let i = 1; i <= 4; i++) {
     get('program-slot').value = String(i);
-    get('program').value = `MOVI A, ${i}`;
+    get('program').value = `MOV A, ${i}`;
     get('program').dispatchEvent(new Event('input'));
     get('save-slot').click();
     assert.equal(get('storage-status').textContent, `Saved to slot ${i}.`);
   }
   ({ get, tabs } = await page());
-  assert.equal(get('program').value, 'MOVI A, 4');
+  assert.equal(get('program').value, 'MOV A, 4');
   for (let i = 1; i <= 4; i++) {
     get('program-slot').value = String(i); get('load-slot').click();
-    assert.equal(get('program').value, `MOVI A, ${i}`);
+    assert.equal(get('program').value, `MOV A, ${i}`);
   }
   tabs[1].click();
   assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
@@ -93,7 +94,7 @@ test('working draft and four slots persist through a page reload, with accessibl
 test('HALT is shown in the inspector and stops Step and Run until reset', async () => {
   values.clear();
   const { get } = await page();
-  get('program').value = 'MOVI A, 1\nHALT\nMOVI A, 99';
+  get('program').value = 'MOV A, 1\nHALT\nMOV A, 99';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   get('address').value = '1';
@@ -122,14 +123,14 @@ test('device controls update from the running WASM session', async () => {
 @io:lamp light, 101
 @io:textin keys, 102
 @io:textout screen, 103, 2
-MOVI A, toggle
-LOAD B, A
-MOVI C, light
-STORE C, B
-MOVI A, keys
-LOAD B, A
-MOVI C, screen
-STORE C, B`;
+MOV A, toggle
+MOV B, [A]
+MOV C, light
+MOV [C], B
+MOV A, keys
+MOV B, [A]
+MOV C, screen
+MOV [C], B`;
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   const [toggle, light, keys, screen] = get('devices').children;
@@ -145,4 +146,24 @@ STORE C, B`;
   assert.equal(keys.children[2].textContent, 'Ready');
   assert.equal(screen.children[1].textContent, 'Z ');
   assert.equal(get('status').textContent, 'Program finished.');
+});
+
+test('stepping each expanded word keeps the correct gutter row and inspector', async () => {
+  values.clear();
+  const { get } = await page();
+  get('program').value = '@conf:stack\nmov f, 123\n@asm:push d, e, f\nmov e, [sp + 1]\n@asm:pop f, e, d';
+  get('program').dispatchEvent(new Event('input'));
+  get('load').click();
+  get('address').value = '4';
+  for (let i = 1; i <= 3; i++) {
+    get('step').click();
+    const row = get('gutter').children[2];
+    assert.equal(row.textContent, '1–3');
+    assert.equal(row.className, 'active');
+    assert.equal(get('pc').textContent, String(i));
+    assert.equal(get('f').textContent, '123');
+    assert.match(get('memory').textContent, /MOV E, \[SP \+ 1\]/);
+  }
+  get('step').click();
+  assert.equal(get('gutter').children[3].className, 'active');
 });

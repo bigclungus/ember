@@ -45,16 +45,16 @@ fn load_and_store_commit_only_to_successful_next_state() {
     assert!(cpu.memory.map_device(101, Device::TextOut));
     assert!(cpu.memory.submit_text(100, b"X"));
     cpu.a = 100;
-    let mut next = Load { dst: Register::B, src: Register::A }.execute(&cpu).unwrap();
+    let mut next = Load { dst: Register::B, src: Register::A, offset: 0 }.execute(&cpu).unwrap();
     assert_eq!(next.b, b'X' as u32);
     assert_eq!(cpu.memory.read(100), Ok(b'X' as u32));
     assert_eq!(next.memory.read(100), Ok(0));
     next.a = 101;
-    let written = Store { dst: Register::A, src: Register::B }.execute(&next).unwrap();
+    let written = Store { dst: Register::A, src: Register::B, offset: 0 }.execute(&next).unwrap();
     assert_eq!(written.memory.text_cell(101), Some(b'X'));
     assert_eq!(next.memory.text_cell(101), None);
     next.b = 10;
     let before = next.clone();
-    assert!(Store { dst: Register::A, src: Register::B }.execute(&next).is_err());
+    assert!(Store { dst: Register::A, src: Register::B, offset: 0 }.execute(&next).is_err());
     assert_eq!(next, before);
 }

@@ -1,4 +1,4 @@
-import { assemble, type Device, type LineAddresses } from './assembler.js';
+import { assemble, disassemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage } from './program-storage.js';
 import { instantiateCpu, type Cpu } from './cpu.js';
 
@@ -65,27 +65,8 @@ function syncScroll() {
   highlights.style.transform = `translateY(${-editor.scrollTop}px)`;
 }
 
-function disassemble(word: number) {
-  if (!cpu.valid_instruction(word)) return 'Invalid instruction';
-  const opcode = word & 0xff;
-  if (opcode === 1) return 'NOP';
-  if (opcode === 31) return 'HALT';
-  if (opcode === 15) return `JO ${word >>> 8}`;
-  if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
-  if (opcode === 21) return 'RET';
-  if (opcode >= 28 && opcode <= 30) return ['ENABLEINT', 'DISABLEINT', 'IRET'][opcode - 28];
-  if (opcode === 20) return `CALL ${word >>> 8}`;
-  const names = ['A', 'B', 'C', 'S', 'PC', 'SP'];
-  if (opcode === 18 || opcode === 19) return `${opcode === 18 ? 'PUSH' : 'POP'} ${names[(word >>> 8) & 7]}`;
-  if (opcode === 16 || opcode === 17) return `MOVI ${opcode === 16 ? 'PC' : 'SP'}, ${word >>> 10}`;
-  const dst = names[((word >>> 8) & 3) | (opcode === 2 ? 0 : (((word >>> 12) & 1) << 2))];
-  const operand = opcode === 2 ? word >>> 10 : names[((word >>> 10) & 3) | (((word >>> 13) & 1) << 2)];
-  const namesByOpcode: Record<number, string> = {3:'MOV', 4:'ADD', 5:'SUB', 6:'LOAD', 7:'STORE', 8:'CMP', 12:'AND', 13:'OR', 14:'XOR', 22:'MUL', 23:'DIV', 24:'SHL', 25:'SHR', 26:'ROL', 27:'ROR'};
-  return `${namesByOpcode[opcode] ?? 'MOVI'} ${dst}, ${operand}`;
-}
-
 function render(message: string) {
-  for (const name of ['s', 'a', 'b', 'c', 'sp'] as const) $(name).textContent = String(cpu[`register_${name}`]() >>> 0);
+  for (const name of ['s', 'a', 'b', 'c', 'd', 'e', 'f', 'sp'] as const) $(name).textContent = String(cpu[`register_${name}`]() >>> 0);
   $('pc').textContent = String(cpu.pc() >>> 0);
   const addr = address.value;
   const n = Number(addr);
@@ -100,7 +81,7 @@ function render(message: string) {
       }
     } else {
       const word = cpu.memory_read(n) >>> 0;
-      $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word)})`;
+      $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word, cpu.valid_instruction)})`;
     }
   } else {
     $('memory').textContent = 'Enter a valid word address (0 to 32767).';
@@ -244,7 +225,6 @@ function executeOne() {
   if (result === 12) { ready = false; return 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
-  if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
   if (result === 10) { ready = false; return 'Division by zero. CPU state unchanged.'; }
   if (result === 11) { ready = false; return 'IRET outside an interrupt handler.'; }
   const stackErrors: Partial<Record<number, string>> = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
