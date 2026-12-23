@@ -5,7 +5,6 @@ A 32-bit Rust CPU with six general-purpose registers, a status register, a progr
 ```asm
 ; Sum 5 + 4 + 3 + 2 + 1 at address 100
 @pp:define count, 5
-mov d, 100
 mov a, %count
 mov b, 0
 loop:
@@ -13,7 +12,7 @@ loop:
   sub a, 1
   cmp a, 0
   jgt loop
-mov [d], b
+mov [100], b
 halt
 ```
 
@@ -24,6 +23,8 @@ halt
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
 | `HALT` | `HALT` | Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU. |
 | `MOV` | `MOV reg, src` | Copy a register or a 20-bit immediate into a register. |
+| `MOV` | `MOV reg, [addr]` | Read a word at an absolute address. `MOV A, [item]` reads the value stored at item. `MOV A, item` copies its address. |
+| `MOV` | `MOV [addr], reg` | Write a register to an absolute address. Examples include `MOV [item + 1], A` and `MOV [100], B`. |
 | `MOV` | `MOV reg, [base + offset]` | Read a word from memory into a register. Example `MOV A, [SP + 3]`. |
 | `MOV` | `MOV [base + offset], reg` | Write a register to memory. Example `MOV [B], A`. |
 | `ADD` | `ADD reg, src` | Add to the first register, wrapping at 32 bits. |
@@ -100,12 +101,14 @@ Unused bits must be zero.
 | Form | Bits 8 to 11 | Bits 12 to 15 | Bits 16 to 31 |
 | --- | --- | --- | --- |
 | Two registers | First | Second | Zero |
-| Memory read or write | First register | Second register | Signed two’s complement offset |
+| Direct read or write | Data register | Low 4 bits of address | High 11 bits of address, then 5 zero bits |
+| Register-relative read or write | First register | Second register | Signed two’s complement offset |
 | Immediate | Destination | Low 4 bits of immediate | High 16 bits of immediate |
 | PUSH or POP | Register | Zero | Zero |
 
-For a memory access, the bracketed register supplies the base. MOV uses opcodes
-2, 3, 6 and 7 for immediate, register, read and write respectively. Other binary
+MOV uses opcodes 2 and 3 for immediate and register copies, 6 and 7 for
+register-relative reads and writes, and 36 and 37 for direct reads and writes.
+Direct operands resolve to 15-bit word addresses at assembly time. Other binary
 operations set opcode bit 7 for an immediate. Branches and CALL store their
 15-bit absolute word target starting at bit 8. See [instructions.rs](src/instructions.rs)
 for the opcode mapping. Reassemble programs written for earlier encodings.

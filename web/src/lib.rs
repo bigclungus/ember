@@ -55,6 +55,7 @@ fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Word {
     if op > 255 || dst > 15 || (!(6..=7).contains(&op) && offset != 0) { return 0; }
     let word = match op {
         9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_WORDS as Word => op | operand << 8,
+        36 | 37 if operand < MEMORY_WORDS as Word => op | dst << 8 | operand << 12,
         2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
         3..=8 | 12..=14 | 22..=27 if operand < 16 && i16::try_from(offset).is_ok() =>
             op | dst << 8 | operand << 12 | (offset as Word) << 16,

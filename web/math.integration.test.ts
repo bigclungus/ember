@@ -63,7 +63,7 @@ test('32-bit shift and rotate counts 0, 31, 32, 33 and huge', () => {
 });
 
 test('every operand form round trips through the WASM decoder and the inspector', () => {
-  const forms = ['MOV A, [B]', 'MOV [F - 32768], D', 'MOV E, [SP + 32767]', 'PUSH F', 'POP SP', 'HALT'];
+  const forms = ['MOV F, [0]', 'MOV [32767], SP', 'MOV A, [B]', 'MOV [F - 32768], D', 'MOV E, [SP + 32767]', 'PUSH F', 'POP SP', 'HALT'];
   for (const op of ['MOV','ADD','SUB','MUL','DIV','AND','OR','XOR','SHL','SHR','ROL','ROR','CMP']) {
     forms.push(`${op} F, 1048575`, `${op} F, E`);
   }
@@ -117,5 +117,41 @@ test('effective addresses reject out-of-range cells without wrapping or mutating
     assert.equal(cpu.step(), 3);
     assert.equal(cpu.pc(), 1);
     assert.equal(cpu.memory_read(0), before);
+  }
+});
+
+test('direct MOV resolves labels, expressions and absolute addresses in one word', () => {
+  const source = `@pp:define last, 0x7fff
+mov b, table_1
+mov a, [ table_1 ]
+mov [table_1 + 1], a
+mov f, [TABLE_1+1]
+mov [%last], f
+mov d, [32767]
+halt
+table_1: @asm:data 42, 0`;
+  const { words } = assemble(source, cpu.encode);
+  assert.equal(words.length, 9);
+  assert.deepEqual(words.slice(0, 6).map(word => disassemble(word, cpu.valid_instruction)),
+    ['MOV B, 7', 'MOV A, [7]', 'MOV [8], A', 'MOV F, [8]', 'MOV [32767], F', 'MOV D, [32767]']);
+  load(source);
+  for (let i = 0; i < 6; i++) assert.equal(cpu.step(), 1);
+  assert.equal(cpu.step(), 12);
+  assert.equal(cpu.register_b(), 7);
+  assert.equal(cpu.register_a(), 42);
+  assert.equal(cpu.register_d(), 42);
+  assert.equal(cpu.memory_read(8), 42);
+  assert.equal(cpu.memory_read(32767), 42);
+});
+
+test('direct MOV checks operands and bounds before encoding', () => {
+  for (const form of ['mov a, []', 'mov [32768], a', 'mov a, [-1]', 'mov a, [missing]',
+    'mov a, [100', 'mov [3], 4', 'mov [1], [2]', 'mov a, [1 + b]', 'mov a, [0x7fff + 1]']) {
+    assert.throws(() => assemble(form, cpu.encode), /Line 1/, form);
+  }
+  for (const opcode of [36, 37]) {
+    assert.equal(cpu.encode(opcode, 0, 32768), 0);
+    assert.equal(cpu.encode(opcode, 0, 10, 1), 0);
+    assert.equal(cpu.valid_instruction(opcode | (1 << 27)), 0);
   }
 });

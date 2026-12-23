@@ -171,15 +171,16 @@ pub struct Load {
 }
 impl Instruction for Load {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        let mut next = cpu.clone();
-        let value = next
-            .memory
-            .read_consuming(effective_address(cpu, self.src, self.offset)?)
-            .map_err(InstructionExecutionError::MemoryAccess)?;
-        self.dst.write(&mut next, value);
-        advance(&mut next);
-        Ok(next)
+        load_word(cpu, self.dst, effective_address(cpu, self.src, self.offset)?)
     }
+}
+
+fn load_word(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    let mut next = cpu.clone();
+    let value = next.memory.read_consuming(address).map_err(InstructionExecutionError::MemoryAccess)?;
+    dst.write(&mut next, value);
+    advance(&mut next);
+    Ok(next)
 }
 
 /// Store `src` at the address held in `dst`.
@@ -191,13 +192,15 @@ pub struct Store {
 }
 impl Instruction for Store {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        let mut next = cpu.clone();
-        next.memory
-            .write(effective_address(cpu, self.dst, self.offset)?, self.src.read(cpu))
-            .map_err(InstructionExecutionError::MemoryAccess)?;
-        advance(&mut next);
-        Ok(next)
+        store_word(cpu, self.src, effective_address(cpu, self.dst, self.offset)?)
     }
+}
+
+fn store_word(cpu: &Cpu, src: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    let mut next = cpu.clone();
+    next.memory.write(address, src.read(cpu)).map_err(InstructionExecutionError::MemoryAccess)?;
+    advance(&mut next);
+    Ok(next)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +341,8 @@ pub enum EncodedInstruction {
     Binary { op: Operation, dst: Register, src: Operand },
     Load(Load),
     Store(Store),
+    LoadDirect { dst: Register, address: Word },
+    StoreDirect { src: Register, address: Word },
     Jump(Jump),
     Push(Push),
     Pop(Pop),
@@ -377,6 +382,13 @@ impl EncodedInstruction {
             }
             Self::Load(i) => pair(6, i.dst, i.src, i.offset),
             Self::Store(i) => pair(7, i.dst, i.src, i.offset),
+            Self::LoadDirect { dst: reg, address } | Self::StoreDirect { src: reg, address } => {
+                if address >= crate::MEMORY_WORDS as Word {
+                    return Err(EncodeError::ImmediateTooLarge);
+                }
+                let opcode = if matches!(self, Self::LoadDirect { .. }) { 36 } else { 37 };
+                opcode | (reg as Word) << 8 | address << 12
+            }
             Self::Push(i) => 18 | ((i.reg as Word) << 8),
             Self::Pop(i) => 19 | ((i.reg as Word) << 8),
             Self::Call(i) => {
@@ -444,6 +456,17 @@ impl EncodedInstruction {
             }
             6 => Self::Load(Load { dst: first()?, src: second()?, offset }),
             7 => Self::Store(Store { dst: first()?, src: second()?, offset }),
+            36 | 37 => {
+                let address = word >> 12;
+                if address >= crate::MEMORY_WORDS as Word {
+                    return Err(DecodeError::ReservedBits);
+                }
+                if code == 36 {
+                    Self::LoadDirect { dst: first()?, address }
+                } else {
+                    Self::StoreDirect { src: first()?, address }
+                }
+            }
             2 | 128..=255 => {
                 let op = if code == 2 {
                     Operation::Move
@@ -487,6 +510,8 @@ impl Instruction for EncodedInstruction {
             }
             Self::Load(i) => i.execute(cpu),
             Self::Store(i) => i.execute(cpu),
+            Self::LoadDirect { dst, address } => load_word(cpu, *dst, *address),
+            Self::StoreDirect { src, address } => store_word(cpu, *src, *address),
             Self::Jump(i) => i.execute(cpu),
             Self::Push(i) => i.execute(cpu),
             Self::Pop(i) => i.execute(cpu),
@@ -566,6 +591,25 @@ mod tests {
             Err(EncodeError::ImmediateTooLarge)
         );
     }
+    #[test]
+    fn direct_addresses_and_reserved_fields() {
+        use EncodedInstruction::{LoadDirect, StoreDirect};
+        for address in [0, 1, 32767] {
+            for ins in [LoadDirect { dst: Register::F, address }, StoreDirect { src: Register::PC, address }] {
+                assert_eq!(EncodedInstruction::decode(ins.encode().unwrap()), Ok(ins));
+            }
+        }
+        for opcode in [36, 37] {
+            assert_eq!(EncodedInstruction::decode(opcode | 1 << 27), Err(DecodeError::ReservedBits));
+            assert_eq!(EncodedInstruction::decode(opcode | 9 << 8), Err(DecodeError::InvalidRegister));
+        }
+        assert_eq!(LoadDirect { dst: Register::A, address: 32768 }.encode(), Err(EncodeError::ImmediateTooLarge));
+        assert_eq!(
+            StoreDirect { src: Register::B, address: Word::MAX }.encode(),
+            Err(EncodeError::ImmediateTooLarge)
+        );
+    }
+
     #[test]
     fn bitwise_ops_use_input_registers_and_advance() {
         use Register::*;

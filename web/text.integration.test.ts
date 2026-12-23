@@ -93,3 +93,23 @@ test('assembler validates cell ranges and interrupt declarations', () => {
   const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\n@conf:stack\nhandler: IRET', cpu.encode);
   assert.deepEqual(p.devices, [{kind:'textout',name:'x',address:5,width:2}, {kind:'textin',name:'y',address:7,handler:0}]);
 });
+
+test('direct MOV uses mapped devices, consumes input once and respects read/write faults', () => {
+  load(`@io:textin keys, 100
+@io:textout screen, 101, 2
+mov a, [keys]
+mov [screen + 1], a
+mov b, [keys]
+mov a, [screen]`);
+  assert.equal(send(100, 'Q'), 1);
+  for (let i = 0; i < 3; i++) assert.equal(cpu.step(), 1);
+  assert.equal(cpu.register_a(), 81);
+  assert.equal(cpu.register_b(), 0);
+  assert.equal(cpu.text_byte(102, 0), 81);
+  assert.equal(cpu.step(), 3);
+  assert.equal(cpu.pc(), 3);
+  assert.equal(cpu.register_a(), 81);
+  load('@io:switch button, 100\nmov [button], a');
+  assert.equal(cpu.step(), 3);
+  assert.equal(cpu.pc(), 0);
+});

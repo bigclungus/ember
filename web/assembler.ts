@@ -41,6 +41,8 @@ export function disassemble(word: number, valid: Cpu['valid_instruction']): stri
   const code = word & 255;
   const dst = registers[(word >>> 8) & 15];
   const src = registers[(word >>> 12) & 15];
+  if (code === 36) return `MOV ${dst}, [${word >>> 12}]`;
+  if (code === 37) return `MOV [${word >>> 12}], ${dst}`;
   if (code === 6 || code === 7) {
     const offset = word >> 16;
     const suffix = offset ? ` ${offset < 0 ? '-' : '+'} ${Math.abs(offset)}` : '';
@@ -196,9 +198,13 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
   }
 
   function memoryOperand(text: string) {
-    const m = /^\[\s*([a-z]+)\s*([+-].*)?\]$/i.exec(text);
-    if (!m) throw new Error('expected [register] or [register + offset]');
-    return { base: reg(m[1]), offset: m[2] ? resolve(m[2].trim(), 32767, -32768) : 0 };
+    if (!text.startsWith('[') || !text.endsWith(']')) throw new Error('expected a bracketed address');
+    const address = text.slice(1, -1).trim();
+    const m = /^([a-z]+)\s*([+-].*)?$/i.exec(address);
+    if (m && registers.includes(m[1].toUpperCase())) {
+      return { base: reg(m[1]), offset: m[2] ? resolve(m[2], 32767, -32768) : 0 };
+    }
+    return { address: resolve(address, 32767) };
   }
   const define = (name: string, value: number | Declaration) => {
     if (!identifier.test(name)) throw new Error('invalid label name');
@@ -336,10 +342,17 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
       if (op === 'MOV' && (left.startsWith('[') || right.startsWith('['))) {
         const store = left.startsWith('[');
         const memory = memoryOperand(store ? left : right);
-        code = store ? 7 : 6;
-        dst = store ? memory.base : reg(left);
-        operand = store ? reg(right) : memory.base;
-        offset = memory.offset;
+        const dataReg = reg(store ? right : left);
+        if (memory.address !== undefined) {
+          code = store ? 37 : 36;
+          dst = dataReg;
+          operand = memory.address;
+        } else {
+          code = store ? 7 : 6;
+          dst = store ? memory.base : dataReg;
+          operand = store ? dataReg : memory.base;
+          offset = memory.offset;
+        }
       } else {
         dst = reg(left);
         operand = registers.indexOf(right.toUpperCase());

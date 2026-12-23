@@ -29,7 +29,6 @@
             <div class="highlights-clip" aria-hidden="true"><div id="highlights"></div></div>
             <textarea id="program" aria-label="Assembly program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1 at address 100
 @pp:define count, 5
-mov d, 100
 mov a, %count
 mov b, 0
 loop:
@@ -37,7 +36,7 @@ loop:
   sub a, 1
   cmp a, 0
   jgt loop
-mov [d], b
+mov [100], b
 halt</textarea>
           </div>
         </div>
@@ -87,6 +86,8 @@ halt</textarea>
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
               <tr><th scope="row"><code>HALT</code></th><td><code>HALT</code></td><td>Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, src</code></td><td>Copy a register or a 20-bit immediate into a register.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [addr]</code></td><td>Read a word at an absolute address. <code>MOV A, [item]</code> reads the value stored at item. <code>MOV A, item</code> copies its address.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV [addr], reg</code></td><td>Write a register to an absolute address. Examples include <code>MOV [item + 1], A</code> and <code>MOV [100], B</code>.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [base + offset]</code></td><td>Read a word from memory into a register. Example <code>MOV A, [SP + 3]</code>.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV [base + offset], reg</code></td><td>Write a register to memory. Example <code>MOV [B], A</code>.</td></tr>
               <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, src</code></td><td>Add to the first register, wrapping at 32 bits.</td></tr>
@@ -163,6 +164,6 @@ halt</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261223-gutter"></script>
+  <script type="module" src="app.js?v=20261223-direct"></script>
 </body>
 </html>
