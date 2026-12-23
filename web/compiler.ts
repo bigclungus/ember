@@ -5,8 +5,16 @@ import { analyze, type Analysis, type Binding } from './analysis.js';
 import { assemble, ops, registers, branches, tokenize, argumentsOf, type Program, type LineAddresses } from './assembler.js';
 import type { Cpu } from './cpu.js';
 
+export const ENTRY = '/main';
+export function validPath(path: string) {
+  return /^(?:\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$/.test(path);
+}
+
+interface Origin { file: string; line: number; delta: number; end: number }
 export interface Build {
   source: string;
+  origins: Origin[];
+  included: Set<string>;
   tokens: Token[];
   ast?: Tree;
   analysis?: Analysis;
@@ -19,6 +27,70 @@ export interface Build {
   heapFaults: Set<number>;
   error?: Diagnostic;
 }
+// The compiler and line stepper use unique expanded lines. Translate back at
+// the editor boundary, including UTF-16 offsets for selecting the original text.
+export function sourceSpan(build: Build, at: Span): Span {
+  const row = build.origins[at.line-1];
+  if (!row || at.file) return at;
+  const start = at.start + row.delta;
+  // Find the final expanded line without rescanning large function bodies
+  // on every debugger refresh. end - delta is the expanded line's end.
+  let lo = at.line-1, hi = build.origins.length-1;
+  while (lo < hi) {
+    const mid = (lo+hi) >>> 1, candidate = build.origins[mid];
+    if (at.end <= candidate.end-candidate.delta) hi = mid;
+    else lo = mid+1;
+  }
+  const last = build.origins[lo];
+  const end = last?.file === row.file ? at.end + last.delta : row.end;
+  return {file:row.file, line:row.line, col:at.col, start, end:Math.max(start,end)};
+}
+
+function expand(build: Build, files: ReadonlyMap<string,string>) {
+  if (!build.source.includes('@!include')) return;
+  const rows: string[] = [], origins: Origin[] = [], stack: string[] = [];
+  let offset = 0, visits = 0, size = 0;
+  function visit(file: string, source: string) {
+    stack.push(file);
+    // Only the Ember lexer knows whether a directive occurs in raw assembly,
+    // a literal or a comment. Keep the ordinary strict lex after expansion.
+    const includes = new Map<number,Token>();
+    if (source.includes('@!include')) {
+      for (const t of lex(source,[],true)) if (t.kind === 'include') includes.set(t.line,t);
+    }
+    let start = 0, line = 0;
+    for (const text of source.split('\n')) {
+      const token = includes.get(++line);
+      if (token) {
+        const at = {...token,file};
+        const match = /^\s*@!include\s*\(([^()]*)\)\s*;?\s*(?:\/\/.*)?\s*$/.exec(text);
+        if (!match) throw new Diagnostic(at,'Expected @!include(/path/to/file) on its own line');
+        const path = match[1].trim();
+        if (!validPath(path)) throw new Diagnostic(at,'Expected an absolute project path such as /lib/math');
+        if (stack.includes(path)) throw new Diagnostic(at,'Include cycle: ' + [...stack,path].join(' → '));
+        const body = files.get(path);
+        if (body === undefined) throw new Diagnostic(at,'File not found: ' + path);
+        // Bound repeated expansion, including diamonds with empty leaves.
+        if (stack.length >= 64 || ++visits > 1024 || (size += body.length) > 1_000_000)
+          throw new Diagnostic(at,'Include expansion limit exceeded');
+        build.included.add(path);
+        visit(path,body);
+      } else {
+        rows.push(text);
+        origins.push({file,line,delta:start-offset,end:start+text.length});
+        offset += text.length+1;
+      }
+      start += text.length+1;
+    }
+    stack.pop();
+  }
+  visit(ENTRY,build.source);
+  if (visits) {
+    build.source = rows.join('\n');
+    build.origins = origins;
+  }
+}
+
 // Heap helpers halt with the caller's return address at the top of the stack.
 // Attribute a shared helper to the call that failed, including indirect calls.
 export function sourcePC(build: Build, cpu: Cpu) {
@@ -29,12 +101,15 @@ export function stopReason(build: Build, cpu: Cpu) {
   const reason = build.faults.get(cpu.pc());
   if (!reason) return;
   const span = build.locations[sourcePC(build,cpu)];
-  return reason + (span ? ' at line ' + span.line : '');
+  if (!span) return reason;
+  const at = sourceSpan(build,span);
+  return reason + ' at ' + (at.file ? at.file + ' ' : '') + 'line ' + at.line;
 }
-export function compile(source: string, encode: Cpu['encode']): Build {
-  const build: Build = {source, tokens:[], faults:new Map(), heapFaults:new Set(), lines:[], addresses:[], locations:[]};
+export function compile(source: string, encode: Cpu['encode'], files: ReadonlyMap<string,string> = new Map()): Build {
+  const build: Build = {source, origins:[], included:new Set(), tokens:[], faults:new Map(), heapFaults:new Set(), lines:[], addresses:[], locations:[]};
   try {
-    lex(source, build.tokens);
+    expand(build,files);
+    lex(build.source, build.tokens);
     build.ast = parse(build.tokens);
     build.analysis = analyze(build.ast);
     build.assembly = generate(build.analysis, build.lines, build.faults, build.heapFaults);
@@ -45,8 +120,9 @@ export function compile(source: string, encode: Cpu['encode']): Build {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const line = Number(/^Line (\d+)/.exec(message)?.[1]) - 1;
-    build.error = e instanceof Diagnostic ? e : new Diagnostic(build.lines[line] ?? build.ast ??
+    const error = e instanceof Diagnostic ? e : new Diagnostic(build.lines[line] ?? build.ast ??
       {start:0, end:0, line:1, col:1}, build.lines[line] ? message.replace(/^Line \d+: /,'') : message);
+    build.error = build.origins.length ? new Diagnostic(sourceSpan(build,error.at),error.reason) : error;
   }
   return build;
 }

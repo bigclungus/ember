@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { instantiateCpu } from './cpu.js';
-import { compile, stopReason } from './compiler.js';
+import { compile, stopReason, sourceSpan } from './compiler.js';
 
 const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
-function load(source: string) {
-  const result = compile(source, cpu.encode);
+function load(source: string, files?: Map<string,string>) {
+  const result = compile(source, cpu.encode, files);
   assert.ok(result.program, result.error?.message);
   const p = result.program;
   assert.equal(p.words.length, Math.ceil(result.locations.length / 4));
@@ -744,4 +744,73 @@ test('invalid casts fail before codegen in local and static initializers',()=>{
     assert.match(b.error!.message,/Cannot cast/);
     assert.equal(b.assembly,undefined);
   }
+});
+
+test('nested includes compile in order, with original offsets and one global namespace',()=>{
+  const main = '// @!include(/missing)\n  @!include(/lib/math) // hi\nfn main(){ *(4000 as *uint) = double(21); }';
+  const lib = '@!include(/lib/add.em)\nfn double(x: uint): uint { add(x,x) }';
+  const add = 'fn add(a: uint,b: uint): uint {\n  a+b\n}\n';
+  const files = new Map([['/lib/math',lib],['/lib/add.em',add],['/unused','?']]);
+  const b = load(main,files);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  for (const [name,file,text,line] of [['double','/lib/math',lib,2],['add','/lib/add.em',add,1],['main','/main',main,3]] as const) {
+    const fn = b.analysis!.functions.get(name)!;
+    const span = sourceSpan(b,fn.node);
+    assert.equal(span.file,file);
+    assert.equal(span.line,line);
+    assert.equal(text.slice(span.start,span.end),text.slice(text.indexOf('fn '+name)).trimEnd());
+    assert.equal(sourceSpan(b,b.locations[fn.entry]).file,file);
+  }
+  assert.equal(compile('fn main(){ let s = "@!include(/missing)"; }',cpu.encode).error,undefined);
+});
+test('include expansion reports the offending file, path, cycle or repeated definition',()=>{
+  const files = new Map([['/a','\n@!include(/b)'],['/b','@!include(/main)']]);
+  const main = '@!include(/a)\nfn main(){}';
+  const error = () => compile(main,cpu.encode,files).error!.message;
+  assert.match(error(),/\/b · Line 1.*cycle.*\/main → \/a → \/b → \/main/);
+  files.delete('/b');
+  assert.match(error(),/\/a · Line 2.*File not found: \/b/);
+  for (const path of ['relative','/a/../b','//host','/dir/','']) {
+    files.set('/a','@!include('+path+')');
+    assert.match(error(),/absolute project path/);
+  }
+  files.set('/a','@!include(/b) extra');
+  assert.match(error(),/on its own line/);
+  files.set('/a','fn test() {}');
+  assert.match(compile('@!include(/a)\n'+main,cpu.encode,files).error!.message,/Duplicate.*test/);
+  for (let i=0;i<20;i++) files.set('/'+i,('@!include(/'+(i+1)+')\n').repeat(2));
+  files.set('/20','');
+  assert.match(compile('@!include(/0)',cpu.encode,files).error!.message,/expansion limit/);
+});
+test('compiler diagnostics and runtime failures point into the included file',()=>{
+  const main = '@!include(/lib)\nfn main(){ fail(); }';
+  const files = new Map([['/lib','fn fail(){\n  ?\n}']]);
+  for (const expr of ['?', 'let = 3;', 'foo();']) {
+    files.set('/lib','fn fail(){\n  '+expr+'\n}');
+    const err = compile(main,cpu.encode,files).error!;
+    assert.match(err.message,/^\/lib · Line 2/);
+    assert.equal(err.at.start,files.get('/lib')!.indexOf(expr)+ (expr==='let = 3;' ? 4 : 0));
+  }
+  files.set('/lib','fn fail(){\n  panic("oops");\n}');
+  const b = load(main,files);
+  files.clear();
+  for(let i=0;i<200 && cpu.step()===1;i++) { /* run to halt */ }
+  assert.match(stopReason(b,cpu)!,/oops.*at \/lib line 2$/);
+});
+
+test('repeated statement includes share scope and keep distinct breakpoint lines',()=>{
+  const source = 'fn main(){\r\n  let x = 0;\r\n  @!include(/inc)\r\n  @!include(/inc)\r\n  *(4000 as *uint) = x;\r\n}';
+  const b = load(source,new Map([['/inc','x = x + 1;']]));
+  run();
+  assert.equal(cpu.memory_read(4000),2);
+  const included = b.locations.filter(at=>sourceSpan(b,at).file === '/inc');
+  assert.equal(new Set(included.map(at=>at.line)).size,2);
+  assert.ok(included.every(at=>sourceSpan(b,at).line === 1));
+  const fn = sourceSpan(b,b.analysis!.functions.get('main')!.node);
+  assert.equal(fn.file,'/main');
+  assert.equal(source.slice(fn.start,fn.end),source);
+  const bad = compile(source.replace('4000','?'),cpu.encode,new Map([['/inc','x = x + 1;\n']]));
+  assert.equal(bad.error?.at.start,source.indexOf('4000'));
+  assert.match(bad.error!.message,/^\/main · Line 5/);
 });

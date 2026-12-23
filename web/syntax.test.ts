@@ -60,3 +60,10 @@ test('slice types and fields highlight in Ember source',()=>{
   assert.ok(parts.some(([s,c])=>s==='&' && c==='operator'));
   assert.deepEqual(parts.filter(([s])=>s==='ptr'||s==='size'),[['ptr','symbol'],['size','symbol']]);
 });
+
+test('include directives respect Ember strings, comments and raw assembly',()=>{
+  const directive = '@!include(/lib/math)';
+  assert.deepEqual(colors(directive,'source'),[[directive,'directive']]);
+  const text = '// '+directive+'\n"'+directive+'"\nasm fn f() {\n'+directive+'\n}\n'+directive;
+  assert.equal(lex(text).filter(t=>t.kind==='include').length,1);
+});

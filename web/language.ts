@@ -1,7 +1,7 @@
 import { STACK_BOTTOM } from './cpu.js';
 import { Ty, primitives, signature, pointer, array, slice, UNIT, NEVER } from './types.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
-export interface Span { start: number; end: number; line: number; col: number }
+export interface Span { file?: string; start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
@@ -16,13 +16,13 @@ export interface Tree extends Span {
   field?: Span;
 }
 export class Diagnostic extends Error {
-  constructor(public at: Span, message: string) {
-    super('Line ' + at.line + ', column ' + at.col + ' · ' + message);
+  constructor(public at: Span, public reason: string) {
+    super((at.file ? at.file + ' · ' : '') + 'Line ' + at.line + ', column ' + at.col + ' · ' + reason);
   }
 }
 
 // Editors can scan past unfinished tokens. Compilation still matches at the cursor.
-export const sourceToken = /\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
+export const sourceToken = /@!include\b[^\n]*|\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
 
 // Inside an asm body EmberASM owns the text up to an unquoted closing brace.
 // Semicolon comments and quoted characters can contain braces.
@@ -50,7 +50,7 @@ export function lex(source: string, tokens: Token[] = [], tolerant = false) {
       if (text === '}') assembly = false;
       if (text === '(' || text === '[' || text === '{') depth++;
       if (text === ')' || text === ']' || text === '}') depth--;
-      const kind = text.startsWith('"') ? 'string' : text.startsWith("'") ? 'character' : /^\d/.test(text) ? 'number' : /^[a-zA-Z_]/.test(text)
+      const kind = text.startsWith('@!include') ? 'include' : text.startsWith('"') ? 'string' : text.startsWith("'") ? 'character' : /^\d/.test(text) ? 'number' : /^[a-zA-Z_]/.test(text)
         ? keywords.has(text) ? 'keyword' : 'identifier' : 'operator';
       tokens.push({kind, text, start, end, line, col});
     }

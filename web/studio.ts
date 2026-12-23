@@ -2,7 +2,7 @@ import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
-import { compile, sourcePC, location, type Build } from './compiler.js';
+import { compile, ENTRY, validPath, sourceSpan, sourcePC, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 import type { LineAddresses } from './assembler.js';
@@ -35,14 +35,101 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   let activeRow: HTMLElement | undefined;
   const breaks = new Set<number>();
   source.value = upgradeDeclarations(read('source') ?? source.value);
+  let main = source.value, active = ENTRY, dirty = false;
+  let filesSaved = true;
+  const files = new Map<string,string>();
+  try {
+    const entries = JSON.parse(read('files') ?? '[]');
+    for (const [path,text] of entries) {
+      if (typeof path === 'string' && path !== ENTRY && validPath(path) && typeof text === 'string')
+        files.set(path,text);
+    }
+  } catch { filesSaved = false; }
+  const picker = get('source-file') as HTMLSelectElement;
+  const form = get('file-form') as HTMLFormElement;
+  const path = get('file-path') as HTMLInputElement;
+  const hint = get('file-hint');
+  const positions = new Map<string,{start:number; end:number; top:number; left:number}>();
+  let renaming = false;
   const numbers = get('numbers');
   const overlay = create('div','','source-mark');
   overlay.setAttribute('aria-hidden','true');
   const selection = create('div');
   overlay.append(selection);
   source.before(overlay);
-  highlightEditor(source,'source');
+  const repaint = highlightEditor(source,'source');
   highlightEditor(asm,'assembly');
+  function showFiles() {
+    picker.replaceChildren(...[ENTRY,...[...files.keys()].sort()].map(file=>create('option',file)));
+    picker.value = active;
+    button('rename-file').hidden = button('delete-file').hidden = active === ENTRY;
+    get('file-bar').hidden = false;
+    form.hidden = true;
+    hint.hidden = active === ENTRY;
+    hint.replaceChildren('Entry file is /main · Include with ',create('code','@!include('+active+')'));
+  }
+  function openFile(file: string) {
+    if (file !== active) {
+      if (active === ENTRY || files.has(active))
+        positions.set(active,{start:source.selectionStart,end:source.selectionEnd,top:source.scrollTop,left:source.scrollLeft});
+      active = file;
+      source.value = file === ENTRY ? main : files.get(file)!;
+      const pos = positions.get(file);
+      source.setSelectionRange(pos?.start ?? 0,pos?.end ?? 0);
+      source.scrollTop = pos?.top ?? 0;
+      source.scrollLeft = pos?.left ?? 0;
+      repaint();
+      highlight();
+      renumber();
+      syncSelection();
+    }
+    showFiles();
+    if (current && !dirty) showStatus();
+  }
+  picker.onchange = () => openFile(picker.value);
+  function editPath(rename: boolean) {
+    renaming = rename;
+    path.value = rename ? active : '/';
+    path.setCustomValidity('');
+    button('save-path').textContent = rename ? 'Rename' : 'Create';
+    form.hidden = false;
+    get('file-bar').hidden = true;
+    hint.hidden = false;
+    hint.textContent = rename ? 'Update any includes after renaming.' : 'Use an absolute project path, e.g. /lib/math';
+    path.focus();
+    path.setSelectionRange(1,path.value.length);
+  }
+  button('new-file').onclick = () => editPath(false);
+  button('rename-file').onclick = () => editPath(true);
+  button('cancel-path').onclick = showFiles;
+  path.oninput = () => path.setCustomValidity('');
+  path.onkeydown = e => { if (e.key === 'Escape') showFiles(); };
+  function changeFiles(next: string) {
+    filesSaved = save('files',JSON.stringify([...files]));
+    dirty = true;
+    openFile(next);
+    update();
+    source.focus();
+  }
+  form.onsubmit = e => {
+    e.preventDefault();
+    const file = path.value.trim();
+    if (renaming && active === file) return showFiles();
+    if (!validPath(file) || file === ENTRY || files.has(file)) {
+      path.setCustomValidity(validPath(file) ? 'File already exists' : 'Use / followed by names like lib/math.em');
+      return path.reportValidity();
+    }
+    files.set(file,renaming ? source.value : '');
+    if (renaming) { files.delete(active); positions.delete(active); }
+    changeFiles(file);
+  };
+  button('delete-file').onclick = () => {
+    if (active === ENTRY || !confirm('Delete '+active+' and its contents?')) return;
+    files.delete(active);
+    positions.delete(active);
+    changeFiles(ENTRY);
+  };
+  showFiles();
   function scroll() {
     numbers.style.transform = 'translateY(-' + source.scrollTop + 'px)';
     selection.style.transform = 'translate(' + -source.scrollLeft + 'px,' + -source.scrollTop + 'px)';
@@ -50,12 +137,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   source.onscroll = scroll;
   function highlight(span?: Span) {
     selection.replaceChildren();
-    if (!span) return;
+    if (!span || (span.file ?? ENTRY) !== active) return;
     selection.append(source.value.slice(0,span.start), create('mark',source.value.slice(span.start,span.end)), source.value.slice(span.end) + '\n');
     scroll();
   }
   function select(span: Span) {
     mobile(false);
+    openFile(span.file ?? ENTRY);
     source.focus({preventScroll:true});
     source.setSelectionRange(span.start,span.end);
     source.scrollTop = Math.max(0, (span.line-3)*24);
@@ -63,7 +151,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     highlight();
   }
   function row(parent: HTMLElement, span: Span, tag: string, value: string) {
+    span = sourceSpan(current,span);
     const el = create('button','','artifact');
+    if (span.file) el.title = span.file + ' · Line ' + span.line;
     el.append(create('span',tag),create('code',value));
     el.onmouseenter = () => highlight(span);
     el.onmouseleave = () => highlight();
@@ -77,9 +167,16 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const branch = create('details');
     branch.open = true;
     const title = create('summary',n.kind + ' ' + text);
-    title.onmouseenter = () => highlight(n);
+    const span = sourceSpan(current,n);
+    if (span.file) title.title = span.file + ' · Line ' + span.line;
+    if (span.file && ['IO','Static','Function'].includes(n.kind)) {
+      const jump = create('button',span.file,'file-link');
+      jump.onclick = e => { e.preventDefault(); select(span); };
+      title.append(' ',jump);
+    }
+    title.onmouseenter = () => highlight(span);
     title.onmouseleave = () => highlight();
-    marks.push([title,n]);
+    marks.push([title,span]);
     branch.append(title);
     for (const child of n.children) tree(branch,child);
     parent.append(branch);
@@ -91,7 +188,10 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     stage.replaceChildren();
     for (const tab of stages) tab.setAttribute('aria-pressed',String(activeStage === tab.textContent));
     if (activeStage === 'Tokens') {
-      for (const token of b.tokens) if (token.kind !== 'end') row(stage,token,token.line + ':' + token.col,token.kind.padEnd(12) + token.text);
+      for (const token of b.tokens) if (token.kind !== 'end') {
+        const at = sourceSpan(b,token);
+        row(stage,token,(at.file ? at.file + ' ' : '') + at.line + ':' + at.col,token.kind.padEnd(12) + token.text);
+      }
     } else if (activeStage === 'AST' && b.ast) tree(stage,b.ast);
     else if (activeStage === 'Types' && b.analysis) {
       for (const [name,port] of b.analysis.ports) {
@@ -102,7 +202,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
       for (const [name,fn] of b.analysis.functions) {
         row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-4));
-        for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + v.scope.line + ' · PC [' + v.from + ', ' + v.until + ')');
+        for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + sourceSpan(b,v.scope).line + ' · PC [' + v.from + ', ' + v.until + ')');
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
@@ -125,7 +225,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const line = source.value.slice(0,source.selectionStart).split('\n').length;
     let first: HTMLElement | undefined;
     for (const [el,span] of marks) {
-      const match = span.line === line;
+      const match = (span.file ?? ENTRY) === active && span.line === line;
       el.classList.toggle('related',match);
       if (match) first ??= el;
     }
@@ -138,7 +238,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   source.onselect = syncSelection;
   function update() {
     clearTimeout(timer);
-    current = compile(source.value,cpu.encode);
+    dirty = false;
+    current = compile(main,cpu.encode,files);
+    showStatus();
+    showStage();
+    scroll();
+  }
+  function showStatus() {
     const {error, program} = current;
     notice.replaceChildren();
     notice.classList.toggle('error',!!error);
@@ -150,17 +256,23 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       const count = current.analysis!.functions.size;
       notice.textContent = 'Compiled · ' + program!.words.length + ' words · ' + count + (count === 1 ? ' function' : ' functions');
     }
-    if (!saved) notice.append(' · Draft could not be saved');
+    if (!error && active !== ENTRY && !current.included.has(active)) notice.append(' · '+active+' is not included');
+    if (!saved || !filesSaved) notice.append(' · Draft could not be saved');
     for (const name of ['source-run','source-debug','transfer']) button(name).disabled = !!error;
-    showStage();
-    scroll();
   }
   function renumber() {
     numbers.textContent = source.value.split('\n').map((_,i) => i+1).join('\n');
     scroll();
   }
   source.oninput = () => {
-    saved = save('source',source.value);
+    dirty = true;
+    if (active === ENTRY) {
+      main = source.value;
+      saved = save('source',main);
+    } else {
+      files.set(active,source.value);
+      filesSaved = save('files',JSON.stringify([...files]));
+    }
     renumber();
     highlight();
     marks = [];
@@ -176,13 +288,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     source.dispatchEvent(new Event('input'));
   };
   function start(run: boolean) {
-    if (source.value !== current.source) update();
+    if (dirty) update();
     if (current.program) load(current.assembly!,current,run);
   }
   button('source-run').onclick = () => start(true);
   button('source-debug').onclick = () => start(false);
   button('transfer').onclick = () => {
-    if (source.value !== current.source) update();
+    if (dirty) update();
     if (!current.program) return;
     if (asm.value && asm.value !== current.assembly && !confirm('Replace your EmberASM draft with the compiled program? Save your edits to a slot first to keep them.')) return;
     asm.value = current.assembly!;
@@ -270,7 +382,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         cursor = ref.col-1+ref.text.length;
       }
       code.append(line.slice(cursor));
-      el.append(create('span',String(showSource ? i+1 : pc ?? '')),code);
+      const at = showSource && snapshot?.origins[i];
+      el.append(create('span',String(at ? at.line : showSource ? i+1 : pc ?? '')),code);
+      if (at) el.append(create('small',at.file,'file-label'));
       if (pc === undefined) el.disabled = true;
       else {
         el.title = 'Toggle breakpoint at PC ' + pc;
@@ -316,7 +430,8 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
     }
     const info = get('trace-info');
-    info.textContent = 'PC ' + pc + (span ? ' · Line ' + span.line : '');
+    const at = span && snapshot && sourceSpan(snapshot,span);
+    info.textContent = 'PC ' + pc + (at?.file ? ' · ' + at.file : '') + (at ? ' · Line ' + at.line : '');
     if (locals.hidden) return;
     pc = origin;
     const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];

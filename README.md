@@ -38,7 +38,29 @@ When updating old drafts, multiply word offsets by four, use byte transfers for 
 
 ## Ember source workspace
 
-**Code** compiles a single Ember source file as you type. Inspect tokens, an expandable AST, types and frame allocations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
+**Code** compiles the project from `/main` as you type, whichever file is open. Inspect tokens, an expandable AST, types and frame allocations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
+
+### Project files
+
+Use **New file** to create `/lib/math` with this content.
+
+```ember
+fn double(x: uint): uint { x + x }
+```
+
+Then put the following in `/main`.
+
+```ember
+@!include(/lib/math)
+fn main() { let answer = double(21); }
+```
+
+- Each directive takes its own line. Ember expands it in place before parsing, including nested directives. Every occurrence expands again, so including the same definition twice produces a duplicate name error. IO still precedes functions in the expanded program.
+- Paths are absolute, case sensitive and local to this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Paths never read from the host filesystem or network.
+- The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
+- Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 total includes and 1,000,000 UTF-16 code units of included source.
+
+### Ember example
 
 ```ember
 io key: textin = textin(on_key);
@@ -194,13 +216,14 @@ The first three argument words travel in A, B and C. After the normal Ember prol
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
 
-The two drafts and pane split persist locally. Ember reads previous drafts, slots and display preferences on the same browser and origin. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
+The Ember project, EmberASM draft and pane split persist locally. Ember reads previous drafts, slots and display preferences on the same browser and origin. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
 
 ### Planned work
 
-- Explore multiple source files, followed by shared program and library storage with uploads restricted to authorized GitHub identities.
+- Explore shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
-- Add structs and associated functions.
+- Add structs and associated functions, then explore generics.
+- Backlog items include modules, visibility rules and imports.
 
 ## Instructions
 
