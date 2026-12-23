@@ -110,15 +110,35 @@ Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` 
 
 Opening a saved Ember draft migrates old slice types, length fields and borrowed ranges when the draft parses. For pasted programs, change `*[T]` to `&[T]`, `.len` to `.size` and `&a[i..]` to `a[i..]`. Update old display writes such as `*display = c` to `display[0] = c`.
 
+### Explicit casts
+
+Ember checks each `as` independently. Only the following direct conversions are available.
+
+| Source | Allowed destinations |
+| --- | --- |
+| `bool` | `uint`, `int`, `byte` |
+| `byte` | `uint`, `int`, `char`, `bool` |
+| `char` | `byte`, `uint`, `int` |
+| `int` | `uint`, `byte`, `char`, `bool` |
+| `uint` | `int`, `byte`, `char`, `bool`, `*T` |
+| `*T` | `uint`, `*U` |
+| `[T; N]`, `&[T]` | `*T` |
+
+Use `uint` for numeric addresses. For example, `true as *uint` fails to compile. Writing `true as uint as *uint` explicitly produces address 1. Dereferencing that pointer faults because a word needs four-byte alignment.
+
+Arrays and slices can yield a pointer to their exact element type. To reinterpret a raw address, use `src.ptr as *byte` or `src as *char as *byte` for a character slice. This drops bounds information. To keep bounds checks, convert each element as in the copy loop below. Equal element widths do not permit a cast between slices.
+
+The implicit conversion from `*[T; N]` to `&[T]` still works where a slice is expected.
+
 ### Heap and panics
 
 ```ember
 fn main() {
-    let src = "abc" as &[byte];
+    let src = "abc";
     let dest = alloc(src.size);
     let i = 0;
     while i < src.size {
-        dest[i] = src[i];
+        dest[i] = src[i] as byte;
         i = i + 1;
     }
     free(dest);
@@ -126,8 +146,6 @@ fn main() {
 ```
 
 `alloc(count): &[byte]` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. When updating pointer-based drafts, replace `alloc(n) as *uint` with `alloc(n).ptr as *uint` and remove null checks. For 100 words, allocate `100 * sizeof(uint)` bytes.
-
-Slice casts preserve the address and element count. Both element types must have the same size and alignment. For example, `"abc" as &[byte]` yields three bytes. A raw pointer has no length and cannot be cast to a slice.
 
 Call `free(buf)` once on the original allocation. The original raw address also works. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
 

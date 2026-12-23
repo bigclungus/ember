@@ -26,6 +26,22 @@ export function array(t: Ty, count: number) {
 export function signature(args: Ty[], result: Ty) {
   return new Ty('(' + args.join(', ') + ') -> ' + result,'function',1,undefined,undefined,args,result);
 }
+// Explicit casts are directional. Never infer a path through intermediate types.
+const scalarCasts = new Map<Ty,readonly Ty[]>([
+  [BOOL, [UINT, INT, BYTE]],
+  [BYTE, [UINT, INT, CHAR, BOOL]],
+  [CHAR, [BYTE, UINT, INT]],
+  [INT,  [UINT, BYTE, CHAR, BOOL]],
+  [UINT, [INT, BYTE, CHAR, BOOL]],
+]);
+
+export function canCast(from: Ty, to: Ty): boolean {
+  if (from.pointer) return to === UINT || to.pointer;
+  if (from.array || from.slice) return to.pointer && from.element!.same(to.element!);
+  if (to.pointer) return from === UINT;
+  return scalarCasts.get(from)?.includes(to) ?? false;
+}
+
 export function displayWord(t: Ty, word: number) {
   if (t === INT) return String(word | 0);
   if (t === BOOL) return word ? 'true' : 'false';

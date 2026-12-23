@@ -242,7 +242,7 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   const b=load(String.raw`io key: textin = textin(on_key);
     static buf: [char; 16] = ['\0'; 16];
     fn on_key(): () {
-      let p = alloc(2) as &[char];
+      let p = alloc(2).ptr as *char;
       p[0] = *key; buf[1] = p[0]; free(p);
     }
     fn main(): ! {
@@ -425,7 +425,7 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
 });
 
 test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
-  assert.match(compile('fn main(){let s="abc" as &[uint];}',cpu.encode).error!.message,/&\[char\].*&\[uint\].*size/);
+  assert.match(compile('fn main(){let s="abc" as &[uint];}',cpu.encode).error!.message,/&\[char\].*&\[uint\].*individually/);
   assert.match(compile('fn main(){let s=alloc(3).ptr as &[byte];}',cpu.encode).error!.message,/no slice length/);
   load(`fn main() {
     let src = "abc";
@@ -464,18 +464,18 @@ test('raw functions see zero-extended narrow arguments and work as an entry poin
   assert.equal(cpu.memory_read(4000),42);
 });
 
-test('allocation returns the requested slice length and supports a same-size slice cast', () => {
-  load(`fn memcp(src: &[byte], dest: &[byte], size: uint) {
+test('allocation returns the requested slice length and accepts converted elements', () => {
+  load(`fn memcp(src: &[char], dest: &[byte], size: uint) {
     let idx = 0;
     while idx < size {
-      dest[idx] = src[idx];
+      dest[idx] = src[idx] as byte;
       idx = idx + 1;
     }
   }
   fn main() {
     let src = "abc";
     let dest = alloc(sizeof(char) * 3);
-    memcp(src as &[byte], dest as &[byte], src.size);
+    memcp(src, dest, src.size);
     *(4000 as *uint) = dest.size;
     *(4004 as *uint) = (dest[2] as uint) + (*dest.ptr as uint);
     *(4008 as *uint) = (dest.ptr as uint) % 4;
@@ -519,10 +519,10 @@ test('indirect allocation panics at the failing call when the heap fills', () =>
   assert.match(stopReason(b,cpu)!,/Out of memory at line 6/);
 });
 
-test('bounds panic before accessing rounded padding, even through a slice cast', () => {
+test('bounds panic before accessing rounded padding when storing a converted byte', () => {
   const b=load(`fn main() {
-    let s = alloc(3) as &[char];
-    s[3] = 'x';
+    let s = alloc(3);
+    s[3] = 'x' as byte;
   }`);
   let status=1;
   for(let i=0;i<500 && status===1;i++) status=cpu.step();
@@ -609,7 +609,7 @@ test('textout is a fixed write-only array that can be passed as a slice or raw a
     fn mark(s: &[char]) { s[s.size - 1] = '!'; }
     fn main() {
       let src = "abc";
-      memcp(src as *byte, display as *byte, sizeof(char) * src.size);
+      memcp(src.ptr as *byte, display.ptr as *byte, sizeof(char) * src.size);
       display[3] = 'd';
       display.ptr[4] = 'e';
       mark(&display);
@@ -683,4 +683,65 @@ test('slice coercions work in reassignment, function returns, nested types and a
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[12,42,2,90]);
+});
+
+test('as checks each direct conversion against the directional cast matrix',()=>{
+  const allowed: Record<string,string[]> = {
+    bool: ['uint','int','byte'],
+    byte: ['uint','int','char','bool'],
+    char: ['byte','uint','int'],
+    int: ['uint','byte','char','bool'],
+    uint: ['int','byte','char','bool','*uint','*char'],
+    '*uint': ['uint','*uint','*char'],
+    '*char': ['uint','*uint','*char'],
+    '[char; 2]': ['*char'],
+    '&[char]': ['*char'],
+    '(uint) -> uint': [],
+  };
+  for (const [from,targets] of Object.entries(allowed)) {
+    for (const to of [...Object.keys(allowed),'&[byte]','()','!']) {
+      const b=compile('fn probe(v: '+from+') { v as '+to+'; } fn main() {}',cpu.encode);
+      const context=from+' as '+to;
+      if (targets.includes(to)) {
+        assert.ok(b.program,context+' '+b.error?.message);
+      } else {
+        assert.equal(b.program,undefined,context);
+        assert.ok(b.error?.message.includes('Cannot cast '+from+' to '+to+'.'),context+' '+b.error?.message);
+      }
+    }
+  }
+});
+
+test('explicit intermediate casts preserve numeric and symbolic addresses',()=>{
+  load(`static text: *byte = "A" as *char as *byte;
+    static address: uint = true as uint as *uint as uint;
+    static words: &[uint] = 4000 as *[uint; 5];
+    fn main() {
+      let p = true as uint as *uint;
+      let src = "BC";
+      let bytes = src as *char as *byte;
+      words[0] = p as uint;
+      words[1] = address;
+      words[2] = *text as uint;
+      words[3] = bytes[1] as uint;
+      words[4] = words.size;
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012,4016].map(i=>cpu.memory_read(i)),[1,1,65,67,5]);
+});
+
+test('invalid casts fail before codegen in local and static initializers',()=>{
+  for(const source of [
+    'fn main(){ let x = true as *uint; }',
+    'static p: *uint = true as *uint; fn main() {}',
+    'static p: *byte = "abc" as *byte; fn main() {}',
+    'fn main(){ let x = "abc" as &[byte]; }',
+    'fn main(){ let x = [1,2] as *byte; }',
+    'fn main(){ let x = () as uint; }',
+    'fn main(){ let x = panic() as uint; }'
+  ]) {
+    const b=compile(source,cpu.encode);
+    assert.match(b.error!.message,/Cannot cast/);
+    assert.equal(b.assembly,undefined);
+  }
 });

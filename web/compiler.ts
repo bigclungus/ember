@@ -264,9 +264,12 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       case 'Number': return [String(Number(n.text))];
       case 'Bool': return [n.text === 'true' ? '1':'0'];
       case 'Cast': case 'Unary': {
-        if (type(n).slice) return constant(x);
-        if (type(n).pointer && (type(x).slice || type(x).array)) return [constant(x)[0]];
-        const value = Number(constant(x)[0]);
+        const word = constant(x)[0];
+        // Address constants can still be symbolic until assembly. Slice-to-pointer
+        // casts discard the count. Only implicit array coercion supplies a count.
+        if (info.decay.has(n)) return [word,String(info.decay.get(n))];
+        if (n.kind === 'Cast' && !type(n).narrow) return [word];
+        const value = Number(word);
         if (!Number.isFinite(value)) throw new Diagnostic(n,'Expected a numeric constant');
         return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : type(n) === BYTE ? value & 255 : value)];
       }

@@ -1,6 +1,6 @@
 import { STACK_BOTTOM } from './cpu.js';
 import { Diagnostic, type Tree } from './language.js';
-import { Ty, BYTE, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
+import { Ty, canCast, BYTE, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
 
 export interface Binding {
   node: Tree;
@@ -252,21 +252,23 @@ export function analyze(root: Tree) {
         case 'Cast': {
           result = node.declared!;
           const t = check(x,scope,undefined,result.pointer ? 'address' : 'read');
-          if ((t.array || t.slice) && result.pointer) {
-            if (staticInit && t.array && x.kind !== 'Name') fail(node,'Give the array storage before taking its address');
-            break;
+          if (!canCast(t,result)) {
+            let advice = '';
+            if (t.same(result)) advice = ' Remove the redundant cast.';
+            else if (t.pointer && t.element!.array && result.slice && t.element!.element!.same(result.element!))
+              advice = ' An array pointer converts implicitly where this slice is expected. Remove the cast.';
+            else if (t.pointer && result.slice) advice = ' A raw pointer has no slice length.';
+            else if ((t.array || t.slice) && result.pointer)
+              advice = ' Use .ptr for a pointer to the first element (*' + t.element + ').';
+            else if (t.slice && result.slice) advice = ' Convert the elements individually.';
+            else if (t.array && result.slice && t.element!.same(result.element!)) advice = ' Use a range such as array[..] to create a slice.';
+            else if (result.pointer && (t.numeric || t === CHAR || t === BOOL))
+              advice = ' Only uint can be used as a numeric address.';
+            else if (t.pointer && (result.numeric || result === CHAR || result === BOOL))
+              advice = ' A raw address can only be converted directly to uint.';
+            fail(node,'Cannot cast ' + t + ' to ' + result + '.' + advice);
           }
-          if (t.slice && result.slice) {
-            if (t.stride !== result.stride || t.element!.packed !== result.element!.packed)
-              fail(node,'Cannot cast ' + t + ' to ' + result + '. Slice elements need the same size and alignment');
-            break;
-          }
-          if (t.slice || result.slice) {
-            if (t.pointer && result.slice) fail(node,'Cannot cast ' + t + ' to ' + result + '. A pointer has no slice length');
-            fail(node,'Cannot cast ' + t + ' to ' + result + '. A slice carries both an address and a length. Cast individual elements instead');
-          }
-          if (t.size !== 1 || result.size !== 1 || t.array || result.array || t.callable || result.callable)
-            fail(node,'Expected a scalar or pointer cast');
+          if (staticInit && t.array && x.kind !== 'Name') fail(node,'Give the array storage before taking its address');
           break;
         }
         case 'Unary': {
