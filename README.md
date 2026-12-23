@@ -84,6 +84,39 @@ fn main() {
 
 Use `fn name(parameters): result` for declarations. The default result is `()`. A final expression without a semicolon is the value of a block. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
+### Structs, tuples and enums
+
+`struct Ready` defines a distinct zero-byte type. Named structs and enums accept explicit type arguments. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
+
+```ember
+io display: textout = textout(2);
+
+struct Ready
+struct Pair<T> { first: T, second: T, state: Ready }
+enum Choice<T> { none, one(T), both { items: Pair<T> } }
+
+fn main() {
+  let a = 12;
+  let a = "banana";
+  let pair = Pair<char> { first: a[0], second: '!', state: Ready };
+  let choice = Choice<char>::both { items: pair };
+  let chars = switch choice {
+    Choice::none -> ('?', '?'),
+    Choice::one -> (choice.0, '!'),
+    Choice::both -> (choice.items.first, choice.items.second),
+  };
+  display[0] = chars.0;
+  display[1] = chars.1;
+}
+```
+
+This prints `b!`. Each `let` creates a new binding after evaluating the initializer. Pointers to a previous local still point to its own slot. Inner blocks restore outer names on exit.
+
+- Tuples support one to eight elements. Use `(x,)` for a singleton and `(uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
+- Switch on a named enum value. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
+- Fields start on word boundaries and consume whole words, except zero-sized values, which take no space. Arrays still pack narrow elements. Enum storage starts with a four-byte tag numbered from zero in declaration order, then enough space for the largest payload.
+- Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.
+
 ### Generic functions
 
 ```ember
@@ -234,7 +267,7 @@ An `asm fn` uses the declared signature for type checking and receives arguments
 
 ### Calling convention
 
-The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array, struct, tuple and enum returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
 
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
@@ -245,7 +278,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 - Explore shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
-- Add structs and associated functions. Explore generic structs and constraints once those are available.
+- Add associated functions and explore generic constraints.
 - Backlog items include modules, visibility rules and imports.
 
 ## Instructions

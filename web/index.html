@@ -97,6 +97,28 @@ fn main(): () {
   *p = s[0];
   free(buf);
 }</pre>
+            <h3>Structs, tuples and enums</h3>
+            <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
+            <pre>io display: textout = textout(2);
+
+struct Ready
+struct Pair&lt;T&gt; { first: T, second: T, state: Ready }
+enum Choice&lt;T&gt; { none, one(T), both { items: Pair&lt;T&gt; } }
+
+fn main() {
+  let a = 12;
+  let a = "banana";
+  let pair = Pair&lt;char&gt; { first: a[0], second: '!', state: Ready };
+  let choice = Choice&lt;char&gt;::both { items: pair };
+  let chars = switch choice {
+    Choice::none -&gt; ('?', '?'),
+    Choice::one -&gt; (choice.0, '!'),
+    Choice::both -&gt; (choice.items.first, choice.items.second),
+  };
+  display[0] = chars.0;
+  display[1] = chars.1;
+}</pre>
+            <p>Switch on an enum variable. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
             <h3>Arrays, slices and pointers</h3>
             <pre>let arr: [char; 3] = "abc";
 let p = &amp;arr;              // *[char; 3]

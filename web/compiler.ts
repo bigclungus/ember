@@ -215,8 +215,8 @@ function embedded(body: Tree, label: () => string, raw: boolean, diverges = fals
   return {rows,written};
 }
 
-// Code precedes static data. A holds scalar results and array addresses.
-// Slices use A:B. For array returns the caller supplies a destination in E.
+// Code precedes static data. A holds scalar results and aggregate addresses.
+// Slices use A:B. For aggregate returns the caller supplies a destination in E.
 function generate(info: Analysis, lines: Span[], faults: Map<number,string>, heapFaults: Set<number>) {
   const output: string[] = [];
   let pc = 0, serial = 0, depth = 0, exit = '', useDiv = false, indirect = false;
@@ -281,7 +281,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
     reserve(node,fn.slots-word);
     visit(node.children.at(-1)!);
     emit(node,exit + ':');
-    if (node.declared!.array) {
+    if (node.declared!.aggregate) {
       emit(node,'mov c, e');
       store(node,node.declared!);
       emit(node,'mov a, e');
@@ -332,6 +332,23 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
   function constant(n: Tree): string[] {
     const x = n.children[0];
     switch (n.kind) {
+      case 'Construct': case 'Tuple': {
+        const t = type(n), words = Array<string>(t.size).fill('0');
+        const shape = info.shapes.get(n) ?? t.shapes[0];
+        if (shape.tag !== undefined) words[0] = String(shape.tag);
+        n.children.forEach((init,i)=>{
+          const f = n.kind === 'Tuple' ? shape.fields[i] : info.fields.get(init)!;
+          const values = constant(n.kind==='Tuple' ? init : init.children[0]);
+          const start = f.offset/4;
+          if (f.type.packed) {
+            for (let j=0;j<values.length;j++) {
+              const index = start + (j>>2);
+              words[index] = String((Number(words[index]) | ((Number(values[j]) & 255) << (8*(j%4)))) >>> 0);
+            }
+          } else values.forEach((v,j)=>words[start+j]=v);
+        });
+        return words;
+      }
       case 'Repeat': return Array(Number(n.text)).fill(constant(x)).flat();
       case 'Array': return n.children.flatMap(constant);
       case 'String': return type(n).slice ? [info.literals.get(n)!,String(n.value!.length)] : ascii(n);
@@ -384,14 +401,15 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
   }
   function read(n: Tree) {
     const t = type(n);
-    if (t.array) return;
+    if (t.aggregate) return;
     if (t.slice && !info.decay.has(n)) emit(n,'mov b, [a + 4]');
     emit(n,t.narrow ? 'mov a, byte [a]' : 'mov a, [a]');
     if (t !== BYTE) normalize(n,t);
   }
-  // Store A (or A:B) at C. For arrays A points to the source.
+  // Store A (or A:B) at C. For aggregates A points to the source.
   function store(n: Tree, t: Ty) {
-    if (!t.array) {
+    if (!t.size) return;
+    if (!t.aggregate) {
       emit(n,t.narrow ? 'mov byte [c], a' : 'mov [c], a');
       if (t.slice) emit(n,'mov [c + 4], b');
       return;
@@ -407,6 +425,10 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       const v = info.bindings.get(n);
       if (v) local(n,v.offset);
       else emit(n,'mov a, '+(portNames.get(n.text) ?? '__var_'+n.text));
+    } else if (n.kind === 'Field') {
+      visit(base);
+      const offset = info.fields.get(n)!.offset;
+      if (offset) emit(n,'add a, '+offset);
     } else if (n.kind === 'Unary') visit(base);
     else if (n.kind === 'Index' || n.kind === 'Range') {
       const t = type(base);
@@ -439,7 +461,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
     const [callee,...args] = n.children;
     const direct = callee.kind === 'Name' && !info.bindings.has(callee) && !info.globals.has(callee.text);
     const count = args.reduce((sum,a)=>sum+type(a).size,0);
-    const returning = type(n).array;
+    const returning = type(n).aggregate;
     if (!direct) { indirect = true; push(n,'d'); visit(callee); push(n); }
     if (returning) push(n,'e');
     reserve(n,count);
@@ -484,7 +506,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       }
       case 'Block':
         n.children.forEach(visit);
-        for (const v of variables) if (v.scope === n) v.until = pc;
+        for (const v of variables) if (v.scope === n && !v.until) v.until = pc;
         break;
       case 'Discard': visit(x); break;
       case 'Cast': visit(x); normalize(n,t); break;
@@ -508,9 +530,54 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       case 'Index': address(n); read(n); break;
       case 'Range': address(n); break;
       case 'Field':
+        if (info.fields.has(n)) { address(n); read(n); break; }
         visit(x); // Both arrays and slices already have their first address in A.
         if (op === 'size') out('mov a, '+(type(x).array ? type(x).length : 'b'));
         break;
+      case 'Construct': case 'Tuple': {
+        const offset = info.temps.get(n)!;
+        const shape = info.shapes.get(n) ?? t.shapes[0];
+        // Clear padding and inactive payload words, then initialize in
+        // expression order, even if it differs from declaration order.
+        if (t.size) {
+          local(n,offset,'c');
+          const again = label();
+          out('mov a, 0','mov b, '+t.size,again+':','mov [c], a','add c, 4','sub b, 1','cmp b, 0','jne '+again);
+        }
+        if (shape.tag !== undefined) {
+          local(n,offset,'c');
+          out('mov a, '+shape.tag,'mov [c], a');
+        }
+        n.children.forEach((init,i)=>{
+          const f = n.kind === 'Tuple' ? shape.fields[i] : info.fields.get(init)!;
+          visit(n.kind === 'Tuple' ? init : init.children[0]);
+          local(init,offset+f.offset,'c');
+          store(init,f.type);
+        });
+        local(n,offset);
+        break;
+      }
+      case 'Switch': {
+        const offset = info.temps.get(n)!;
+        visit(x);
+        local(n,offset,'c');
+        store(n,type(x));
+        local(n,offset);
+        out('mov a, [a]');
+        const end = label();
+        for (const arm of n.children.slice(1)) {
+          const next = label(), shape = info.shapes.get(arm);
+          if (shape) emit(arm,'cmp a, '+shape.tag,'jne '+next);
+          const bound = info.bindings.get(arm.children[0])!;
+          bound.from = pc;
+          visit(arm.children[1]);
+          bound.until = pc;
+          emit(arm,'jmp '+end,next+':');
+        }
+        if (n.children.at(-1)!.text !== '_') panic(n,'Invalid enum tag');
+        out(end+':');
+        break;
+      }
       case 'Repeat': case 'Array': {
         const offset = info.temps.get(n)!;
         if (n.kind === 'Repeat') {
@@ -518,9 +585,9 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
           local(n,offset,'c');
           const loop = label();
           out('push e','mov e, '+op,loop+':');
-          if (type(x).array) out('push a');
+          if (type(x).aggregate) out('push a');
           store(n,type(x));
-          if (type(x).array) out('pop a'); else out('add c, '+type(x).bytes);
+          if (type(x).aggregate) out('pop a'); else out('add c, '+type(x).bytes);
           out('sub e, 1','cmp e, 0','jne '+loop,'pop e');
         } else n.children.forEach((item,i)=>{
           visit(item);
@@ -536,6 +603,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
           local(n,binding!.offset,'c');
           store(n,binding!.type);
         }
+        if (binding!.previous) binding!.previous.until = pc;
         binding!.from = pc;
         break;
       case 'Assign':

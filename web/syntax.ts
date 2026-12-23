@@ -16,11 +16,12 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (text.startsWith('//')) return 'comment';
   if (/^\d/.test(text) || text === 'true' || text === 'false') return 'number';
   if (text[0] === '"' || text[0] === "'") return 'string';
+  if (text === 'switch' && /^\s+[a-z_]\w*\s*\{/i.test(line.slice(end))) return 'keyword';
+  if (/^[A-Z]/.test(text)) return 'type';
   if (['byte','uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
   if ((text === 'size' || text === 'ptr') && line[end-text.length-1] === '.') return 'symbol';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*(?:\(|<[^\n]*>\s*\()/.test(line.slice(end))) return 'symbol';
-  if (/^[A-Z]$/.test(text)) return 'type';
   if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';
 }
 

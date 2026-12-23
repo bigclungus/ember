@@ -183,6 +183,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     for (const child of n.children) tree(branch,child);
     parent.append(branch);
   }
+  function showLayout(decl: Tree, t: Ty) {
+    row(stage,decl,t.kind,t.name+' · '+t.bytes+' bytes');
+    for (const shape of t.shapes) {
+      if (shape.tag !== undefined) row(stage,decl,'tag '+shape.tag,shape.name);
+      for (const f of shape.fields) row(stage,decl,'+'+f.offset,f.name+': '+f.type);
+    }
+  }
   function showStage() {
     const b = current;
     marks = [];
@@ -196,6 +203,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
     } else if (activeStage === 'AST' && b.ast) tree(stage,b.ast);
     else if (activeStage === 'Types' && b.analysis) {
+      for (const decl of b.analysis.records.values()) {
+        const t = decl.declared!;
+        if (t.params.length) row(stage,decl,t.kind,t.name+'<'+t.params.join(', ')+'> · see Mono for layouts');
+        else showLayout(decl,t);
+      }
       for (const [name,port] of b.analysis.ports) {
         row(stage,port.node,'IO',name + ': ' + b.analysis.types.get(port.node) + ' · ' + port.address + (port.width > 1 ? ' .. ' + (port.address+port.width-1) : ''));
       }
@@ -208,12 +220,18 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
-        if (['Block','Function','Let','Parameter','IO','Discard'].includes(expr.kind)) continue;
+        if (['Block','Function','Let','Parameter','IO','Discard','Struct','Enum','Init','Bind'].includes(expr.kind)) continue;
         row(stage,expr,t.name,b.source.slice(expr.start,expr.end).split('\n')[0]);
       }
     } else if (activeStage === 'Mono' && b.analysis) {
       stage.append(create('h3','Monomorphization'));
-      if (!b.analysis.templates.size)
+      for (const decl of b.analysis.records.values()) {
+        const t = decl.declared!;
+        if (!t.params.length) continue;
+        row(stage,decl,'template',t.name+'<'+t.params.join(', ')+'>');
+        for (const instance of t.specializations) showLayout(decl,instance);
+      }
+      if (!b.analysis.templates.size && stage.children.length===1)
         stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id<uint>(42) to inspect its concrete version.'));
       for (const [name,template] of b.analysis.templates) {
         const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
@@ -438,12 +456,25 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   }
   button('show-source').onclick = () => { showSource = true; showListing(); };
   button('show-asm').onclick = () => { showSource = false; showListing(); };
-  function inspectValue(t: Ty, address: number): string {
+  function inspectValue(t: Ty, address: number, level = 0): string {
+    if (level >= 4) return '…';
+    if (t.record) {
+      const tag = t.kind === 'enum' ? cpu.memory_read(address)>>>0 : 0;
+      const shape = t.shapes[tag];
+      if (!shape) return 'invalid tag '+tag;
+      const name = t.kind === 'enum' ? shape.name : t.kind === 'tuple' ? '' : t.name;
+      if (shape.form === 'unit') return name;
+      const named = shape.form === 'fields';
+      const fields = shape.fields.slice(0,6).map(f=>(named ? f.name+': ' : '')+inspectValue(f.type,address+f.offset,level+1));
+      if (shape.fields.length>6) fields.push('…');
+      return name+(named ? ' { ' : '(')+fields.join(', ')+(named ? ' }' : t.kind==='tuple' && fields.length===1 ? ',)' : ')');
+    }
+    if (!t.size) return '0 bytes';
     const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address)>>>0;
     if (t.callable) return [...snapshot!.analysis!.functions.values()].find(fn=>fn.entry===word)?.node.text ?? 'fn @ '+word;
     if (t.slice) return '@'+word+' · size '+(cpu.memory_read(address+4)>>>0);
     if (t.array) {
-      if (t.element!.array || t.element!.size !== 1) return '@'+address+' · size '+t.length;
+      if (t.element!.aggregate || t.element!.size !== 1) return '@'+address+' · size '+t.length;
       const items = Array.from({length:Math.min(t.length!,6)},(_,i)=>displayWord(t.element!,t.element!.narrow ? cpu.memory_byte(address+i) : cpu.memory_read(address+i*t.stride)));
       return '['+items.join(', ')+(t.length!>6 ? ', …' : '')+']';
     }
@@ -483,9 +514,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         const fn = functions.find(fn => fn.frame <= pc && pc < fn.exit);
         if (!fn) break;
         rows.push(fn.node.text + '()    F = ' + f);
-        for (const v of fn.variables) {
-          if (pc >= v.from && pc < v.until) rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + inspectValue(v.type,f+v.offset) + '    ' + location(v));
-        }
+        const visible = new Map(fn.variables.filter(v=>pc>=v.from && pc<v.until).map(v=>[v.node.text,v]));
+        for (const v of visible.values())
+          rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + inspectValue(v.type,f+v.offset) + '    ' + location(v));
         const parent = cpu.memory_read(f)>>>0;
         if (parent <= f) break;
         pc = (cpu.memory_read(f+4)>>>0)-4;

@@ -1,9 +1,9 @@
 import { STACK_BOTTOM } from './cpu.js';
-import { Ty, primitives, signature, pointer, array, slice, UNIT, NEVER } from './types.js';
+import { Ty, tuple, type Shape, primitives, signature, pointer, array, slice, UNIT, NEVER } from './types.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
 export interface Span { file?: string; start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
-export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
+export type Kind = 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Construct' | 'Init' | 'Tuple' | 'Switch' | 'Arm' | 'Bind' | 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
   'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Field' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
@@ -16,6 +16,7 @@ export interface Tree extends Span {
   typeArgs?: Ty[];
   value?: string;
   field?: Span;
+  form?: Shape['form'];
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, public reason: string) {
@@ -24,7 +25,7 @@ export class Diagnostic extends Error {
 }
 
 // Editors can scan past unfinished tokens. Compilation still matches at the cursor.
-export const sourceToken = /@!include\b[^\n]*|\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
+export const sourceToken = /@!include\b[^\n]*|\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
 
 // Inside an asm body EmberASM owns the text up to an unquoted closing brace.
 // Semicolon comments and quoted characters can contain braces.
@@ -64,7 +65,7 @@ export function lex(source: string, tokens: Token[] = [], tolerant = false) {
   tokens.push({kind:'end', text:'', start, end:start, line, col});
   return tokens;
 }
-export const keywords: ReadonlySet<string> = new Set('asm fn let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _'.split(' '));
+export const keywords: ReadonlySet<string> = new Set('asm fn struct enum let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _'.split(' '));
 const precedence = new Map([
   ['='], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==','!='], ['<','<=','>','>='],
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],
@@ -87,23 +88,75 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     return n;
   }
   const parameters = new Map<string,Ty>();
+  // Split a shift or comparison token only while closing a type argument
+  // list. Keep the original tokens intact in the compiler inspector.
+  tokens = tokens.slice();
+  function closeAngle() {
+    if (is('>>') || is('>=')) {
+      const t = peek();
+      tokens.splice(i,1,{...t,text:'>',end:t.start+1},{...t,text:t.text[1],start:t.start+1,col:t.col+1});
+    }
+    need('>');
+  }
+  function typeParameters() {
+    if (eat('<')) {
+      do {
+        const param = peek(), key = name();
+        if (parameters.has(key)) throw new Diagnostic(param,'Duplicate type parameter ' + key);
+        parameters.set(key,new Ty(key,'parameter'));
+      } while (eat(','));
+      closeAngle();
+    }
+    return [...parameters.values()];
+  }
+  function recordType(t: Ty, at: Token) {
+    const args: Ty[] = [];
+    if (eat('<')) {
+      do { args.push(type()); } while (eat(','));
+      closeAngle();
+      if (args.some(a=>!a.valueType)) throw new Diagnostic(at,'Expected a value type argument');
+    }
+    const concrete = args.length ? t.apply(args) : t;
+    applications.push([concrete,at]);
+    return concrete;
+  }
+  const applications: [Ty,Span][] = [];
+  const named = new Map<string,Ty>();
+  const layouts: [Ty,Span][] = [];
+  for (const [j,token] of tokens.entries()) {
+    if (token.text !== 'struct' && token.text !== 'enum') continue;
+    const id = tokens[j+1];
+    if (id?.kind !== 'identifier') continue;
+    if (named.has(id.text)) throw new Diagnostic(id,'Duplicate type '+id.text);
+    const t = new Ty(id.text,token.text);
+    named.set(id.text,t);
+    layouts.push([t,id]);
+  }
+  function tupleType(items: Ty[], at: Token) {
+    if (items.length > 8) throw new Diagnostic(at,'Tuples support at most 8 elements');
+    if (items.some(t=>!t.valueType)) throw new Diagnostic(at,'Expected value types in tuple');
+    const t = tuple(items);
+    layouts.push([t,at]);
+    return t;
+  }
   function type(): Ty {
     if (eat('!')) return NEVER;
     if (is('(')) {
-      const args = list(type);
+      const start = peek(), args = list(type);
       if (eat('->')) {
-        if (args.some(t=>!t.size)) fail('word-sized or aggregate arguments');
+        if (args.some(t=>!t.valueType)) fail('word-sized or aggregate arguments');
         return signature(args,type());
       }
-      if (args.length) fail('->');
-      return UNIT;
+      if (!args.length) return UNIT;
+      if (args.length === 1 && tokens[i-2].text !== ',') return args[0];
+      return tupleType(args,start);
     }
     const at = peek();
     const view = eat('&'), indirect = !view && eat('*');
     if (view || is('[')) {
       need('[');
       const elem = type();
-      if (!elem.size) fail('an element type with storage');
+      if (!elem.valueType) fail('an element type with storage');
       if (view || (indirect && is(']'))) {
         if (indirect) {
           if (!migrate) throw new Diagnostic(at,'Slice types use &[T]. Use *[T; N] for a pointer to a fixed array');
@@ -114,20 +167,20 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       }
       need(';');
       const length = count();
-      if (!elem.symbolic && elem.bytes * length > STACK_BOTTOM) fail('an array that fits in memory');
       need(']');
       const t = array(elem,length);
+      layouts.push([t,at]);
       return indirect ? pointer(t) : t;
     }
     if (indirect) {
       const t = type();
-      if (!t.size) fail('a pointer target with storage');
+      if (!t.valueType) fail('a pointer target with storage');
       return pointer(t);
     }
-    const t = primitives.get(peek().text) ?? parameters.get(peek().text);
+    const t = primitives.get(peek().text) ?? parameters.get(peek().text) ?? named.get(peek().text);
     if (!t) fail('a type');
     i++;
-    return t;
+    return t.record ? recordType(t,at) : t;
   }
   function node(at: Span, kind: Kind, text = '', children: Tree[] = [], declared?: Ty | string): Tree {
     return {start:at.start, end:tokens[i-1]?.end ?? at.end, line:at.line, col:at.col, kind, text, children,
@@ -167,7 +220,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
         const expr = ['while','loop','if','{'].includes(at.text) ? prefix() : expression();
         if (eat(';')) items.push(node(at, 'Discard', '', [expr]));
         else if (is('}')) items.push(expr);
-        else if (['Block','If','Loop','While','Asm'].includes(expr.kind)) items.push(node(at, 'Discard', '', [expr]));
+        else if (['Block','If','Loop','While','Switch','Asm'].includes(expr.kind)) items.push(node(at, 'Discard', '', [expr]));
         else fail('; or }');
       }
     }
@@ -186,8 +239,8 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     while (true) {
       if (is('(')) value = node(value,'Call','',[value,...list(() => expression())]);
       else if (eat('.')) {
-        const field = peek(), id = name();
-        if (id === 'len') migrate?.(field,'size');
+        const field = peek(), id = field.kind === 'number' ? tokens[i++].text : name();
+        if (id === 'len' && !named.size) migrate?.(field,'size');
         value = {...node(value,'Field',id,[value]),field};
       }
       else if (eat('[')) {
@@ -221,7 +274,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     return reg;
   }
   function isTypeListStart(first: Token) {
-    return primitives.has(first.text) || parameters.has(first.text) ||
+    return primitives.has(first.text) || parameters.has(first.text) || named.has(first.text) ||
       ['*','&','[','(','!','>'].includes(first.text) ||
       (first.kind === 'identifier' && tokens[i+2]?.text === '>');
   }
@@ -237,6 +290,29 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       return node(at,'Asm',output,[...inputs,asmBody()]);
     }
     if (is('{')) return block();
+    // Contextual so the switch IO device remains an ordinary device name.
+    if (is('switch') && tokens[i+1]?.kind === 'identifier') {
+      i++;
+      const subject = node(peek(),'Name',name()), arms: Tree[] = [];
+      need('{');
+      while (!is('}')) {
+        const start = peek();
+        let id = '_', variant = '_';
+        if (!eat('_')) {
+          id = name();
+          need('::');
+          variant = name();
+          id += '::'+variant;
+        }
+        const binding = node(start,'Bind',subject.text);
+        need('->');
+        const body = expression();
+        arms.push({...node(start,'Arm',id,[binding,body]),value:variant});
+        if (!eat(',') && body.kind !== 'Block') break;
+      }
+      need('}');
+      return node(at,'Switch','',[subject,...arms]);
+    }
     if (eat('if')) {
       const args = [expression(), block()];
       if (eat('else')) args.push(is('if') ? prefix() : block());
@@ -247,6 +323,16 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     if (eat('(')) {
       if (eat(')')) return node(at, 'Unit');
       const inner = expression();
+      if (eat(',')) {
+        const items = [inner];
+        while (!is(')')) {
+          items.push(expression());
+          if (!eat(',')) break;
+        }
+        need(')');
+        if (items.length > 8) throw new Diagnostic(at,'Tuples support at most 8 elements');
+        return node(at,'Tuple','',items);
+      }
       need(')');
       return inner;
     }
@@ -290,21 +376,28 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       return node(at,at.kind === 'number' ? 'Number' : 'Bool',at.text);
     }
     const id = name();
+    const base = named.get(id);
+    if (base) {
+      const record = recordType(base,at);
+      const variant = record.kind === 'enum' ? (need('::'),name()) : undefined;
+      const {form,items} = payload();
+      return {...node(at,'Construct',variant ? record.name+'::'+variant : record.name,items,record),value:variant,form};
+    }
     const next = tokens[i+1];
     if (is('<') && isTypeListStart(next)) {
       // A comparison can begin with e.g. x < *p. Commit only after a
       // complete type list, or when the first token is unambiguously a type.
       const saved = i++, first = peek();
       if (is('>')) fail('a type argument');
-      if (first.kind === 'identifier' && !parameters.has(first.text))
+      if (first.kind === 'identifier' && !parameters.has(first.text) && !named.has(first.text))
         throw new Diagnostic(first,'Unknown type argument ' + first.text);
       try {
         const args = [type()];
         while (eat(',')) args.push(type());
-        need('>');
+        closeAngle();
         return {...node(at,'Name',id),typeArgs:args};
       } catch (error) {
-        if (!(error instanceof Diagnostic) || primitives.has(first.text)) throw error;
+        if (!(error instanceof Diagnostic) || primitives.has(first.text) || named.has(first.text)) throw error;
         i = saved;
       }
     }
@@ -320,6 +413,46 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
       if (op === 'as') { const target = type(); lhs = node(lhs,'Cast',target.name,[lhs],target); }
       else lhs = node(lhs, op === '=' ? 'Assign' : 'Binary', op, [lhs, expression(level + 1)]);
     }
+  }
+  function shapeForm(): Shape['form'] {
+    if (eat('(')) return 'tuple';
+    if (eat('{')) return 'fields';
+    return 'unit';
+  }
+  function payload() {
+    const items: Tree[] = [];
+    const form = shapeForm();
+    if (form !== 'unit') {
+      const close = form === 'tuple' ? ')' : '}';
+      while (!is(close)) {
+        const at = peek(), key = form === 'tuple' ? String(items.length) : name();
+        const explicit = form === 'tuple' || eat(':');
+        const expr = explicit ? expression() : node(at,'Name',key);
+        items.push(node(at,'Init',key,[expr]));
+        if (!eat(',')) break;
+      }
+      need(close);
+    }
+    return {form,items};
+  }
+  function shape(t: Ty, id: string) {
+    const form = shapeForm(), members: Tree[] = [];
+    if (form !== 'unit') {
+      const close = form === 'tuple' ? ')' : '}';
+      while (!is(close)) {
+        const at = peek(), key = form === 'tuple' ? String(members.length) : name();
+        if (form === 'fields') need(':');
+        if (members.some(f=>f.text===key)) throw new Diagnostic(at,'Duplicate field '+key);
+        const fieldType = type();
+        if (!fieldType.valueType) throw new Diagnostic(at,'A field needs a value type');
+        members.push(node(at,'Member',key,[],fieldType));
+        if (!eat(',')) break;
+      }
+      need(close);
+    }
+    t.shapes.push({name:id,form,tag:t.kind==='enum' ? t.shapes.length : undefined,
+      fields:members.map(m=>({name:m.text,type:m.declared!,offset:0}))});
+    return members;
   }
   const decls: Tree[] = [], start = peek();
   while (is('io')) {
@@ -344,6 +477,31 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
   }
   while (peek().kind !== 'end') {
     const at = peek();
+    if (eat('struct') || eat('enum')) {
+      const id = name(), t = named.get(id)!;
+      t.params = typeParameters();
+      if (t.kind === 'struct') {
+        if (is('(')) fail('named fields in braces or a unit struct');
+        const members = shape(t,id);
+        decls.push(node(at,'Struct',id,members,t));
+      } else {
+        need('{');
+        const variants: Tree[] = [];
+        while (!is('}')) {
+          const start = peek(), key = name();
+          if (t.shapes.some(v=>v.name===key)) throw new Diagnostic(start,'Duplicate variant '+key);
+          variants.push(node(start,'Variant',key,shape(t,key)));
+          if (!eat(',')) break;
+        }
+        if (!variants.length) fail('at least one enum variant');
+        need('}');
+        decls.push(node(at,'Enum',id,variants,t));
+      }
+      if (t.params.length) decls.at(-1)!.typeParams = t.params;
+      parameters.clear();
+      eat(';');
+      continue;
+    }
     if (eat('static')) {
       const id = name();
       need(':');
@@ -357,14 +515,7 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     const assembly = eat('asm');
     need('fn');
     const id = name();
-    if (eat('<')) {
-      do {
-        const param = peek(), key = name();
-        if (parameters.has(key)) throw new Diagnostic(param,'Duplicate type parameter ' + key);
-        parameters.set(key,new Ty(key,'parameter'));
-      } while (eat(','));
-      need('>');
-    }
+    typeParameters();
     const params = list(() => {
       const at = peek(), param = name();
       need(':');
@@ -376,6 +527,18 @@ export function parse(tokens: Token[], migrate?: (token: Token, replacement: str
     if (parameters.size) fn.typeParams = [...parameters.values()];
     parameters.clear();
     decls.push(fn);
+  }
+  for (const [t,at] of applications) {
+    const template = t.base ?? t;
+    if (template.params.length !== t.typeArgs.length)
+      throw new Diagnostic(at,template.name+' expects '+template.params.length+' type arguments, got '+t.typeArgs.length);
+    layouts.push([t,at]);
+  }
+  for (const [t,at] of layouts) {
+    try {
+      if (!t.symbolic && t.bytes > STACK_BOTTOM)
+        throw new Error(t.array ? 'Expected an array that fits in memory' : t.name+' does not fit in memory');
+    } catch (error) { throw new Diagnostic(at,(error as Error).message); }
   }
   return node(start, 'Program', '', decls);
 }

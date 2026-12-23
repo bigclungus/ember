@@ -893,3 +893,146 @@ test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
   run();
   assert.equal(cpu.memory_read(4000),7);
 });
+
+test('named and zero-sized values have concrete layouts and pass by value',()=>{
+  const b = load(`struct Flag
+    struct Pair { first: uint, last: byte }
+    struct Data { flag: Flag, pair: Pair, words: [uint; 2], next: *Data }
+    fn id<T>(x:T): T { x }
+    fn change(d: Data): Data { d.pair.first = d.pair.first + 1; d.words[1] = 22; d }
+    fn main(){
+      let flag = id<Flag>(Flag);
+      let pair = Pair {first:8, last:2};
+      let d = Data { next: null, pair, words: [10, 11], flag };
+      let a = change(id<Data>(d));
+      let p = &a.pair.last;
+      *p = 44;
+      *(4000 as *uint) = sizeof(Flag);
+      *(4004 as *uint) = sizeof(Data);
+      *(4008 as *uint) = d.pair.first + d.words[1];
+      *(4012 as *uint) = a.pair.first + a.words[1] + (a.pair.last as uint);
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[0,20,19,75]);
+  assert.equal(b.analysis!.main.variables[0].type.size,0);
+});
+test('tuple expressions, typed singletons, generics and arrays of records',()=>{
+  load(`fn swap<A,B>(p:(A,B)): (B,A) { (p.1,p.0) }
+    fn main() {
+      let one: (int,) = (-3,);
+      let a = (one.0, 8,);
+      let b = [swap<int,uint>(a); 2];
+      b[1].0 = 12;
+      *(4000 as *uint) = b[0].0 + b[1].0;
+      *(4004 as *int) = b[1].1;
+      *(4008 as *uint) = (1,2,3,4,5,6,7,8).7;
+      *(4012 as *uint) = (42);
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)|0),[20,-3,8,42]);
+});
+const choiceDecl = 'enum Choice { none, a(uint), b { b: uint }, both { a: uint, b: uint }, }';
+test('switch narrows a snapshot, handles every enum payload and returns expressions',()=>{
+  const b = load(`io button: switch = switch(_);
+    @!include(/choice)
+    static zero: Choice = Choice::none;
+    fn value(choice: Choice): uint {
+      let original = &choice;
+      switch choice {
+        Choice::none -> 0,
+        Choice::a -> choice.0,
+        Choice::b -> choice.b,
+        Choice::both -> {
+          *original = Choice::none;
+          choice.a + choice.b
+        }
+      }
+    }
+    fn maybe(c: Choice): uint { switch c { Choice::a -> c.0, _ -> 99 } }
+    fn main() {
+      let c = Choice::both { b: 2, a: 3 };
+      *(4000 as *uint) = value(zero) + value(Choice::a(5)) + value(Choice::b { b: 6 }) + value(c);
+      *(4004 as *uint) = maybe(c);
+      *(4008 as *uint) = sizeof(Choice);
+    }`,new Map([['/choice',choiceDecl]]));
+  run();
+  assert.equal(b.analysis!.records.size,1);
+  assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)),[16,99,12]);
+});
+test('static aggregate constants pack byte arrays inside word-aligned fields and support forward types',()=>{
+  load(`struct Outer { inner: Inner, letter: char }
+    static outer: Outer = Outer { letter:'Z', inner:Inner { text:"abc", n:45 } };
+    struct Inner { text: [char;3], n: uint }
+    fn main(){
+      *(4000 as *uint) = outer.inner.text[1] as uint;
+      *(4004 as *uint) = outer.inner.n + (outer.letter as uint);
+    }`);
+  run();
+  assert.deepEqual([4000,4004].map(n=>cpu.memory_read(n)),[98,135]);
+});
+test('a let initializer sees the old local and shadowing retains distinct storage and lifetimes',()=>{
+  const b = load(`fn main() {
+    let a = 12;
+    let p = &a;
+    let a = a + 1;
+    { let a = "banana"; *(4000 as *uint) = a.size; }
+    *(4004 as *uint) = a;
+    let a = "banana";
+    *(4008 as *uint) = *p + a.size;
+  }`);
+  run();
+  assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)),[6,13,18]);
+  const vars = b.analysis!.main.variables.filter(v=>v.node.text==='a');
+  assert.equal(vars[0].until,vars[1].from);
+  assert.equal(vars[1].until,vars[3].from);
+  assert.match(compile('fn f(x:uint,x:uint){} fn main(){}',cpu.encode).error!.message,/Duplicate parameter/);
+});
+test('invalid layouts, fields and switch arms fail before assembly',()=>{
+  for (const [source,pattern] of [
+    ['struct Bad { x: Bad } fn main(){}',/Recursive value/],
+    ['struct Bad { x:uint,x:byte } fn main(){}',/Duplicate field/],
+    ['enum Bad { a, a } fn main(){}',/Duplicate variant/],
+    ['struct A { x:uint } fn main(){ let a = A {}; }',/Missing fields/],
+    ['struct A { x:uint } fn main(){ A {x: false}; }',/Expected uint/],
+    ['struct A(uint) fn main(){}',/named fields/],
+    ['fn main(){ (1,).1; }',/no field/],
+    ['fn main(){ (1,2,3,4,5,6,7,8,9); }',/at most 8/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); c.0; }',/narrow/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.0 }; }',/Missing switch arms/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.b, _ -> 0 }; }',/no field/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> true, _ -> 0 }; }',/Expected bool/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { _ -> 0, Choice::a -> 1 }; }',/Unreachable/]
+  ] as const) assert.match(compile(source,cpu.encode).error!.message,pattern,source);
+});
+
+test('generic records share layouts across nested applications, functions, pointers and switches',()=>{
+  const b=load(`struct Marker<T>
+    struct Box<T> { item: T, marker: Marker<T> }
+    enum Maybe<T> { none, some(T), pair { a:T, b:T } }
+    fn wrap<T>(v:T): Box<T> { Box<T> { item:v, marker:Marker<T> } }
+    fn get<T>(v:Maybe<T>, fallback:T):T {
+      switch v {
+        Maybe::some -> v.0,
+        Maybe::pair -> v.b,
+        _ -> fallback,
+      }
+    }
+    fn main(){
+      let inner = wrap<uint>(17);
+      let outer:Box<Box<uint>>=wrap<Box<uint>>(inner);
+      let item:Maybe<Box<uint>> = Maybe<Box<uint>>::some(outer.item);
+      *(4000 as *uint) = get<Box<uint>>(item,inner).item;
+      *(4004 as *uint) = sizeof(Box<[uint;3]>);
+      *(4008 as *uint) = get<uint>(Maybe<uint>::pair { a:4, b:9 },0);
+      *(4012 as *uint) = sizeof(Marker<int>);
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[17,12,9,0]);
+  assert.ok(b.analysis!.functions.has('wrap<Box<uint>>'));
+  for (const [source,pattern] of [
+    ['struct X<T>{ a:T } fn main(){ X {a:0}; }',/expects 1/],
+    ['struct X<T>{ a:T } fn main(){ X<uint>{a:true}; }',/Expected uint/],
+    ['struct X<T>{ a:X<T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
+    ['struct X<T>{ a:X<*T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
+  ] as const) assert.match(compile(source,cpu.encode).error!.message,pattern);
+});

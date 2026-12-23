@@ -1,11 +1,12 @@
 import { STACK_BOTTOM } from './cpu.js';
 import { Diagnostic, type Tree } from './language.js';
-import { Ty, canCast, BYTE, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
+import { Ty, tuple, substitute, type Member, type Shape, canCast, BYTE, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
 
 export interface Binding {
   node: Tree;
   type: Ty;
   scope: Tree;
+  previous?: Binding;
   offset: number;
   from: number;
   until: number;
@@ -38,27 +39,18 @@ export const builtins = new Map([
 function instantiate(template: Tree, args: Ty[], name: string) {
   const substitutions = new Map(template.typeParams!.map((param,i)=>[param,args[i]]));
   function resolve(t: Ty, at: Tree): Ty {
-    const actual = substitutions.get(t);
-    if (actual) return actual;
-    if (t.callable) {
-      const params = t.args!.map(arg=>resolve(arg,at));
-      const result = resolve(t.result!,at);
-      if (params.reduce((sum,a)=>sum+a.name.length,result.name.length) > 4096)
-        throw new Diagnostic(at,'Generic function type grows too large');
-      return signature(params,result);
-    }
-    if (!t.element) return t;
-    const elem = resolve(t.element,at);
-    if (t.pointer) return pointer(elem);
-    if (t.slice) return slice(elem);
-    if (elem.bytes * t.length! > STACK_BOTTOM) throw new Diagnostic(at,'Array does not fit in memory');
-    return array(elem,t.length!);
+    try {
+      const resolved = substitute(t,substitutions);
+      if (resolved.bytes > STACK_BOTTOM) throw new Error((resolved.array ? 'Array' : resolved.name)+' does not fit in memory');
+      return resolved;
+    } catch (error) { throw new Diagnostic(at,(error as Error).message); }
   }
   function copy(node: Tree): Tree {
     const clone = {...node,children:node.children.map(copy)};
     if (node.declared) {
       clone.declared = resolve(node.declared,node);
       clone.annotation = clone.declared.name;
+      if (node.kind === 'Construct') clone.text = clone.annotation + (node.value ? '::'+node.value : '');
       if (node.kind === 'Sizeof' || node.kind === 'Cast') clone.text = clone.annotation;
     }
     if (node.typeArgs) clone.typeArgs = node.typeArgs.map(t=>resolve(t,node));
@@ -73,6 +65,9 @@ function instantiate(template: Tree, args: Ty[], name: string) {
 export function analyze(root: Tree) {
   const functions = new Map<string, FunctionInfo>();
   const templates = new Map<string,Tree>();
+  const records = new Map<string,Tree>();
+  const fields = new Map<Tree,Member>();
+  const shapes = new Map<Tree,Shape>();
   const targets = new Map<Tree,FunctionInfo>();
   const ports = new Map<string, Port>();
   const globals = new Map<string,Tree>();
@@ -100,7 +95,7 @@ export function analyze(root: Tree) {
     if (!args) fail(site,'Specify type arguments for ' + site.text + '<' + params.join(', ') + '>');
     if (args.length !== params.length)
       fail(site,site.text+' expects '+params.length+' type argument'+(params.length===1?'':'s')+', got '+args.length);
-    if (args.some(t=>!t.size)) fail(site,'Type arguments must have storage');
+    if (args.some(t=>!t.valueType)) fail(site,'Type arguments must have storage');
     const name = site.text + '<' + args.join(', ') + '>';
     let fn = functions.get(name);
     if (!fn) {
@@ -119,13 +114,18 @@ export function analyze(root: Tree) {
   const names = new Set(['ALLOC','FREE','NULL']);
   for (const node of root.children) {
     const name = node.text;
+    if (node.kind === 'Struct' || node.kind === 'Enum') {
+      records.set(name,node);
+      types.set(node,node.declared!);
+      continue;
+    }
     if (names.has(name.toUpperCase())) fail(node,'Duplicate or reserved global ' + name);
     names.add(name.toUpperCase());
     if (node.kind === 'Function') {
       if (node.typeParams) templates.set(name,node);
       else register(node,'fn_'+name);
     } else if (node.kind === 'Static') {
-      if (!node.declared!.size) fail(node,'A static needs storage');
+      if (!node.declared!.valueType) fail(node,'A static needs storage');
       globals.set(name,node);
       types.set(node,node.declared!);
     } else {
@@ -158,7 +158,7 @@ export function analyze(root: Tree) {
       throw error;
     }
   }
-  return { functions, templates, targets, main, ports, types, bindings, globals, temps, decay, literals, helpers, panics, limit:address & ~3 };
+  return { functions, records, fields, shapes, templates, targets, main, ports, types, bindings, globals, temps, decay, literals, helpers, panics, limit:address & ~3 };
 
   function checkFunction(fn: FunctionInfo) {
     const body = fn.node.children.at(-1)!;
@@ -170,11 +170,12 @@ export function analyze(root: Tree) {
       if (fn.slots > 1022) fail(node,'Frame exceeds the 1024-word stack');
       return -fn.slots*4;
     }
-    function declare(node: Tree, type: Ty, scope: Tree) {
+    function declare(node: Tree, type: Ty, scope: Tree, offset?: number) {
       const current = env.at(-1)!;
-      if (current.has(node.text)) fail(node,'Duplicate binding ' + node.text);
-      if (!type.size) fail(node,'A variable must hold a value');
-      const binding = {node,type,scope,offset:reserve(type,node),from:0,until:0};
+      const previous = current.get(node.text);
+      if (previous && node.kind !== 'Let') fail(node,'Duplicate parameter ' + node.text);
+      if (!type.valueType) fail(node,'A variable must hold a value');
+      const binding = {node,type,scope,previous,offset:offset ?? reserve(type,node),from:0,until:0};
       current.set(node.text,binding);
       bindings.set(node,binding);
       fn.variables.push(binding);
@@ -187,7 +188,7 @@ export function analyze(root: Tree) {
       }
     }
     function lvalue(n: Tree) {
-      return n.kind === 'Index' || (n.kind === 'Unary' && n.text === '*') ||
+      return (n.kind === 'Field' && fields.has(n)) || n.kind === 'Index' || (n.kind === 'Unary' && n.text === '*') ||
         (n.kind === 'Name' && (find(n) || globals.has(n.text) || ports.get(n.text)?.node.annotation === 'textout'));
     }
     type Access = 'read' | 'write' | 'address';
@@ -205,7 +206,7 @@ export function analyze(root: Tree) {
       const expr = (v: Tree, want?: Ty) => check(v,scope,want);
       const requireType = (v: Tree,t: Ty) => expect(v,expr(v,t),t);
       let result = UNIT;
-      if (staticInit && !['Array','Repeat','Sizeof','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
+      if (staticInit && !['Construct','Tuple','Array','Repeat','Sizeof','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
         fail(node,'A static initializer must be constant');
       switch (node.kind) {
         case 'Asm': {
@@ -214,7 +215,7 @@ export function analyze(root: Tree) {
             if (seen.has(input.text)) fail(input,'Duplicate asm input register ' + input.text);
             seen.add(input.text);
             const t = expr(input.children[0]);
-            if (t.size !== 1 || t.array) fail(input,'An asm input must fit in one register. Got ' + t);
+            if (t.size !== 1 || t.aggregate) fail(input,'An asm input must fit in one register. Got ' + t);
             types.set(input,t);
           }
           result = op ? UINT : UNIT;
@@ -266,7 +267,7 @@ export function analyze(root: Tree) {
           const t = expr(x,node.declared);
           if (node.declared) expect(x,t,node.declared);
           declare(node,t,scope);
-          if (t.array && (x.kind === 'Array' || x.kind === 'Repeat')) temps.set(x,bindings.get(node)!.offset);
+          if (t.aggregate && ['Construct','Tuple','Array','Repeat'].includes(x.kind)) temps.set(x,bindings.get(node)!.offset);
           return UNIT;
         }
         case 'Discard': if (expr(x) === NEVER) result = NEVER; break;
@@ -298,7 +299,7 @@ export function analyze(root: Tree) {
             expect(arg,actual,t);
           });
           result = callee.result!;
-          if (result.array) temps.set(node,reserve(result,node));
+          if (result.aggregate) temps.set(node,reserve(result,node));
           break;
         }
         case 'If': {
@@ -320,12 +321,9 @@ export function analyze(root: Tree) {
           result = NEVER;
           break;
         case 'Assign': {
-          if (x.kind === 'Field') {
-            expr(x);
-            fail(x,'Field '+x.text+' is read only');
-          }
-          if (!lvalue(x)) fail(x,'Expected a variable, index or dereference');
+          if (x.kind !== 'Field' && !lvalue(x)) fail(x,'Expected a variable, index or dereference');
           const target = check(x,scope,undefined,'write');
+          if (x.kind === 'Field' && !fields.has(x)) fail(x,'Field '+x.text+' is read only');
           requireType(y,target);
           break;
         }
@@ -374,20 +372,91 @@ export function analyze(root: Tree) {
         case 'Array': case 'Repeat': {
           const elem = expr(x,hint?.element);
           const count = node.kind === 'Repeat' ? Number(op) : node.children.length;
-          if (!elem.size || count * elem.bytes > STACK_BOTTOM) fail(node,'Invalid array size');
+          if (!elem.valueType || count * elem.bytes > STACK_BOTTOM) fail(node,'Invalid array size');
           for (const item of node.children.slice(1)) requireType(item,elem);
           result = array(elem,count);
           break;
         }
+        case 'Construct': {
+          result = node.declared!;
+          const shape = result.shapes.find(s=>s.name === (node.value ?? result.base?.name ?? result.name));
+          if (!shape) fail(node,'Unknown variant '+op);
+          if (node.form !== shape.form) fail(node,op+' requires '+shape.form+' construction');
+          shapes.set(node,shape);
+          const missing = new Map(shape.fields.map(f=>[f.name,f]));
+          for (const init of node.children) {
+            const f = missing.get(init.text);
+            if (!f) fail(init,'Unknown or duplicate field '+init.text+' on '+op);
+            missing.delete(init.text);
+            fields.set(init,f);
+            types.set(init,f.type);
+            requireType(init.children[0],f.type);
+          }
+          if (missing.size) fail(node,'Missing fields on '+op+': '+[...missing.keys()].join(', '));
+          break;
+        }
+        case 'Tuple': {
+          const hints = hint?.kind === 'tuple' ? hint.shapes[0].fields : [];
+          const items = node.children.map((child,i)=>expr(child,hints[i]?.type));
+          if (items.some(t=>!t.valueType)) fail(node,'Expected a value in each tuple position');
+          result = tuple(items);
+          if (result.bytes > STACK_BOTTOM) fail(node,'Tuple does not fit in memory');
+          break;
+        }
+        case 'Switch': {
+          const subject = expr(x);
+          if (subject.kind !== 'enum') fail(x,'Expected an enum, got '+subject);
+          const remaining = new Map(subject.shapes.map(s=>[s.name,s]));
+          // One snapshot for all arms, with the payload exposed only inside
+          // the arm selected by its tag. An alias may mutate the outer value.
+          const offset = reserve(subject,node);
+          temps.set(node,offset);
+          result = NEVER;
+          for (const arm of node.children.slice(1)) {
+            const [binding,body] = arm.children;
+            if (!remaining.size) fail(arm,'Unreachable switch arm '+arm.text);
+            let narrowed = subject;
+            if (arm.text === '_') remaining.clear();
+            else {
+              const shape = remaining.get(arm.value!);
+              if (!shape || arm.text !== (subject.base ?? subject).name+'::'+shape.name)
+                fail(arm,'Unknown or duplicate variant '+arm.text+' for '+subject);
+              remaining.delete(shape.name);
+              shapes.set(arm,shape);
+              narrowed = new Ty(subject.name+'::'+shape.name,'struct');
+              narrowed.shapes.push({...shape,tag:undefined,fields:shape.fields.map(f=>({...f}))});
+              // Rebase field offsets from the tagged value to the payload.
+              void narrowed.size;
+            }
+            env.push(new Map());
+            declare(binding,narrowed,arm,offset+(arm.text==='_' ? 0 : 4));
+            const actual = check(body,arm,hint ?? (result===NEVER ? undefined : result));
+            types.set(arm,actual);
+            if (result === NEVER) result = actual;
+            else expect(body,actual,result);
+            env.pop();
+          }
+          if (remaining.size) fail(node,'Missing switch arms: '+[...remaining.keys()].map(k=>(subject.base ?? subject).name+'::'+k).join(', '));
+          break;
+        }
         case 'Field': {
           const t = check(x,scope,undefined,'address');
+          if (t.record && t.bytes > STACK_BOTTOM) fail(node,'Value does not fit in memory');
+          const field = t.kind === 'enum' ? undefined : t.shapes[0]?.fields.find(f=>f.name===op);
+          if (field) {
+            fields.set(node,field);
+            result = field.type;
+            break;
+          }
           if ((t.slice || t.array) && (op === 'size' || op === 'ptr')) {
             result = op === 'size' ? UINT : pointer(t.element!);
             break;
           }
           const subject = x.kind === 'Name' ? 'Value `'+x.text+'`' : 'Value';
-          const fields = t.slice || t.array ? ' Available fields: `size`, `ptr`.' : '';
-          throw new Diagnostic(node.field!,subject+' of type `'+t+'` has no field named `'+op+'`.'+fields);
+          const advice = t.slice || t.array ? ' Available fields: `size`, `ptr`.' :
+            t.kind === 'enum' ? ' Use switch to narrow the variant.' :
+            t.shapes[0]?.fields.length ? ' Available fields: '+t.shapes[0].fields.map(f=>f.name).join(', ')+'.' : '';
+          throw new Diagnostic(node.field!,subject+' of type `'+t+'` has no field named `'+op+'`.'+advice);
         }
         case 'Index': case 'Range': {
           const t = check(x,scope,undefined,'address');
@@ -413,7 +482,7 @@ export function analyze(root: Tree) {
           const b = right ?? expr(y,shift || (a.pointer && (op === '+' || op === '-')) ? UINT : a);
           if (logic) { expect(x,a,BOOL); expect(y,b,BOOL); result = BOOL; }
           else if (['==','!=','<','>','<=','>='].includes(op)) {
-            if (a.size !== 1 || a.array || ((a.callable || a === BOOL) && !['==','!='].includes(op))) fail(x,'Cannot compare ' + a);
+            if (a.size !== 1 || a.aggregate || ((a.callable || a === BOOL) && !['==','!='].includes(op))) fail(x,'Cannot compare ' + a);
             expect(y,b,a);
             result = BOOL;
           } else if ((op === '+' || op === '-') && a.pointer) {
@@ -444,7 +513,7 @@ export function analyze(root: Tree) {
       // Raw functions receive ABI arguments directly. They have no Ember frame.
       const names = new Set<string>();
       for (const p of params) {
-        if (!p.declared!.size) fail(p,'A parameter must hold a value');
+        if (!p.declared!.valueType) fail(p,'A parameter must hold a value');
         if (names.has(p.text)) fail(p,'Duplicate parameter ' + p.text);
         names.add(p.text);
         types.set(p,p.declared!);
@@ -454,7 +523,7 @@ export function analyze(root: Tree) {
     for (const p of params) declare(p,p.declared!,body);
     expect(body,check(body,body,fn.node.declared),fn.node.declared!);
     function allocate(n: Tree) {
-      if ((n.kind === 'Array' || n.kind === 'Repeat') && !temps.has(n)) temps.set(n,reserve(types.get(n)!,n));
+      if (['Construct','Tuple','Array','Repeat'].includes(n.kind) && !temps.has(n)) temps.set(n,reserve(types.get(n)!,n));
       n.children.forEach(allocate);
     }
     allocate(body);
