@@ -1,5 +1,5 @@
 import { studio } from './studio.js';
-import type { Build } from './compiler.js';
+import { stopReason, type Build } from './compiler.js';
 import { createDebugger } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
@@ -259,7 +259,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
 function executeOne() {
   const result = cpu.step();
   if (result === 13) { ready = false; return 'Alignment fault. Word accesses require an address divisible by four.'; }
-  if (result === 12) { ready = false; return snapshot?.build?.faults.get(cpu.pc()) ?? 'Program halted. Load / reset to run again.'; }
+  if (result === 12) { ready = false; return (snapshot?.build && stopReason(snapshot.build,cpu)) ?? 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 10) { ready = false; return 'Division by zero. EmberCPU state unchanged.'; }

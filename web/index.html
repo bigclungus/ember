@@ -70,14 +70,15 @@ fn main(): () {
   let a: [int; 3] = [-2, 0, 4];
   let s: *[int] = &amp;a[1..3];
   s[0] = f(s[1]);
-  let p = alloc(s.len * sizeof(int)) as *int;
-  if p != null {
-    *p = s[0];
-    free(p);
-  }
+  let buf = alloc(s.len * sizeof(int));
+  let p = buf.ptr as *int;
+  *p = s[0];
+  free(buf);
 }</pre>
             <p><code>sizeof(T)</code> counts bytes. A byte, bool or char takes one, an int, uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>byte</code> wraps from 255 to 0.</p>
-            <p><code>alloc(n)</code> returns a four-byte aligned <code>*byte</code> or null. Free the original address once. Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
+            <p><code>alloc(n)</code> returns a <code>*[byte]</code> slice. Use <code>buf[i]</code>, <code>buf.len</code> and <code>buf.ptr</code> for checked access, length and the four-byte-aligned address. Use <code>free(buf)</code> once. Slice casts like <code>"abc" as *[byte]</code> require equal element size and alignment.</p>
+            <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal. Allocating zero bytes or running out of memory panics.</p>
+            <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
             <h3>Embedded EmberASM</h3>
             <pre>fn rotate(x: uint, n: uint): uint {
   asm(a = x, b = n) -&gt; a {

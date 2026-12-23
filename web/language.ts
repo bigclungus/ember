@@ -5,7 +5,7 @@ export interface Span { start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
-  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
+  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'Ptr' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
   kind: Kind;
   text: string;
@@ -170,7 +170,10 @@ export function parse(tokens: Token[]): Tree {
     let value = atom();
     while (true) {
       if (is('(')) value = node(value,'Call','',[value,...list(() => expression())]);
-      else if (eat('.')) { need('len'); value = node(value,'Len','',[value]); }
+      else if (eat('.')) {
+        if (eat('ptr')) value = node(value,'Ptr','',[value]);
+        else { if (!eat('len')) fail('len or ptr'); value = node(value,'Len','',[value]); }
+      }
       else if (eat('[')) {
         const low = is('..') ? node(peek(),'Number','0') : expression();
         if (eat('..')) {

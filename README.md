@@ -25,14 +25,12 @@ One flat 128 KiB address space holds code, data, I/O and stack. All addresses an
 ```ember
 fn main() {
     let buf = alloc(4);
-    if buf != null {
-        *buf = 0x11;
-        *(buf + 1) = 0x22;
-        *(buf + 2) = 0x33;
-        *(buf + 3) = 0x44;
-        let word = *(buf as *uint); // 0x44332211
-        free(buf);
-    }
+    buf[0] = 0x11;
+    buf[1] = 0x22;
+    buf[2] = 0x33;
+    buf[3] = 0x44;
+    let word = *(buf.ptr as *uint); // 0x44332211
+    free(buf);
 }
 ```
 
@@ -92,20 +90,28 @@ fn main(): () {
 - A string literal normally produces a `*[char]` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: [char; 3] = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
 - Use `&x` for an address, `*p` for dereferencing, `1000 as *uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
-### Heap
+### Heap and panics
 
 ```ember
-fn main(): () {
-    let p = alloc(8);
-    if p != null {
-        *p = 42;
-        *(p + 1) = *p + 1;
-        free(p);
+fn main() {
+    let src = "abc" as *[byte];
+    let dest = alloc(src.len);
+    let i = 0;
+    while i < src.len {
+        dest[i] = src[i];
+        i = i + 1;
     }
+    free(dest);
 }
 ```
 
-`alloc(count): *byte` requests uninitialized storage in bytes. The returned pointer is four-byte aligned. To allocate an array of 100 words use `alloc(100 * sizeof(uint)) as *uint`. It returns `null` for zero or exhausted requests. `free(p)` accepts an original allocation address. Freeing null does nothing. A bad or repeated free halts when the address does not identify a currently allocated block. Reuse can make a stale pointer indistinguishable from a valid one.
+`alloc(count): *[byte]` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.len` for the count, and `buf.ptr` for a raw address. When updating pointer-based drafts, replace `alloc(n) as *uint` with `alloc(n).ptr as *uint` and remove null checks. For 100 words, allocate `100 * sizeof(uint)` bytes.
+
+Slice casts preserve the address and element count. Both element types must have the same size and alignment. For example, `"abc" as *[byte]` yields three bytes. A raw pointer has no length and cannot be cast to a slice.
+
+Call `free(buf)` once on the original allocation. The original raw address also works. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
+
+`panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Zero-byte requests, exhausted memory and bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 
 The compiler links the allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
 

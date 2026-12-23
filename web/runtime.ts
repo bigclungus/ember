@@ -24,15 +24,18 @@ pop d
 ret`;
 
 // Implicit first-fit heap. Header word 0 includes the header in its size,
-// word 1 is the allocation flag. Mutations are atomic with respect to IRQs.
+// Save the requested count before rounding. Return A = address, B = count.
+// The compiler emits the failure exits for __zero, __oom and __bad_free.
+// Header word 1 is the allocation flag. Mutations are atomic with respect to IRQs.
 export function allocator(limit: number) {
   return `__alloc:
 push s
 disableint
 push d
 push e
+push a
 cmp a, 0
-je __oom
+je __zero
 cmp a, ${limit}
 jge __oom
 add a, 11
@@ -65,9 +68,7 @@ mov d, 1
 mov [b + 4], d
 mov a, b
 add a, 8
-jmp __done
-__oom:
-mov a, 0
+pop b
 jmp __done
 __free:
 push s
@@ -121,7 +122,5 @@ __done:
 pop e
 pop d
 pop s
-ret
-__bad_free:
-halt`;
+ret`;
 }

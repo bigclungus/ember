@@ -28,7 +28,7 @@ export interface Port {
   handler?: FunctionInfo;
 }
 export const builtins = new Map([
-  ['alloc',signature([UINT],pointer(BYTE))], ['free',signature([pointer(BYTE)],UNIT)],
+  ['alloc',signature([UINT],slice(BYTE))], ['free',signature([slice(BYTE)],UNIT)],
 ]);
 export function analyze(root: Tree) {
   const functions = new Map<string, FunctionInfo>();
@@ -39,6 +39,7 @@ export function analyze(root: Tree) {
   const temps = new Map<Tree,number>();
   const decay = new Map<Tree,number>();
   const literals = new Map<Tree,string>();
+  const panics = new Map<Tree,string>();
   const helpers = new Set<string>();
   function fail(at: Tree, message: string): never { throw new Diagnostic(at,message); }
   function expect(at: Tree, actual: Ty, required: Ty) {
@@ -79,7 +80,7 @@ export function analyze(root: Tree) {
     if (arg?.kind === 'Name' && arg.text !== '_') port.handler = entry(arg.text,arg);
   }
   for (const fn of functions.values()) checkFunction(fn);
-  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, limit:address & ~3 };
+  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, panics, limit:address & ~3 };
 
   function checkFunction(fn: FunctionInfo) {
     const body = fn.node.children.at(-1)!;
@@ -181,6 +182,16 @@ export function analyze(root: Tree) {
           result = NEVER;
           break;
         case 'Call': {
+          // A user-defined function or binding named panic takes precedence.
+          if (x.kind === 'Name' && x.text === 'panic' && !find(x) && !functions.has('panic') && !globals.has('panic') && !ports.has('panic')) {
+            if (node.children.length > 2 || (y && y.kind !== 'String'))
+              fail(node,'Use panic() or panic("message") with a string literal');
+            panics.set(node,y?.value ?? '');
+            if (y) types.set(y,slice(CHAR));
+            types.set(x,signature(y ? [slice(CHAR)] : [],NEVER));
+            result = NEVER;
+            break;
+          }
           if (x.kind === 'Name' && !find(x) && !globals.has(x.text) && !functions.has(x.text) && !builtins.has(x.text))
             fail(x,'Unknown function ' + x.text);
           const callee = expr(x);
@@ -189,7 +200,7 @@ export function analyze(root: Tree) {
           if (args.length !== node.children.length-1) fail(node,(x.text || 'Function') + ' expects ' + args.length + ' arguments');
           args.forEach((t,i)=>{
             const arg = node.children[i+1], actual = expr(arg,t);
-            if (x.text === 'free' && !bindings.has(x) && actual.pointer) return;
+            if (x.text === 'free' && !bindings.has(x) && (actual.pointer || actual.slice)) return;
             expect(arg,actual,t);
           });
           result = callee.result!;
@@ -223,7 +234,13 @@ export function analyze(root: Tree) {
         case 'Cast': {
           const t = expr(x);
           result = node.declared!;
+          if (t.slice && result.slice) {
+            if (t.stride !== result.stride || t.element!.packed !== result.element!.packed)
+              fail(node,'Cannot cast ' + t + ' to ' + result + '. Slice elements need the same size and alignment');
+            break;
+          }
           if (t.slice || result.slice) {
+            if (t.slice && result.pointer) fail(node,'Use .ptr to access the slice address before casting to ' + result);
             if (t.pointer && result.slice) fail(node,'Cannot cast ' + t + ' to ' + result + '. A pointer has no slice length');
             fail(node,'Cannot cast ' + t + ' to ' + result + '. A slice carries both an address and a length. Cast individual elements instead');
           }
@@ -261,6 +278,12 @@ export function analyze(root: Tree) {
           if (!elem.size || count * elem.bytes > STACK_BOTTOM) fail(node,'Invalid array size');
           for (const item of node.children.slice(1)) requireType(item,elem);
           result = array(elem,count);
+          break;
+        }
+        case 'Ptr': {
+          const t = expr(x);
+          if (!t.slice) fail(x,'Expected a slice for .ptr');
+          result = pointer(t.element!);
           break;
         }
         case 'Len': case 'Index': case 'Range': {

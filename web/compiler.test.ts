@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { instantiateCpu } from './cpu.js';
-import { compile } from './compiler.js';
+import { compile, stopReason } from './compiler.js';
 
 const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
 function load(source: string) {
@@ -186,18 +186,19 @@ test('local repeat array and pointer to array', () => {
   run();
   assert.equal(cpu.memory_read(3000),51);
 });
-test('heap allocation splits, frees, coalesces in either order, returns null on exhaustion', () => {
+test('heap allocation splits, frees, coalesces in either order, preserves requested lengths', () => {
   for(const order of ['free(b); free(a); free(c);','free(c); free(a); free(b);']){
     const result=load(`io light: lamp;
       static counter: uint = 88;
       fn main() {
         let a = alloc(4); let b = alloc(6); let c = alloc(8);
-        *a = 5; *b = 6; *c = 7;
-        counter = counter + (*a as uint) + (*b as uint) + (*c as uint);
+        a[0] = 5; b[0] = 6; c[0] = 7;
+        counter = counter + (a[0] as uint) + (b[0] as uint) + (c[0] as uint);
+        let start = a.ptr;
         ${order}
         let d = alloc(20);
-        *light = d == a && d != null && alloc(0) == null && alloc(126976) == null;
-        free(d); free(null);
+        *light = d.ptr == start && d.len == 20;
+        free(d);
       }`);
     run();
     assert.equal(cpu.memory_read(result.program!.symbols.get('__VAR_COUNTER')!),106);
@@ -241,13 +242,13 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   const b=load(String.raw`io key: textin = textin(on_key);
     static buf: [char; 16] = ['\0'; 16];
     fn on_key(): () {
-      let p = alloc(2) as *char;
-      if p != null { *p = *key; buf[1] = *p; free(p); }
+      let p = alloc(2) as *[char];
+      p[0] = *key; buf[1] = p[0]; free(p);
     }
     fn main(): ! {
       loop {
         let p = alloc(4);
-        if p != null { free(p); }
+        free(p);
       }
     }`);
   const addr=b.program!.symbols.get('__VAR_BUF')!;
@@ -263,11 +264,11 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
 test('little-endian byte packing, sizeof, truncation and scaled pointers', () => {
   load(`fn main() {
     let buf = alloc(4);
-    *(buf + 0) = 0x11;
-    *(buf + 1) = 0x22;
-    *(buf + 2) = 0x33;
-    *(buf + 3) = 0x44;
-    let word = *(buf as *uint);
+    *(buf.ptr + 0) = 0x11;
+    *(buf.ptr + 1) = 0x22;
+    *(buf.ptr + 2) = 0x33;
+    *(buf.ptr + 3) = 0x44;
+    let word = *(buf.ptr as *uint);
     let p = 4000 as *uint;
     *p = word;
     *(p+1) = sizeof([byte; 5]) + sizeof(char) + sizeof(bool) + sizeof(uint) + sizeof(*byte) + sizeof(*[byte]);
@@ -282,7 +283,7 @@ test('little-endian byte packing, sizeof, truncation and scaled pointers', () =>
 });
 
 test('a pointer cast does not realign an unaligned heap address', () => {
-  load('fn main(){ let buf = alloc(16); let p = (buf + 1) as *uint; *p = 42; }');
+  load('fn main(){ let buf = alloc(16); let p = (buf.ptr + 1) as *uint; *p = 42; }');
   for (let i=0;i<500;i++) {
     const pc = cpu.pc();
     const status = cpu.step();
@@ -307,10 +308,10 @@ test('packed nested arrays, byte arguments, slice length and aligned heap blocks
     fn main() {
       let a = alloc(1);
       let b = alloc(5);
-      *(b as *uint) = n;
+      *(b.ptr as *uint) = n;
       values[1] = copy(values[1], 1, 2, 6);
       let s = &values[1][1..];
-      *(4000 as *uint) = s.len + (s[1] as uint) + *(b as *uint);
+      *(4000 as *uint) = s.len + (s[1] as uint) + *(b.ptr as *uint);
       free(a);
       free(b);
     }`);
@@ -424,11 +425,11 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
 });
 
 test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
-  assert.match(compile('fn main(){let s="abc" as *[byte];}',cpu.encode).error!.message,/\*\[char\].*\*\[byte\].*length/);
-  assert.match(compile('fn main(){let s=alloc(3) as *[byte];}',cpu.encode).error!.message,/no slice length/);
+  assert.match(compile('fn main(){let s="abc" as *[uint];}',cpu.encode).error!.message,/\*\[char\].*\*\[uint\].*size/);
+  assert.match(compile('fn main(){let s=alloc(3).ptr as *[byte];}',cpu.encode).error!.message,/no slice length/);
   load(`fn main() {
     let src = "abc";
-    let dest = alloc(src.len);
+    let dest = alloc(src.len).ptr;
     memcp(src, dest, src.len);
     *(4000 as *uint) = (*dest as uint) | ((*(dest+1) as uint) << 8) | ((*(dest+2) as uint) << 16);
     free(dest);
@@ -461,4 +462,88 @@ test('raw functions see zero-extended narrow arguments and work as an entry poin
   }`);
   run();
   assert.equal(cpu.memory_read(4000),42);
+});
+
+test('allocation returns the requested slice length and supports a same-size slice cast', () => {
+  load(`fn memcp(src: *[byte], dest: *[byte], size: uint) {
+    let idx = 0;
+    while idx < size {
+      dest[idx] = src[idx];
+      idx = idx + 1;
+    }
+  }
+  fn main() {
+    let src = "abc";
+    let dest = alloc(sizeof(char) * 3);
+    memcp(src as *[byte], dest as *[byte], src.len);
+    *(4000 as *uint) = dest.len;
+    *(4004 as *uint) = (dest[2] as uint) + (*dest.ptr as uint);
+    *(4008 as *uint) = (dest.ptr as uint) % 4;
+    free(dest);
+  }`);
+  run();
+  assert.deepEqual([4000,4004,4008].map(a=>cpu.memory_read(a)),[3,196,0]);
+});
+
+test('panic halts at the originating line and skips subsequent side effects', () => {
+  for (const [statement,reason] of [
+    ['panic();', /panic/i],
+    ['panic("oops");', /oops/],
+    ['let b = alloc(0);', /zero/i],
+    ['let b = alloc(0xffffffff);', /memory/i]
+  ] as const) {
+    const b=load('fn main(){\n  '+statement+'\n  *(4000 as *uint) = 100;\n}');
+    let status=1;
+    for(let i=0;i<2000 && status===1;i++) status=cpu.step();
+    assert.equal(status,12,statement);
+    assert.match(b.faults.get(cpu.pc()) ?? '',reason);
+    assert.match(stopReason(b,cpu)!,/at line 2$/);
+    assert.equal(cpu.memory_read(4000),0);
+    assert.equal(cpu.step(),12);
+  }
+});
+
+test('indirect allocation panics at the failing call when the heap fills', () => {
+  const b=load(`fn main() {
+  let make: (uint) -> *[byte] = alloc;
+  let first = make(70000);
+  first[69999] = 77;
+  *(126000 as *uint) = first[69999] as uint;
+  let second = make(70000);
+  *(126000 as *uint) = 0;
+}`);
+  let status=1;
+  for(let i=0;i<2000 && status===1;i++) status=cpu.step();
+  assert.equal(status,12);
+  assert.equal(cpu.memory_read(126000),77);
+  assert.match(stopReason(b,cpu)!,/Out of memory at line 6/);
+});
+
+test('bounds panic before accessing rounded padding, even through a slice cast', () => {
+  const b=load(`fn main() {
+    let s = alloc(3) as *[char];
+    s[3] = 'x';
+  }`);
+  let status=1;
+  for(let i=0;i<500 && status===1;i++) status=cpu.step();
+  assert.equal(status,12);
+  assert.match(stopReason(b,cpu)!,/bounds at line 3/);
+});
+
+test('panic diverges, validates messages and allows a user implementation',()=>{
+  const b=load(`fn fail(): ! { panic("stopped"); }
+    fn main(){ fail(); }`);
+  assert.equal(b.analysis!.helpers.size,0);
+  for(let i=0;i<100;i++) if(cpu.step()!==1) break;
+  assert.equal(stopReason(b,cpu),'Panic: stopped at line 1');
+  for(const args of ['123','"one","two"','true'])
+    assert.match(compile('fn main(){ panic('+args+'); }',cpu.encode).error!.message,/string literal/);
+  const custom=load(`asm fn panic(): ! {
+    mov a, 777
+    halt
+  }
+  fn main() { panic(); }`);
+  for(let i=0;i<100;i++) if(cpu.step()!==1) break;
+  assert.equal(cpu.register_a(),777);
+  assert.equal(stopReason(custom,cpu),undefined);
 });

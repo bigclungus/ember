@@ -2,7 +2,7 @@ import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
-import { compile, location, type Build } from './compiler.js';
+import { compile, sourcePC, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 import type { LineAddresses } from './assembler.js';
@@ -261,7 +261,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         const name = create('u',ref.text);
         name.onmouseenter = () => {
           const variable = snapshot!.analysis!.bindings.get(ref)!;
-          const pc = cpu.pc() >>> 0;
+          const pc = sourcePC(snapshot!,cpu);
           const value = pc >= variable.from && pc < variable.until
             ? inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset) : 'out of scope';
           name.title = variable.node.text + ': ' + variable.type + ' = ' + value + ' ' + location(variable);
@@ -300,7 +300,8 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function trace() {
     if (get('runtime').hidden) return;
     let pc = cpu.pc()>>>0, f = cpu.register_f()>>>0;
-    const span = snapshot?.locations[pc];
+    const origin = snapshot ? sourcePC(snapshot,cpu) : pc;
+    const span = snapshot?.locations[origin];
     const index = showSource && span ? span.line-1 : pcLines[pc];
     const row = listing.children[index] as HTMLElement | undefined;
     if (row !== activeRow) {
@@ -317,6 +318,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const info = get('trace-info');
     info.textContent = 'PC ' + pc + (span ? ' · Line ' + span.line : '');
     if (locals.hidden) return;
+    pc = origin;
     const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
     const rows: string[] = [];
     if (functions) {

@@ -16,15 +16,28 @@ export interface Build {
   locations: Span[];
   program?: Program;
   faults: Map<number,string>;
+  heapFaults: Set<number>;
   error?: Diagnostic;
 }
+// Heap helpers halt with the caller's return address at the top of the stack.
+// Attribute a shared helper to the call that failed, including indirect calls.
+export function sourcePC(build: Build, cpu: Cpu) {
+  const pc = cpu.pc() >>> 0;
+  return build.heapFaults.has(pc) ? (cpu.memory_read(cpu.register_sp()) >>> 0) - 4 : pc;
+}
+export function stopReason(build: Build, cpu: Cpu) {
+  const reason = build.faults.get(cpu.pc());
+  if (!reason) return;
+  const span = build.locations[sourcePC(build,cpu)];
+  return reason + (span ? ' at line ' + span.line : '');
+}
 export function compile(source: string, encode: Cpu['encode']): Build {
-  const build: Build = {source, tokens:[], faults:new Map(), lines:[], addresses:[], locations:[]};
+  const build: Build = {source, tokens:[], faults:new Map(), heapFaults:new Set(), lines:[], addresses:[], locations:[]};
   try {
     lex(source, build.tokens);
     build.ast = parse(build.tokens);
     build.analysis = analyze(build.ast);
-    build.assembly = generate(build.analysis, build.lines, build.faults);
+    build.assembly = generate(build.analysis, build.lines, build.faults, build.heapFaults);
     build.program = assemble(build.assembly, encode, build.addresses);
     build.addresses.forEach((range, i) => {
       if (range) for (let pc = range.start; pc <= range.end; pc++) build.locations[pc] = build.lines[i];
@@ -128,7 +141,7 @@ function embedded(body: Tree, label: () => string, raw: boolean, diverges = fals
 
 // Code precedes static data. A holds scalar results and array addresses.
 // Slices use A:B. For array returns the caller supplies a destination in E.
-function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
+function generate(info: Analysis, lines: Span[], faults: Map<number,string>, heapFaults: Set<number>) {
   const output: string[] = [];
   let pc = 0, serial = 0, depth = 0, exit = '', useDiv = false, indirect = false;
   const loops: {start:string; end:string; depth:number}[] = [];
@@ -206,7 +219,17 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   if (useDiv) emit(main.node,...signedDivide.split('\n'));
   if (info.helpers.size) {
     emit(main.node,...allocator(info.limit).split('\n'));
-    faults.set(pc-4,'Invalid or repeated free');
+    for (const [target,reason] of [
+      ['__zero','Cannot allocate zero bytes'],
+      ['__oom','Out of memory'],
+      ['__bad_free','Invalid or repeated free'],
+    ]) {
+      emit(main.node,target+':');
+      if (target !== '__bad_free') emit(main.node,'pop b');
+      emit(main.node,'pop e','pop d','pop s');
+      heapFaults.add(pc);
+      panic(main.node,reason);
+    }
   }
   let data = pc;
   function append(node: Tree, name: string, words: string[], packed = false) {
@@ -241,6 +264,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       case 'Number': return [String(Number(n.text))];
       case 'Bool': return [n.text === 'true' ? '1':'0'];
       case 'Cast': case 'Unary': {
+        if (type(n).slice) return constant(x);
         const value = Number(constant(x)[0]);
         if (!Number.isFinite(value)) throw new Diagnostic(n,'Expected a numeric constant');
         return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : type(n) === BYTE ? value & 255 : value)];
@@ -258,11 +282,15 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   function local(n: Tree, offset: number, reg='a') {
     emit(n,'mov '+reg+', f','sub '+reg+', '+(-offset));
   }
+  function panic(n: Tree, message: string) {
+    faults.set(pc,message ? 'Panic: '+message : 'Panic');
+    emit(n,'halt');
+  }
   function check(n: Tree, success: string) {
     const ok = label();
     emit(n,success+' '+ok);
-    faults.set(pc,'Index or range out of bounds at line '+n.line);
-    emit(n,'halt',ok+':');
+    panic(n,'Index or range out of bounds');
+    emit(n,ok+':');
   }
   function bool(n: Tree, branch: string, operand = '0') {
     const done = label();
@@ -398,6 +426,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
         break;
       case 'Index': address(n); read(n); break;
       case 'Range': address(n); break;
+      case 'Ptr': visit(x); break; // Slice address already in A.
       case 'Len':
         visit(x);
         out('mov a, '+(type(x).array ? type(x).length : 'b'));
@@ -440,7 +469,10 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
         if (x) visit(x);
         out('jmp '+exit);
         break;
-      case 'Call': call(n); break;
+      case 'Call':
+        if (info.panics.has(n)) panic(n,info.panics.get(n)!);
+        else call(n);
+        break;
       case 'If': {
         const otherwise = label(), end = label();
         visit(x);
