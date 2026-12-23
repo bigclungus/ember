@@ -152,7 +152,7 @@ Specify type arguments explicitly, including when taking a function pointer. Mul
 
 Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
-Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version.
+Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version. Generated EmberASM marks each function with its concrete signature and a matching end comment. These comments also appear in `emberc --emit asm` output.
 
 ### Associated functions and cleanup
 

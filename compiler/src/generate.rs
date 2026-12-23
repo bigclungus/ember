@@ -55,7 +55,8 @@ impl Generator<'_> {
     }
     fn emit(&mut self, id: Id, row: impl AsRef<str>) {
         let row = row.as_ref();
-        let instruction = !row.starts_with('@') && !row.ends_with(':');
+        // Comments have source rows but occupy no bytes in the program.
+        let instruction = !row.starts_with(['@', ';']) && !row.ends_with(':');
         if instruction {
             self.pc += 4;
         }
@@ -85,6 +86,27 @@ impl Generator<'_> {
             .get(name)
             .cloned()
             .unwrap_or_else(|| format!("__{name}"))
+    }
+    fn function_header(&mut self, id: Id) {
+        let node = &self.b.nodes[id];
+        let (body, params) = node.children.split_last().unwrap();
+        let kind = if self.b.nodes[*body].kind == "AsmBody" {
+            "asm fn"
+        } else {
+            "fn"
+        };
+        let args = params
+            .iter()
+            .map(|&param| {
+                let p = &self.b.nodes[param];
+                format!("{}: {}", p.text, p.declared)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.emit(
+            id,
+            format!("; === {kind} {}({args}): {} ===", node.text, node.declared),
+        );
     }
     fn program(&mut self) -> Result<()> {
         let mut wrappers = Map::new();
@@ -120,6 +142,7 @@ impl Generator<'_> {
             emit!(
                 self,
                 id,
+                format!("; === interrupt wrapper for {target} ==="),
                 format!("{label}:"),
                 "push a",
                 "push b",
@@ -128,7 +151,8 @@ impl Generator<'_> {
                 "pop c",
                 "pop b",
                 "pop a",
-                "iret"
+                "iret",
+                format!("; end interrupt wrapper for {target}")
             );
         }
         for name in self.a.functions.keys().cloned().collect::<Vec<_>>() {
@@ -138,6 +162,7 @@ impl Generator<'_> {
             self.variables = f.variables;
             self.exit = self.label();
             self.a.functions[&name].entry = self.pc;
+            self.function_header(id);
             self.emit(id, format!("{}:", f.label));
             if self.b.nodes[body].kind == "AsmBody" {
                 let (rows, _) = self.embedded(body, true, self.b.nodes[id].declared == "!")?;
@@ -148,6 +173,7 @@ impl Generator<'_> {
                 f.frame = self.pc;
                 f.exit = self.pc;
                 f.end = self.pc;
+                self.emit(id, format!("; end fn {name}"));
                 continue;
             }
             emit!(self, id, "push f", "mov f, sp");
@@ -190,6 +216,11 @@ impl Generator<'_> {
             self.a.functions[&name].exit = self.pc;
             self.emit(id, "ret");
             self.a.functions[&name].end = self.pc;
+            self.emit(id, format!("; end fn {name}"));
+        }
+        let runtime = self.indirect || self.div || !self.a.helpers.is_empty();
+        if runtime {
+            self.emit(main, "; === runtime helpers ===");
         }
         if self.indirect {
             emit!(self, main, "__invoke:", "push d", "ret")
@@ -238,6 +269,9 @@ impl Generator<'_> {
                 self.b.heap_faults.insert(self.pc);
                 self.panic(main, msg);
             }
+        }
+        if runtime {
+            self.emit(main, "; end runtime helpers");
         }
         for (id, name) in self.a.literals.clone() {
             self.append(id, &name, self.ascii(id), true)?

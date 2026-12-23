@@ -149,3 +149,47 @@ fn only_file_scope_can_request_an_include() {
         assert!(build.included.is_empty());
     }
 }
+
+#[test]
+fn function_comments_preserve_addresses_and_map_to_declarations() {
+    let source = r#"io button: switch = switch(on_press);
+fn on_press() {}
+asm fn identity(n: uint): uint { ret }
+fn id<T>(x: T): T { x }
+fn main() { let x = id<uint>(identity(42)); }"#;
+    let build = compile(source, |_| None);
+    assert!(build.error.is_none(), "{:?}", build.error);
+    let program = build.program.unwrap();
+    let rows: Vec<_> = build.assembly.as_ref().unwrap().lines().collect();
+    assert_eq!(rows.len(), build.lines.len());
+    assert_eq!(rows.len(), program.addresses.len());
+    assert!(rows.contains(&"; === interrupt wrapper for on_press ==="));
+    assert!(rows.contains(&"; === asm fn identity(n: uint): uint ==="));
+    assert!(rows.contains(&"; === fn id<uint>(x: uint): uint ==="));
+    for (name, f) in build.analysis.unwrap().functions {
+        let label = format!("{}:", f.label);
+        let start = rows.iter().position(|r| *r == label).unwrap() - 1;
+        let end = rows
+            .iter()
+            .position(|r| *r == format!("; end fn {name}"))
+            .unwrap();
+        assert!(rows[start].contains(&format!("fn {name}(")));
+        for i in [start, end] {
+            assert_eq!(build.lines[i], f.node);
+            assert!(program.addresses[i].is_none());
+        }
+        let code = program.addresses[start..end]
+            .iter()
+            .flatten()
+            .map(|r| r.start);
+        assert!(code.eq((f.entry..f.end).step_by(4)), "{name}");
+    }
+    let plain = rows
+        .into_iter()
+        .filter(|r| !r.starts_with(';'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let stripped = ember_asm::assemble(&plain).unwrap();
+    assert_eq!(stripped.words, program.words);
+    assert_eq!(stripped.symbols, program.symbols);
+}
