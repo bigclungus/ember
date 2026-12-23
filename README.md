@@ -71,7 +71,7 @@ Then put the following in `/main`.
 fn main() { let answer = double(21); }
 ```
 
-- Each directive takes its own line. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. This also applies to statement snippets. Different files still share one namespace. IO still precedes functions in the expanded program.
+- File directives such as `@!include` belong on their own line at the top level, before or between complete declarations. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. Includes inside a function, type definition or `impl` block are errors, even for a path that has already been included. Different files still share one namespace. IO still precedes functions in the expanded program.
 - Paths are absolute, case sensitive and local to this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Paths never read from the host filesystem or network.
 - The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
 - Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.

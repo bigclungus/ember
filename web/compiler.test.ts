@@ -803,21 +803,6 @@ test('compiler diagnostics and runtime failures point into the included file',()
   assert.match(stopReason(b,cpu)!,/oops.*at \/lib line 2$/);
 });
 
-test('repeated statement includes run once and preserve breakpoint and diagnostic offsets',()=>{
-  const source = 'fn main(){\r\n  let x = 0;\r\n  @!include(/inc)\r\n  @!include(/inc)\r\n  *(4000 as *uint) = x;\r\n}';
-  const b = load(source,new Map([['/inc','x = x + 1;']]));
-  run();
-  assert.equal(cpu.memory_read(4000),1);
-  const included = b.locations.filter(at=>sourceSpan(b,at).file === '/inc');
-  assert.equal(new Set(included.map(at=>at.line)).size,1);
-  assert.ok(included.every(at=>sourceSpan(b,at).line === 1));
-  const fn = sourceSpan(b,b.analysis!.functions.get('main')!.node);
-  assert.equal(fn.file,'/main');
-  assert.equal(source.slice(fn.start,fn.end),source);
-  const bad = compile(source.replace('4000','?'),new Map([['/inc','x = x + 1;\n']]));
-  assert.equal(bad.error?.at.start,source.indexOf('4000'));
-  assert.match(bad.error!.message,/^\/main · Line 5/);
-});
 
 const maxSource = 'fn max<T>(a: T, b: T): T { if a > b { a } else { b } }';
 test('only referenced generic instances are emitted, reuse code and compare with concrete signedness',()=>{
@@ -1199,4 +1184,37 @@ test('shared dependencies expand once in either order with original source locat
       assert.equal(sourceSpan(b,b.locations[fn.entry]).file,file);
     }
   }
+});
+
+test('include placement is checked before skipping an already included file',()=>{
+  const source = '@!include(/lib)\r\nfn main(){\r\n  @!include(/lib)\r\n}';
+  const b = compile(source,new Map([['/lib','fn helper(){}']]));
+  assert.equal(b.program,undefined);
+  assert.match(b.error!.message,/^\/main · Line 3, column 3.*@!include.*top level/);
+  assert.equal(b.error!.at.start,source.lastIndexOf('@!include'));
+  assert.equal(source.slice(b.error!.at.start,b.error!.at.end).trimEnd(),'@!include(/lib)');
+});
+
+test('misplaced directives report the original included file and line',()=>{
+  const lib = 'fn f(){\n  if true {\n    @!include(/missing)\n  }\n}';
+  const b = compile('@!include(/lib)\nfn main(){}',new Map([['/lib',lib]]));
+  assert.match(b.error!.message,/^\/lib · Line 3, column 5.*top level/);
+  assert.equal(b.error!.at.start,lib.indexOf('@!include'));
+});
+
+test('includes between declarations ignore delimiters in strings, comments and asm',()=>{
+  const main = [
+    'fn prior(){ let s = "{ //"; let c = \'}\'; } // {',
+    'asm fn raw(){',
+    '  mov a, \'{\' ; @!include(/missing)',
+    '  ret',
+    '}',
+    'struct Flag<T>',
+    '  @!include(/lib)',
+    'fn main(){ *(4000 as *uint) = answer(); }',
+  ].join('\n');
+  const b = load(main,new Map([['/lib','fn answer():uint { 42 }']]));
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.equal(sourceSpan(b,b.analysis!.main.node).line,8);
 });

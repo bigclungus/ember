@@ -124,3 +124,28 @@ fn shared_dependency_is_read_once_per_build() {
         assert_eq!(cpu.memory.read(4000).unwrap(), value);
     }
 }
+
+#[test]
+fn only_file_scope_can_request_an_include() {
+    for (prefix, suffix) in [
+        ("fn main() {", "}"),
+        ("fn main() { loop {", "} }"),
+        ("fn main(", ") {}"),
+        ("fn main()", "{}"),
+        ("struct S {", "}"),
+        ("enum E {", "a }"),
+        ("struct S\nimpl S {", "}"),
+        ("static x: uint =", "1;"),
+        ("struct S { field: [uint;", "4] }"),
+    ] {
+        let source = format!("{prefix}\n  @!include(/snippet)\n{suffix}");
+        let build = compile(&source, |_| {
+            panic!("misplaced include must not read a file")
+        });
+        let error = build.error.unwrap();
+        assert!(error.reason.contains("top level"), "{source}: {error}");
+        assert_eq!(error.file.as_deref(), Some("/main"));
+        assert_eq!(error.at.start, source.find('@').unwrap());
+        assert!(build.included.is_empty());
+    }
+}

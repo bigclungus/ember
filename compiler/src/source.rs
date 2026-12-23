@@ -51,7 +51,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                     _ => {}
                 }
                 match text.as_bytes()[0] {
-                    b'@' => "include",
+                    b'@' if text.starts_with("@!include") => "include",
                     b'"' => "string",
                     b'\'' => "character",
                     b'0'..=b'9' => "number",
@@ -125,8 +125,59 @@ pub fn valid_path(s: &str) -> bool {
         })
     })
 }
+// Track declaration boundaries across expanded files. Only Ember tokens can
+// open or close a scope. Comments, literals and assembly text are opaque.
+#[derive(Default)]
+enum Declaration {
+    #[default]
+    Boundary,
+    UntilSemicolon,
+    UntilBrace,
+    StructName,
+    StructParams,
+    UnitStruct,
+}
+#[derive(Default)]
+struct FileScope {
+    depth: usize,
+    item: Declaration,
+}
+impl FileScope {
+    fn observe(&mut self, token: &Token) {
+        if token.kind == "assembly" {
+            return;
+        }
+        let text = token.text.as_str();
+        match text {
+            "(" | "{" | "[" => self.depth += 1,
+            ")" | "}" | "]" => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        if self.depth != 0 {
+            return;
+        }
+        use Declaration::*;
+        match (&self.item, text) {
+            // A static initializer can itself end in a closing brace.
+            (_, "io" | "static") => self.item = UntilSemicolon,
+            (_, "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
+            (_, "struct") => self.item = StructName,
+            // A unit struct can omit the semicolon.
+            (StructName, _) if token.kind == "identifier" => self.item = UnitStruct,
+            (UnitStruct, "<") => self.item = StructParams,
+            (StructParams, ">") => self.item = UnitStruct,
+            (UntilBrace | UnitStruct, "}") | (_, ";") => self.item = Boundary,
+            _ => {}
+        }
+    }
+    fn at_boundary(&self) -> bool {
+        self.depth == 0 && matches!(self.item, Declaration::Boundary | Declaration::UnitStruct)
+    }
+}
+
 #[derive(Default)]
 struct Expansion {
+    scope: FileScope,
     stack: Vec<String>,
     rows: Vec<String>,
     offset: usize,
@@ -146,19 +197,25 @@ impl Expansion {
         });
         self.stack.push(path.into());
         let mut tokens = vec![];
-        if src.contains("@!include") {
-            lex(src, &mut tokens, true)?
-        }
-        let mut directives = tokens.iter().filter(|t| t.kind == "include").peekable();
+        lex(src, &mut tokens, true)?;
+        let mut tokens = tokens.iter().peekable();
         let mut start = 0;
         for (i, text) in src.split('\n').enumerate() {
             let len = text.encode_utf16().count();
-            if let Some(t) = directives.next_if(|t| t.span.line == i + 1) {
+            while let Some(t) = tokens.next_if(|t| t.span.line == i + 1 && t.kind != "include") {
+                self.scope.observe(t);
+            }
+            if let Some(t) = tokens.next_if(|t| t.span.line == i + 1) {
                 let err = |reason: String| Diagnostic {
                     at: t.span,
                     reason,
                     file: Some(path.into()),
                 };
+                if !self.scope.at_boundary() {
+                    return Err(err(
+                        "@!include is only allowed at the top level of a file".into()
+                    ));
+                }
                 let m = INCLUDE.captures(text).ok_or_else(|| {
                     err("Expected @!include(/path/to/file) on its own line".into())
                 })?;
