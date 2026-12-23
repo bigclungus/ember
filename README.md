@@ -50,7 +50,7 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 
 - Explore multiple source files, followed by shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
-- Add boolean, ASCII character and signed integer types, then user-defined structs and associated functions.
+- See the [builtin type proposal](docs/builtin-types.md) for booleans, ASCII characters and signed integers. Structs and associated functions come later.
 
 ## Instructions
 
