@@ -29,7 +29,8 @@ io button: switch = switch(_);
 io light: lamp;
 
 fn on_key() {
-    *display = *key;
+    let c = *key;
+    *display = if c == '\n' { ' ' } else { c };
 }
 
 fn main() {
@@ -37,10 +38,59 @@ fn main() {
 }
 ```
 
-- Declare IO first. Allocation proceeds down from 31744 in word units. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. This example echoes printable characters. A newline faults on the display.
-- Define `fn main() -> ()`. Omitting the return type means unit. Use `uint`, `*uint` and further pointer levels. Variables are mutable and may infer their type. A final expression without a semicolon supplies the value of a block. Explicit `return value;`, `if` and `else`, `while`, `loop`, `break;` and `continue;` are supported.
-- Arithmetic wraps at 32 bits. Use decimal, hexadecimal or binary integers. Comparisons and logical operations yield 0 or 1. Nonzero is true. `&&` and `||` short circuit. Use `&x` for a local’s address, `*p` for dereferencing, and `1000 as *uint` for a raw address. Pointers are unchecked. Keep local addresses within their lifetimes. Direct IO access is checked statically and indirect access can fault at runtime.
-- Arguments evaluate left to right. The first three travel in A, B and C. The fourth starts at [F + 2]. The caller removes stack arguments. Results use A. D, E and F are preserved. [F] stores the caller’s F and [F + 1] holds the return PC. Register arguments spill to fixed frame slots followed by locals at negative offsets. Generated names use `fn_` for functions. Global declarations must have unique names ignoring case.
+- Declare IO first. Allocation proceeds down from 31744 in word units. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example converts newline to a space for the display.
+
+### Functions and values
+
+Use `fn name(parameters): result` for declarations. The default result is `()`. A final expression without a semicolon is the value of a block. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
+
+```ember
+static samples: [int; 3] = [-5, 2, 3];
+
+fn twice(n: int): int { n * 2 }
+
+fn map(items: *[int], transform: (int) -> int): () {
+    let i = 0;
+    while i < items.len {
+        items[i] = transform(items[i]);
+        i = i + 1;
+    }
+}
+
+fn main(): () {
+    let f: (int) -> int = twice;
+    map(&samples[0..2], f);
+}
+```
+
+- `uint` and `int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
+- Comparisons and logical operators yield `bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as bool` for numeric conditions.
+- A `char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `char` keeps the low seven bits. Lamps and switches are `*bool`. Text devices are `*char`. Device rules still apply, including the display’s rejection of newline.
+- A fixed array owns consecutive words. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*[T; N]` points to a fixed array. A `*[T]` is an address and element count. Pass `&a` to a slice parameter or use `&a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.len` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
+- A string literal normally produces a `*[char]` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: [char; 3] = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
+- Use `&x` for an address, `*p` for dereferencing, `1000 as *uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
+
+### Heap
+
+```ember
+fn main(): () {
+    let p = alloc(8);
+    if p != null {
+        *p = 42;
+        *(p + 1) = *p + 1;
+        free(p);
+    }
+}
+```
+
+`alloc(count): *uint` measures uninitialized storage in words. It returns `null` for zero or exhausted requests. `free(p)` accepts an original allocation address. Freeing null does nothing. A bad or repeated free halts when the address does not identify a currently allocated block. Reuse can make a stale pointer indistinguishable from a valid one.
+
+The compiler links the allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
+
+### Calling convention
+
+The first three argument words travel in A, B and C. The fourth starts at [F + 2]. The caller removes stack arguments. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 1] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
 
@@ -50,7 +100,7 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 
 - Explore multiple source files, followed by shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
-- See the [builtin type proposal](docs/builtin-types.md) for booleans, ASCII characters and signed integers. Structs and associated functions come later.
+- Add structs and associated functions.
 
 ## Instructions
 

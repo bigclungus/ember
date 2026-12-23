@@ -1,3 +1,5 @@
+import { displayWord, type Ty } from './types.js';
+import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
 import { compile, location, type Build } from './compiler.js';
@@ -32,7 +34,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   let snapshot: Build | undefined, assembly = '', pcLines: number[] = [], showSource = false;
   let activeRow: HTMLElement | undefined;
   const breaks = new Set<number>();
-  source.value = read('source') ?? source.value;
+  source.value = upgradeDeclarations(read('source') ?? source.value);
   const numbers = get('numbers');
   const overlay = create('div','','source-mark');
   overlay.setAttribute('aria-hidden','true');
@@ -93,16 +95,19 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     } else if (activeStage === 'AST' && b.ast) tree(stage,b.ast);
     else if (activeStage === 'Types' && b.analysis) {
       for (const [name,port] of b.analysis.ports) {
-        row(stage,port.node,'IO',name + ': *uint · ' + port.address + (port.width > 1 ? ' .. ' + (port.address+port.width-1) : ''));
+        row(stage,port.node,'IO',name + ': ' + b.analysis.types.get(port.node) + ' · ' + port.address + (port.width > 1 ? ' .. ' + (port.address+port.width-1) : ''));
+      }
+      for (const [name,g] of b.analysis.globals) {
+        row(stage,g,'static',name + ': ' + g.declared + ' · ' + b.program?.symbols.get('__VAR_' + name.toUpperCase()));
       }
       for (const [name,fn] of b.analysis.functions) {
-        row(stage,fn.node,'fn',name + ' → ' + fn.node.annotation + ' · PC ' + fn.entry + ' .. ' + (fn.end-1));
+        row(stage,fn.node,'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-1));
         for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + v.scope.line + ' · PC [' + v.from + ', ' + v.until + ')');
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
         if (['Block','Function','Let','Parameter','IO','Discard'].includes(expr.kind)) continue;
-        row(stage,expr,t,b.source.slice(expr.start,expr.end).split('\n')[0]);
+        row(stage,expr,t.name,b.source.slice(expr.start,expr.end).split('\n')[0]);
       }
     } else if (activeStage === 'EmberASM' && b.assembly) {
       b.assembly.split('\n').forEach((line,i) => row(stage,b.lines[i],String(b.addresses[i]?.start ?? ''),line));
@@ -258,7 +263,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
           const variable = snapshot!.analysis!.bindings.get(ref)!;
           const pc = cpu.pc() >>> 0;
           const value = pc >= variable.from && pc < variable.until
-            ? String(cpu.memory_read((cpu.register_f()>>>0)+variable.offset)>>>0) : 'out of scope';
+            ? inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset) : 'out of scope';
           name.title = variable.node.text + ': ' + variable.type + ' = ' + value + ' ' + location(variable);
         };
         code.append(line.slice(cursor,ref.col-1), name);
@@ -281,6 +286,17 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   }
   button('show-source').onclick = () => { showSource = true; showListing(); };
   button('show-asm').onclick = () => { showSource = false; showListing(); };
+  function inspectValue(t: Ty, address: number): string {
+    const word = cpu.memory_read(address)>>>0;
+    if (t.callable) return [...snapshot!.analysis!.functions.values()].find(fn=>fn.entry===word)?.node.text ?? 'fn @ '+word;
+    if (t.slice) return '@'+word+' · len '+(cpu.memory_read(address+1)>>>0);
+    if (t.array) {
+      if (t.element!.size !== 1) return '@'+address+' · len '+t.length;
+      const items = Array.from({length:Math.min(t.size,6)},(_,i)=>displayWord(t.element!,cpu.memory_read(address+i)));
+      return '['+items.join(', ')+(t.size>6 ? ', …' : '')+']';
+    }
+    return displayWord(t,word);
+  }
   function trace() {
     if (get('runtime').hidden) return;
     let pc = cpu.pc()>>>0, f = cpu.register_f()>>>0;
@@ -309,13 +325,17 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         if (!fn) break;
         rows.push(fn.node.text + '()    F = ' + f);
         for (const v of fn.variables) {
-          if (pc >= v.from && pc < v.until) rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + (cpu.memory_read(f+v.offset)>>>0) + '    ' + location(v));
+          if (pc >= v.from && pc < v.until) rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + inspectValue(v.type,f+v.offset) + '    ' + location(v));
         }
         const parent = cpu.memory_read(f)>>>0;
         if (parent <= f) break;
         pc = (cpu.memory_read(f+1)>>>0)-1;
         f = parent;
       }
+    }
+    for (const [name,g] of snapshot?.analysis?.globals ?? []) {
+      const addr = snapshot?.program?.symbols.get('__VAR_' + name.toUpperCase());
+      if (addr !== undefined) rows.push('static ' + name + ': ' + g.declared + ' = ' + inspectValue(g.declared!,addr));
     }
     const text = rows.join('\n') || (functions ? 'No active source frame at this instruction.' : 'Load a compiled Ember program to see locals.');
     if (locals.textContent !== text) locals.textContent = text;

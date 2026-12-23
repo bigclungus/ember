@@ -14,7 +14,8 @@ const devices = new Set(['lamp','switch','textin','textout']);
 function sourceColor(text: string, line: string, end: number): Color | undefined {
   if (text.startsWith('//')) return 'comment';
   if (/^\d/.test(text) || text === 'true' || text === 'false') return 'number';
-  if (text === 'uint' || devices.has(text)) return 'type';
+  if (text[0] === '"' || text[0] === "'") return 'string';
+  if (['uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*\(/.test(line.slice(end))) return 'symbol';
   if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';

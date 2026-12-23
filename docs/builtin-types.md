@@ -1,3 +1,5 @@
+> Historical design note. See the [Ember language reference](../README.md#functions-and-values) for the implemented behavior.
+
 # Builtin types for Ember
 
 Design proposal only. Today `web/language.ts` parses `uint`, pointers and unit. It immediately turns `true` and `false` into numbers. In `web/analysis.ts`, comparisons, logical operators and unary minus also produce `uint`. All IO names have type `*uint`. A negative value currently displays as its unsigned bit pattern.

@@ -32,7 +32,7 @@
             <div class="source-gutter"><div id="numbers"></div></div>
             <textarea id="source" aria-label="Ember source code" spellcheck="false" wrap="off">io success: lamp;
 
-fn factorial(n: uint) -> uint {
+fn factorial(n: uint): uint {
   if n &lt;= 1 {
     1
   } else {
@@ -40,7 +40,7 @@ fn factorial(n: uint) -> uint {
   }
 }
 
-fn main() -> () {
+fn main(): () {
   let result: uint = factorial(5);
   *(1000 as *uint) = result;
   *success = result == 120;
@@ -49,7 +49,7 @@ fn main() -> () {
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
             <summary>Ember quick reference</summary>
-            <p>Start with IO, then define functions including <code>fn main() {}</code>. Values are unsigned 32-bit words or word pointers. A final expression without a semicolon is the block’s value.</p>
+            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);
 io button: switch = switch(_);
@@ -63,6 +63,20 @@ fn main() {
   loop { *light = *button; }
 }</pre>
             <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+            <pre>fn inc(n: int): int { n + 1 }
+
+fn main(): () {
+  let f: (int) -> int = inc;
+  let a: [int; 3] = [-2, 0, 4];
+  let s: *[int] = &amp;a[1..3];
+  s[0] = f(s[1]);
+  let p = alloc(s.len);
+  if p != null {
+    *p = s[0] as uint;
+    free(p);
+  }
+}</pre>
+            <p>Arrays own their words. Slices borrow a range, excluding its end. Allocate in words, check for null and free the original address once.</p>
           </details>
         </div>
         <div id="asm-work">

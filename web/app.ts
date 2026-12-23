@@ -225,6 +225,10 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
       const symbols = new Map(assembled.symbols);
       for (const [name,fn] of build.analysis.functions) symbols.set(name.toUpperCase(),fn.entry);
       for (const [name,port] of build.analysis.ports) symbols.set(name.toUpperCase(),port.address);
+      for (const name of build.analysis.globals.keys()) {
+        const address = symbols.get('__VAR_'+name.toUpperCase());
+        if (address !== undefined) symbols.set(name.toUpperCase(),address);
+      }
       assembled.symbols = symbols;
     }
     inspector?.load(assembled);
@@ -254,7 +258,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
 
 function executeOne() {
   const result = cpu.step();
-  if (result === 12) { ready = false; return 'Program halted. Load / reset to run again.'; }
+  if (result === 12) { ready = false; return snapshot?.build?.faults.get(cpu.pc()) ?? 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 10) { ready = false; return 'Division by zero. EmberCPU state unchanged.'; }

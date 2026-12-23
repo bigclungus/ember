@@ -1,3 +1,5 @@
+import { INT, BOOL, CHAR, type Ty } from './types.js';
+import { allocator, signedDivide } from './runtime.js';
 import { lex, parse, Diagnostic, type Tree, type Token, type Span } from './language.js';
 import { analyze, type Analysis, type Binding } from './analysis.js';
 import { assemble, type Program, type LineAddresses } from './assembler.js';
@@ -13,15 +15,16 @@ export interface Build {
   addresses: LineAddresses;
   locations: Span[];
   program?: Program;
+  faults: Map<number,string>;
   error?: Diagnostic;
 }
 export function compile(source: string, encode: Cpu['encode']): Build {
-  const build: Build = {source, tokens:[], lines:[], addresses:[], locations:[]};
+  const build: Build = {source, tokens:[], faults:new Map(), lines:[], addresses:[], locations:[]};
   try {
     lex(source, build.tokens);
     build.ast = parse(build.tokens);
     build.analysis = analyze(build.ast);
-    build.assembly = generate(build.analysis, build.lines);
+    build.assembly = generate(build.analysis, build.lines, build.faults);
     build.program = assemble(build.assembly, encode, build.addresses);
     build.addresses.forEach((range, i) => {
       if (range) for (let pc = range.start; pc <= range.end; pc++) build.locations[pc] = build.lines[i];
@@ -39,13 +42,14 @@ const arithmetic = new Map(Object.entries({'+':'add','-':'sub','*':'mul','/':'di
 const compare = new Map(Object.entries({'==':'je','!=':'jne','<':'jlt','>':'jgt','<=':'jle','>=':'jge'}));
 export function location(v: Binding) { return '[f ' + (v.offset < 0 ? '- ' : '+ ') + Math.abs(v.offset) + ']'; }
 
-// Every instruction is a single word. No directives below emit data or expand macros.
-// A holds the expression result. B and C are scratch. F anchors the current frame.
-function generate(info: Analysis, lines: Span[]) {
+// Code precedes static data. A holds scalar results and array addresses.
+// Slices use A:B. For array returns the caller supplies a destination in E.
+function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   const output: string[] = [];
-  let pc = 0, serial = 0, depth = 0, exit = '';
+  let pc = 0, serial = 0, depth = 0, exit = '', useDiv = false, indirect = false;
   const loops: {start:string; end:string; depth:number}[] = [];
   const label = () => '__L' + serial++;
+  const type = (n: Tree) => info.types.get(n)!;
   function emit(node: Tree, ...rows: string[]) {
     for (const row of rows) {
       const instruction = !row.startsWith('@') && !row.endsWith(':');
@@ -58,19 +62,19 @@ function generate(info: Analysis, lines: Span[]) {
   const portNames = new Map<string,string>();
   for (const [name, device] of info.ports) {
     const {node,address,width,handler} = device;
-    if (handler && !wrappers.has(handler.label)) wrappers.set(handler.label, label());
+    if (handler && !wrappers.has(handler.label)) wrappers.set(handler.label,label());
     const extra = handler ? ', ' + wrappers.get(handler.label) : node.annotation === 'textout' ? ', ' + width : '';
     const symbol = /^(?:[a-fs]|pc|sp)$/i.test(name) || /^(?:fn_|__)/i.test(name) ? '__io_' + name : name;
-    portNames.set(name, symbol);
-    emit(node, '@io:' + node.annotation + ' ' + symbol + ', ' + address + extra);
+    portNames.set(name,symbol);
+    emit(node,'@io:' + node.annotation + ' ' + symbol + ', ' + address + extra);
   }
   const main = info.main;
-  emit(main.node, '@conf:stack');
-  if (wrappers.size) emit(main.node, 'enableint');
-  emit(main.node, 'call ' + main.label, 'halt');
+  emit(main.node,'@conf:stack');
+  if (wrappers.size) emit(main.node,'enableint');
+  emit(main.node,'call ' + main.label,'halt');
   for (const [target, wrapper] of wrappers) {
     const node = info.functions.get(target.slice(3))!.node;
-    emit(node, wrapper + ':', 'push a','push b','push c','call ' + target,'pop c','pop b','pop a','iret');
+    emit(node,wrapper + ':','push a','push b','push c','call ' + target,'pop c','pop b','pop a','iret');
   }
   let variables: Binding[];
   for (const fn of info.functions.values()) {
@@ -78,139 +82,317 @@ function generate(info: Analysis, lines: Span[]) {
     variables = fn.variables;
     exit = label();
     fn.entry = pc;
-    emit(node, fn.label + ':', 'push f', 'mov f, sp');
+    emit(node,fn.label + ':','push f','mov f, sp');
     fn.frame = pc;
+    // Spill each argument in ascending address order, even across the
+    // register/stack boundary. Parameter offsets count whole words.
+    let word = 0;
     for (const v of variables) {
-      if (v.offset < 0) emit(node, 'push ' + (v.node.kind === 'Parameter' ? 'abc'[-v.offset - 1] : 'a'));
-      if (v.node.kind === 'Parameter') v.from = pc;
+      if (v.node.kind !== 'Parameter') continue;
+      for (let j=v.type.size-1;j>=0;j--) {
+        const i = word+j;
+        if (i < 3) emit(node,'push ' + 'abc'[i]);
+        else emit(node,'push d','push d','mov d, [f + ' + (i-1) + ']','mov [sp + 1], d','pop d');
+      }
+      word += v.type.size;
+      v.from = pc;
     }
+    reserve(node,fn.slots-word);
     visit(node.children.at(-1)!);
-    emit(node, exit + ':', 'mov sp, f', 'pop f');
+    emit(node,exit + ':');
+    if (node.declared!.array) {
+      emit(node,'mov c, e');
+      store(node,node.declared!);
+      emit(node,'mov a, e');
+    }
+    emit(node,'mov sp, f','pop f');
     fn.exit = pc;
-    emit(node, 'ret');
+    emit(node,'ret');
     fn.end = pc;
+  }
+  if (indirect) emit(main.node,'__invoke:','push d','ret');
+  if (useDiv) emit(main.node,...signedDivide.split('\n'));
+  if (info.helpers.size) {
+    emit(main.node,...allocator(info.limit).split('\n'));
+    faults.set(pc-1,'Invalid or repeated free');
+  }
+  let data = pc;
+  function append(node: Tree, name: string, words: string[]) {
+    if (data + words.length > info.limit) throw new Diagnostic(node,'Static data would overlap IO or stack');
+    emit(node,name + ':');
+    for (let i=0;i<words.length;i+=64) emit(node,'@asm:data ' + words.slice(i,i+64).join(', '));
+    data += words.length;
+  }
+  for (const [node,name] of info.literals) append(node,name,ascii(node));
+  for (const [name,node] of info.globals) append(node,'__var_'+name,constant(node.children[0]));
+  if (info.helpers.size) {
+    if (info.limit-data < 3) throw new Diagnostic(main.node,'No room for the heap');
+    append(main.node,'__heap',[String(info.limit-data),'0']);
   }
   return output.join('\n');
 
-  function push(node: Tree) { emit(node,'push a'); depth++; }
-  function pop(node: Tree, reg: string) { emit(node,'pop ' + reg); depth--; }
+  function ascii(n: Tree) { return Array.from(n.value! || '\0', c=>String(c.charCodeAt(0))); }
+  function named(name: string) {
+    return info.functions.get(name)?.label ?? portNames.get(name) ?? (name === 'null' ? '0' : '__'+name);
+  }
+  function constant(n: Tree): string[] {
+    const x = n.children[0];
+    switch (n.kind) {
+      case 'Repeat': return Array(Number(n.text)).fill(constant(x)).flat();
+      case 'Array': return n.children.flatMap(constant);
+      case 'String': return type(n).slice ? [info.literals.get(n)!,String(n.value!.length)] : ascii(n);
+      case 'Char': return ascii(n);
+      case 'Name': return [named(n.text)];
+      case 'Number': return [String(Number(n.text))];
+      case 'Bool': return [n.text === 'true' ? '1':'0'];
+      case 'Cast': case 'Unary': {
+        const value = Number(constant(x)[0]);
+        if (!Number.isFinite(value)) throw new Diagnostic(n,'Expected a numeric constant');
+        return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : value)];
+      }
+      default: throw new Diagnostic(n,'Expected a constant');
+    }
+  }
+  function reserve(n: Tree, words: number) {
+    if (words < 5) { for (let i=0;i<words;i++) emit(n,'push a'); return; }
+    const again = label();
+    emit(n,'mov b, '+words,again+':','push a','sub b, 1','cmp b, 0','jne '+again);
+  }
+  function push(n: Tree, reg = 'a') { emit(n,'push '+reg); depth++; }
+  function pop(n: Tree, reg: string) { emit(n,'pop '+reg); depth--; }
+  function local(n: Tree, offset: number, reg='a') {
+    emit(n,'mov '+reg+', f','sub '+reg+', '+(-offset));
+  }
+  function check(n: Tree, success: string) {
+    const ok = label();
+    emit(n,success+' '+ok);
+    faults.set(pc,'Index or range out of bounds at line '+n.line);
+    emit(n,'halt',ok+':');
+  }
+  function bool(n: Tree, branch: string, operand = '0') {
+    const done = label();
+    emit(n,'cmp a, '+operand,'mov a, 1',branch+' '+done,'mov a, 0',done+':');
+  }
+  function normalize(n: Tree, t: Ty) {
+    if (t === BOOL) bool(n,'jne');
+    if (t === CHAR) emit(n,'and a, 127');
+  }
+  function read(n: Tree) {
+    const t = type(n);
+    if (t.array) return;
+    if (t.slice) emit(n,'mov b, [a + 1]');
+    emit(n,'mov a, [a]');
+    normalize(n,t);
+  }
+  // Store A (or A:B) at C. For arrays A points to the source.
+  function store(n: Tree, t: Ty) {
+    if (!t.array) {
+      emit(n,'mov [c], a');
+      if (t.slice) emit(n,'mov [c + 1], b');
+      return;
+    }
+    const loop = label();
+    emit(n,'push d','mov d, '+t.size,loop+':','mov b, [a]','mov [c], b','add a, 1','add c, 1',
+      'sub d, 1','cmp d, 0','jne '+loop,'pop d');
+  }
+  function address(n: Tree) {
+    const [base,lo,hi] = n.children;
+    if (n.kind === 'Name') {
+      const v = info.bindings.get(n);
+      if (v) local(n,v.offset);
+      else emit(n,'mov a, __var_'+n.text);
+    } else if (n.kind === 'Unary') visit(base);
+    else if (n.kind === 'Index' || n.kind === 'Range') {
+      const t = type(base);
+      visit(base);
+      if (t.array) emit(n,'mov b, '+t.length);
+      push(n);
+      push(n,'b');
+      visit(lo);
+      if (n.kind === 'Range') {
+        push(n);
+        if (hi) visit(hi); else emit(n,'mov a, [sp + 1]');
+        pop(n,'c');
+        pop(n,'b');
+        emit(n,'cmp a, b');
+        check(n,'jle');
+        emit(n,'cmp c, a');
+        check(n,'jle');
+        emit(n,'mov b, a','sub b, c','mov a, c');
+      } else {
+        pop(n,'b');
+        emit(n,'cmp a, b');
+        check(n,'jlt');
+      }
+      pop(n,'c');
+      if (t.stride !== 1) emit(n,'mul a, '+t.stride);
+      emit(n,'add a, c');
+    } else visit(n);
+  }
+  function call(n: Tree) {
+    const [callee,...args] = n.children;
+    const direct = callee.kind === 'Name' && !info.bindings.has(callee) && !info.globals.has(callee.text);
+    const count = args.reduce((sum,a)=>sum+type(a).size,0);
+    const returning = type(n).array;
+    if (!direct) { indirect = true; push(n,'d'); visit(callee); push(n); }
+    if (returning) push(n,'e');
+    reserve(n,count);
+    depth += count;
+    let i = 0;
+    for (const arg of args) {
+      visit(arg);
+      const t = type(arg);
+      emit(n,'mov c, sp');
+      if (i) emit(n,'add c, '+i);
+      store(n,t);
+      i += t.size;
+    }
+    if (!direct) emit(n,'mov d, [sp + '+(count+Number(returning))+']');
+    if (returning) local(n,info.temps.get(n)!,'e');
+    for (const reg of 'abc'.slice(0,count)) pop(n,reg);
+    emit(n,'call '+(direct ? named(callee.text) : '__invoke'));
+    if (count > 3) { emit(n,'add sp, '+(count-3)); depth -= count-3; }
+    if (returning) pop(n,'e');
+    if (!direct) { pop(n,'d'); pop(n,'d'); }
+  }
   function visit(n: Tree) {
     const [x,y,z] = n.children, op = n.text;
-    const binding = info.bindings.get(n);
-    const out = (...instructions: string[]) => emit(n, ...instructions);
+    const binding = info.bindings.get(n), t = type(n);
+    const out = (...instructions: string[]) => emit(n,...instructions);
     switch (n.kind) {
       case 'Block':
         n.children.forEach(visit);
         for (const v of variables) if (v.scope === n) v.until = pc;
         break;
-      case 'Discard': case 'Cast': visit(x); break;
+      case 'Discard': visit(x); break;
+      case 'Cast': visit(x); normalize(n,t); break;
+      case 'Bool': out('mov a, '+Number(op === 'true')); break;
+      case 'Char': out('mov a, '+n.value!.charCodeAt(0)); break;
+      case 'String':
+        out('mov a, '+info.literals.get(n));
+        if (t.slice) out('mov b, '+n.value!.length);
+        break;
       case 'Number': {
         const value = Number(op);
-        if (value <= 0xfffff) out('mov a, ' + value);
-        else out('mov a, ' + (value >>> 16),'shl a, 16','or a, ' + (value & 65535));
+        if (value <= 0xfffff) out('mov a, '+value);
+        else out('mov a, '+(value >>> 16),'shl a, 16','or a, '+(value & 65535));
         break;
       }
-      case 'Name': out('mov a, ' + (binding ? location(binding) : portNames.get(op))); break;
+      case 'Name':
+        if (binding || info.globals.has(op)) { address(n); read(n); }
+        else out('mov a, '+named(op));
+        break;
+      case 'Index': address(n); read(n); break;
+      case 'Range': address(n); break;
+      case 'Len':
+        visit(x);
+        out('mov a, '+(type(x).array ? type(x).length : 'b'));
+        break;
+      case 'Repeat': case 'Array': {
+        const offset = info.temps.get(n)!;
+        if (n.kind === 'Repeat') {
+          visit(x);
+          local(n,offset,'c');
+          const loop = label();
+          out('push e','mov e, '+op,loop+':');
+          if (type(x).array) out('push a');
+          store(n,type(x));
+          if (type(x).array) out('pop a'); else out('add c, '+type(x).size);
+          out('sub e, 1','cmp e, 0','jne '+loop,'pop e');
+        } else n.children.forEach((item,i)=>{
+          visit(item);
+          local(n,offset+i*t.stride,'c');
+          store(n,type(item));
+        });
+        local(n,offset);
+        break;
+      }
       case 'Let':
         visit(x);
-        out('mov ' + location(binding!) + ', a');
+        if (info.temps.get(x) !== binding!.offset) {
+          local(n,binding!.offset,'c');
+          store(n,binding!.type);
+        }
         binding!.from = pc;
         break;
       case 'Assign':
-        if (x.kind === 'Name') {
-          visit(y);
-          out('mov ' + location(info.bindings.get(x)!) + ', a');
-        } else {
-          visit(x.children[0]);
-          push(n);
-          visit(y);
-          pop(n,'b');
-          out('mov [b], a');
-        }
+        address(x);
+        push(n);
+        visit(y);
+        pop(n,'c');
+        store(n,type(x));
         break;
       case 'Return':
         if (x) visit(x);
-        out('jmp ' + exit);
+        out('jmp '+exit);
         break;
-      case 'Call': {
-        const count = n.children.length;
-        if (count <= 3) {
-          n.children.forEach((item,i) => {
-            visit(item);
-            if (i < count - 1) push(n);
-          });
-          if (count > 1) out('mov ' + 'abc'[count-1] + ', a');
-          for (let i = count - 2; i >= 0; i--) pop(n,'abc'[i]);
-        } else {
-          // Reserve in reverse stack order, evaluate arguments left to right.
-          for (let i = 0; i < count; i++) push(n);
-          n.children.forEach((item,i) => { visit(item); out('mov [sp + ' + i + '], a'); });
-          for (const reg of 'abc') pop(n,reg);
-        }
-        out('call ' + info.functions.get(op)!.label);
-        if (count > 3) { out('add sp, ' + (count-3)); depth -= count-3; }
-        break;
-      }
+      case 'Call': call(n); break;
       case 'If': {
         const otherwise = label(), end = label();
         visit(x);
-        emit(x,'cmp a, 0','je ' + otherwise);
+        emit(x,'cmp a, 0','je '+otherwise);
         visit(y);
-        if (z) out('jmp ' + end);
-        out(otherwise + ':');
-        if (z) { visit(z); out(end + ':'); }
+        if (z) out('jmp '+end);
+        out(otherwise+':');
+        if (z) { visit(z); out(end+':'); }
         break;
       }
       case 'Loop': case 'While': {
         const start = label(), end = label();
         loops.push({start,end,depth});
-        out(start + ':');
-        if (y) { visit(x); emit(x, 'cmp a, 0', 'je ' + end); }
+        out(start+':');
+        if (y) { visit(x); emit(x,'cmp a, 0','je '+end); }
         visit(y ?? x);
-        out('jmp ' + start, end + ':');
+        out('jmp '+start,end+':');
         loops.pop();
         break;
       }
       case 'Break': case 'Continue': {
         const loop = loops.at(-1)!;
-        if (depth > loop.depth) out('add sp, ' + (depth-loop.depth));
-        out('jmp ' + (n.kind === 'Break' ? loop.end : loop.start));
+        if (depth > loop.depth) out('add sp, '+(depth-loop.depth));
+        out('jmp '+(n.kind === 'Break' ? loop.end : loop.start));
         break;
       }
       case 'Unary':
-        if (op === '&') {
-          const offset = info.bindings.get(x)!.offset;
-          out('mov a, f', (offset < 0 ? 'sub' : 'add') + ' a, ' + Math.abs(offset));
-        } else {
+        if (op === '&') address(x);
+        else {
           visit(x);
-          if (op === '*') out('mov a, [a]');
-          if (op === '-') out('mov b, a', 'mov a, 0', 'sub a, b');
-          if (op === '!') boolean('je');
+          if (op === '*') read(n);
+          if (op === '-') out('mov b, a','mov a, 0','sub a, b');
+          if (op === '!') bool(n,'je');
         }
         break;
       case 'Binary':
         visit(x);
         if (op === '&&' || op === '||') {
           const end = label();
-          boolean('jne');
-          out('cmp a, 0', (op === '&&' ? 'je ' : 'jne ') + end);
+          out('cmp a, 0',(op === '&&' ? 'je ' : 'jne ')+end);
           visit(y);
-          boolean('jne');
-          out(end + ':');
+          out(end+':');
         } else {
+          const signed = type(x) === INT;
           push(n);
           visit(y);
           out('mov b, a');
           pop(n,'a');
-          if (compare.has(op)) boolean(compare.get(op)!, 'b');
-          else if (op === '%') out('mov c, a','div c, b','mul c, b','sub a, c');
-          else out(arithmetic.get(op) + ' a, b');
+          if (compare.has(op)) {
+            if (signed && op !== '==' && op !== '!=') out('mov c, 1','shl c, 31','xor a, c','xor b, c');
+            bool(n,compare.get(op)!,'b');
+          } else if (signed && (op === '/' || op === '%')) {
+            useDiv = true;
+            if (op === '%') out('push a','push b');
+            out('call __div');
+            if (op === '%') out('pop b','mul a, b','pop c','sub c, a','mov a, c');
+          } else if (signed && op === '>>') {
+            out('mov c, a','shr c, 31','push b','mov b, 0','sub b, c','mov c, b','pop b','xor a, c','shr a, b','xor a, c');
+          } else if (op === '%') out('mov c, a','div c, b','mul c, b','sub a, c');
+          else {
+            if (t.pointer && t.stride > 1) out('mul b, '+t.stride);
+            out(arithmetic.get(op)+' a, b');
+          }
         }
         break;
     }
-    function boolean(branch: string, operand = '0') {
-      const done = label();
-      out('cmp a, ' + operand,'mov a, 1',branch + ' ' + done,'mov a, 0',done + ':');
-    }
+    if (info.decay.has(n)) out('mov b, '+info.decay.get(n));
   }
 }

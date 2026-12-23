@@ -1,11 +1,11 @@
 import { Diagnostic, type Tree } from './language.js';
+import { Ty, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
 
 export interface Binding {
   node: Tree;
-  type: string;
+  type: Ty;
   scope: Tree;
   offset: number;
-  // Instruction intervals are half-open. Locals only become live after initialization.
   from: number;
   until: number;
 }
@@ -13,6 +13,8 @@ export interface FunctionInfo {
   node: Tree;
   label: string;
   variables: Binding[];
+  type: Ty;
+  slots: number;
   entry: number;
   frame: number;
   exit: number;
@@ -24,178 +26,280 @@ export interface Port {
   width: number;
   handler?: FunctionInfo;
 }
+export const builtins = new Map([
+  ['alloc',signature([UINT],pointer(UINT))], ['free',signature([pointer(UINT)],UNIT)],
+]);
 export function analyze(root: Tree) {
   const functions = new Map<string, FunctionInfo>();
   const ports = new Map<string, Port>();
-  const types = new Map<Tree, string>();
-  const bindings = new Map<Tree, Binding>();
-  function fail(at: Tree, message: string): never { throw new Diagnostic(at, message); }
-  function expect(at: Tree, actual: string, required: string) {
-    if (actual !== '!' && actual !== required) fail(at, 'Expected ' + required + ', got ' + actual);
+  const globals = new Map<string,Tree>();
+  const types = new Map<Tree,Ty>();
+  const bindings = new Map<Tree,Binding>();
+  const temps = new Map<Tree,number>();
+  const decay = new Map<Tree,number>();
+  const literals = new Map<Tree,string>();
+  const helpers = new Set<string>();
+  function fail(at: Tree, message: string): never { throw new Diagnostic(at,message); }
+  function expect(at: Tree, actual: Ty, required: Ty) {
+    if (actual !== NEVER && !actual.same(required)) fail(at,'Expected ' + required + ', got ' + actual);
   }
   let address = 31744;
-  const names = new Set<string>();
+  const names = new Set(['ALLOC','FREE','NULL']);
   for (const node of root.children) {
     const name = node.text;
-    if (names.has(name.toUpperCase())) fail(node, 'Duplicate global ' + name + ' (assembly labels ignore case)');
+    if (names.has(name.toUpperCase())) fail(node,'Duplicate or reserved global ' + name);
     names.add(name.toUpperCase());
     if (node.kind === 'Function') {
-      functions.set(name, {node, label:'fn_' + name, variables:[], entry:0, frame:0, exit:0, end:0});
+      const args = node.children.slice(0,-1).map(p=>p.declared!);
+      const type = signature(args,node.declared!);
+      functions.set(name,{node,label:'fn_'+name,variables:[],type,slots:0,entry:0,frame:0,exit:0,end:0});
+      types.set(node,type);
+    } else if (node.kind === 'Static') {
+      if (!node.declared!.size) fail(node,'A static needs storage');
+      globals.set(name,node);
+      types.set(node,node.declared!);
     } else {
-      if (!['lamp','switch','textin','textout'].includes(node.annotation!)) fail(node, 'Unknown device ' + node.annotation);
+      if (!['lamp','switch','textin','textout'].includes(node.annotation!)) fail(node,'Unknown device ' + node.annotation);
       const width = node.annotation === 'textout' ? Number(node.children[0].text) : 1;
-      if (width < 1 || width > address) fail(node, 'Invalid device width or too little memory');
+      if (width < 1 || width > address) fail(node,'Invalid device width or too little memory');
       address -= width;
-      ports.set(name, {node, address, width});
-      types.set(node, '*uint');
+      ports.set(name,{node,address,width});
+      types.set(node,pointer(node.annotation!.startsWith('text') ? CHAR : BOOL));
     }
   }
   function entry(name: string, at: Tree) {
-    const f = functions.get(name) ?? fail(at, 'Missing function ' + name);
-    if (f.node.children.length !== 1 || f.node.annotation !== '()') fail(f.node, name + ' must have no parameters and return ()');
+    const f = functions.get(name) ?? fail(at,'Missing function ' + name);
+    if (f.node.children.length !== 1 || (f.node.declared !== UNIT && !(at === root && f.node.declared === NEVER))) fail(f.node,name + ' must have no parameters and return ()');
     return f;
   }
-  const main = entry('main', root);
+  const main = entry('main',root);
   for (const port of ports.values()) {
     const arg = port.node.children[0];
-    if (arg?.kind === 'Name' && arg.text !== '_') port.handler = entry(arg.text, arg);
+    if (arg?.kind === 'Name' && arg.text !== '_') port.handler = entry(arg.text,arg);
   }
   for (const fn of functions.values()) checkFunction(fn);
-  return { functions, main, ports, types, bindings };
+  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, limit:address };
 
   function checkFunction(fn: FunctionInfo) {
     const body = fn.node.children.at(-1)!;
-    const env: Map<string, Binding>[] = [new Map()];
-    let slots = 0, loops = 0;
-    function declare(node: Tree, type: string, scope: Tree, stackOffset?: number) {
-      const current = env.at(-1)!;
-      if (current.has(node.text)) fail(node, 'Duplicate binding ' + node.text);
-      if (type === '()' || type === '!') fail(node, 'A variable must hold a word');
-      const offset = stackOffset ?? --slots;
-      const binding = {node, type, scope, offset, from:0, until:0};
-      current.set(node.text, binding);
-      bindings.set(node, binding);
-      fn.variables.push(binding);
-      types.set(node, type);
+    const env: Map<string,Binding>[] = [new Map()];
+    const loops: boolean[] = [];
+    let staticInit = false;
+    function reserve(t: Ty, node: Tree) {
+      fn.slots += t.size;
+      if (fn.slots > 1022) fail(node,'Frame exceeds the 1024-word stack');
+      return -fn.slots;
     }
-    fn.node.children.slice(0,-1).forEach((p, i) => declare(p, p.annotation!, body, i >= 3 ? i - 1 : undefined));
+    function declare(node: Tree, type: Ty, scope: Tree) {
+      const current = env.at(-1)!;
+      if (current.has(node.text)) fail(node,'Duplicate binding ' + node.text);
+      if (!type.size) fail(node,'A variable must hold a value');
+      const binding = {node,type,scope,offset:reserve(type,node),from:0,until:0};
+      current.set(node.text,binding);
+      bindings.set(node,binding);
+      fn.variables.push(binding);
+      types.set(node,type);
+    }
     function find(node: Tree) {
-      for (let i = env.length - 1; i >= 0; i--) {
+      for (let i = env.length-1; i>=0; i--) {
         const value = env[i].get(node.text);
         if (value) return value;
       }
     }
-    function check(node: Tree, scope: Tree, write = false): string {
-      const [x,y,z] = node.children;
-      const expr = (v: Tree) => check(v, scope);
-      const uint = (v: Tree) => expect(v, expr(v), 'uint');
-      const op = node.text;
-      let result = '()';
+    function lvalue(n: Tree) {
+      return n.kind === 'Index' || (n.kind === 'Unary' && n.text === '*') ||
+        (n.kind === 'Name' && (find(n) || globals.has(n.text)));
+    }
+    function check(node: Tree, scope: Tree, hint?: Ty, write = false): Ty {
+      const [x,y,z] = node.children, op = node.text;
+      const expr = (v: Tree, want?: Ty) => check(v,scope,want);
+      const requireType = (v: Tree,t: Ty) => expect(v,expr(v,t),t);
+      let result = UNIT;
+      if (staticInit && !['Array','Repeat','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
+        fail(node,'A static initializer must be constant');
       switch (node.kind) {
         case 'Block': {
           env.push(new Map());
           for (const child of node.children) {
-            const t = check(child, node);
-            if (result !== '!') result = t;
+            const t = check(child,node,child === node.children.at(-1) ? hint : undefined);
+            if (result !== NEVER) result = t;
           }
           env.pop();
           break;
         }
         case 'Number':
-          if (Number(op) > 0xffffffff) fail(node, 'Integer exceeds 32 bits');
-          result = 'uint';
+          result = hint === INT ? INT : UINT;
+          if (Number(op) > (result === INT ? 0x7fffffff : 0xffffffff)) fail(node,'Integer out of range for ' + result);
+          break;
+        case 'Bool': result = BOOL; break;
+        case 'Char': result = CHAR; break;
+        case 'String':
+          if (hint?.array) {
+            result = array(CHAR,node.value!.length);
+            if (!node.value!.length) fail(node,'An empty string requires a slice');
+          } else result = slice(CHAR);
+          if (!staticInit || result.slice) literals.set(node,'__str_'+literals.size);
           break;
         case 'Name': {
           const binding = find(node);
-          if (binding) { bindings.set(node, binding); result = binding.type; }
-          else if (ports.has(op)) result = '*uint';
-          else fail(node, 'Unknown variable ' + op);
+          if (binding) { bindings.set(node,binding); result = binding.type; }
+          else if (ports.has(op)) result = types.get(ports.get(op)!.node)!;
+          else if (globals.has(op)) {
+            if (staticInit) fail(node,'A static cannot read another variable');
+            result = globals.get(op)!.declared!;
+          } else if (op === 'null') result = hint?.pointer ? hint : pointer(UINT);
+          else if (functions.has(op)) result = functions.get(op)!.type;
+          else if (builtins.has(op)) { helpers.add(op); result = builtins.get(op)!; }
+          else fail(node,'Unknown variable ' + op);
           break;
         }
         case 'Let': {
-          const actual = expr(x);
-          if (node.annotation) expect(x, actual, node.annotation);
-          declare(node, actual, scope);
-          return '()';
+          const t = expr(x,node.declared);
+          if (node.declared) expect(x,t,node.declared);
+          declare(node,t,scope);
+          if (t.array && (x.kind === 'Array' || x.kind === 'Repeat')) temps.set(x,bindings.get(node)!.offset);
+          return UNIT;
         }
-        case 'Discard':
-          if (expr(x) === '!') result = '!';
-          break;
+        case 'Discard': if (expr(x) === NEVER) result = NEVER; break;
         case 'Return':
-          expect(node, x ? expr(x) : '()', fn.node.annotation!);
-          result = '!';
+          if (fn.node.declared === NEVER) fail(node,'A diverging function cannot return');
+          expect(node,x ? expr(x,fn.node.declared) : UNIT,fn.node.declared!);
+          result = NEVER;
           break;
         case 'Call': {
-          const callee = functions.get(op) ?? fail(node, 'Unknown function ' + op);
-          const args = callee.node.children.slice(0,-1);
-          if (args.length !== node.children.length) fail(node, op + ' expects ' + args.length + ' arguments');
-          node.children.forEach((arg,i) => expect(arg, expr(arg), args[i].annotation!));
-          result = callee.node.annotation!;
+          if (x.kind === 'Name' && !find(x) && !globals.has(x.text) && !functions.has(x.text) && !builtins.has(x.text))
+            fail(x,'Unknown function ' + x.text);
+          const callee = expr(x);
+          if (!callee.callable) fail(x,'Expected a function');
+          const args = callee.args!;
+          if (args.length !== node.children.length-1) fail(node,(x.text || 'Function') + ' expects ' + args.length + ' arguments');
+          args.forEach((t,i)=>{
+            const arg = node.children[i+1], actual = expr(arg,t);
+            if (x.text === 'free' && !bindings.has(x) && actual.pointer) return;
+            expect(arg,actual,t);
+          });
+          result = callee.result!;
+          if (result.array) temps.set(node,reserve(result,node));
           break;
         }
         case 'If': {
-          uint(x);
-          const a = expr(y), b = z ? expr(z) : '()';
-          result = a === '!' ? b : a;
-          expect(z ?? y, b, result);
+          requireType(x,BOOL);
+          const a = expr(y,hint), b = z ? expr(z,hint ?? (a === NEVER ? undefined : a)) : UNIT;
+          result = a === NEVER ? b : a;
+          expect(z ?? y,b,result);
           break;
         }
         case 'Loop': case 'While':
-          if (y) uint(x);
-          loops++;
+          if (y) requireType(x,BOOL);
+          loops.push(false);
           expr(y ?? x);
-          loops--;
+          if (!loops.pop() && !y) result = NEVER;
           break;
         case 'Break': case 'Continue':
-          if (!loops) fail(node, node.kind + ' outside a loop');
-          result = '!';
+          if (!loops.length) fail(node,node.kind + ' outside a loop');
+          if (node.kind === 'Break') loops[loops.length-1] = true;
+          result = NEVER;
           break;
-        case 'Assign':
-          if (!(x.kind === 'Name' && find(x)) && !(x.kind === 'Unary' && x.text === '*')) fail(x, 'Expected a local variable or a dereference');
-          expect(y, expr(y), check(x, scope, true));
+        case 'Assign': {
+          if (!lvalue(x)) fail(x,'Expected a variable, index or dereference');
+          const target = check(x,scope,undefined,true);
+          requireType(y,target);
           break;
-        case 'Cast':
-          if (expr(x) === '()' || op === '()') fail(node, 'Cannot cast unit');
-          result = op;
-          break;
-        case 'Unary': {
+        }
+        case 'Cast': {
           const t = expr(x);
+          result = node.declared!;
+          if (t.size !== 1 || result.size !== 1 || t.array || result.array || t.callable || result.callable)
+            fail(node,'Expected a scalar or pointer cast');
+          break;
+        }
+        case 'Unary': {
+          if (staticInit && op !== '-') fail(node,'Expected a constant');
+          if (op === '-' && x.kind === 'Number' && Number(x.text) === 2147483648) {
+            types.set(x,UINT); result = INT; break;
+          }
+          const t = expr(x,op === '-' ? INT : undefined);
           if (op === '*') {
-            if (!t.startsWith('*')) fail(x, 'Expected a pointer');
+            if (!t.pointer) fail(x,'Expected a pointer');
             let base = x;
             while (base.kind === 'Binary' || base.kind === 'Cast') base = base.children[0];
             const device = base.kind === 'Name' && !bindings.has(base) && ports.get(base.text);
-            if (device && write === ['switch','textin'].includes(device.node.annotation!)) {
-              fail(node, base.text + ' is ' + (write ? 'read only' : 'write only'));
-            }
-            result = t.slice(1);
+            if (device && write === ['switch','textin'].includes(device.node.annotation!))
+              fail(node,base.text + ' is ' + (write ? 'read only' : 'write only'));
+            result = t.element!;
           } else if (op === '&') {
-            if (x.kind !== 'Name' || !bindings.has(x)) fail(node, 'Expected a local variable');
-            result = '*' + t;
-          } else { expect(x, t, 'uint'); result = 'uint'; }
+            if (x.kind === 'Range') result = t;
+            else {
+              if (!lvalue(x) && x.kind !== 'Array' && x.kind !== 'Repeat') fail(node,'Expected an addressable value');
+              result = pointer(t);
+            }
+          } else if (op === '!') { expect(x,t,BOOL); result = BOOL; }
+          else { expect(x,t,INT); result = INT; }
+          break;
+        }
+        case 'Array': case 'Repeat': {
+          const elem = expr(x,hint?.element);
+          const count = node.kind === 'Repeat' ? Number(op) : node.children.length;
+          if (!elem.size || count * elem.size > 31744) fail(node,'Invalid array size');
+          for (const item of node.children.slice(1)) requireType(item,elem);
+          result = array(elem,count);
+          break;
+        }
+        case 'Len': case 'Index': case 'Range': {
+          const t = expr(x);
+          if (!t.array && !t.slice) fail(x,'Expected an array or slice');
+          if (y) requireType(y,UINT);
+          if (z) requireType(z,UINT);
+          const lo = y?.kind === 'Number' ? Number(y.text) : undefined;
+          const hi = z?.kind === 'Number' ? Number(z.text) : undefined;
+          if (lo !== undefined && ((t.array && (lo > t.length! || (lo === t.length && node.kind === 'Index'))) ||
+              (hi !== undefined && lo > hi))) fail(y,'Index or range out of bounds');
+          if (hi !== undefined && t.array && hi > t.length!) fail(z,'Range out of bounds');
+          result = node.kind === 'Len' ? UINT : node.kind === 'Index' ? t.element! : slice(t.element!);
           break;
         }
         case 'Binary': {
-          const a = expr(x), b = expr(y);
-          result = 'uint';
-          if (['==','!=','<','>','<=','>='].includes(op)) {
-            if (a === '()') fail(x, 'Cannot compare unit');
-            expect(y, b, a);
-          } else if ((op === '+' || op === '-') && a.startsWith('*')) {
-            expect(y, b, 'uint');
+          const logic = op === '&&' || op === '||';
+          const shift = op === '<<' || op === '>>';
+          const rightFirst = (x.kind === 'Number' && y.kind !== 'Number' && !shift) || (x.kind === 'Name' && x.text === 'null');
+          const right = rightFirst ? expr(y,hint?.numeric ? hint : undefined) : undefined;
+          const a = expr(x,right ?? (hint?.numeric ? hint : undefined));
+          const b = right ?? expr(y,shift || (a.pointer && (op === '+' || op === '-')) ? UINT : a);
+          if (logic) { expect(x,a,BOOL); expect(y,b,BOOL); result = BOOL; }
+          else if (['==','!=','<','>','<=','>='].includes(op)) {
+            if (a.size !== 1 || a.array || ((a.callable || a === BOOL) && !['==','!='].includes(op))) fail(x,'Cannot compare ' + a);
+            expect(y,b,a);
+            result = BOOL;
+          } else if ((op === '+' || op === '-') && a.pointer) {
+            expect(y,b,UINT);
             result = a;
           } else {
-            expect(x, a, 'uint');
-            expect(y, b, 'uint');
+            if (!a.numeric) fail(x,'Expected an integer');
+            expect(y,b,shift ? UINT : a);
+            result = a;
           }
           break;
         }
       }
-      types.set(node, result);
+      if (result.pointer && result.element!.array && hint?.slice && hint.element!.same(result.element!.element!)) {
+        decay.set(node,result.element!.length!);
+        result = hint;
+      }
+      types.set(node,result);
       return result;
     }
-    expect(body, check(body, body), fn.node.annotation!);
-    types.set(fn.node, fn.node.annotation!);
+    if (fn === main) {
+      staticInit = true;
+      for (const g of globals.values()) expect(g,check(g.children[0],root,g.declared),g.declared!);
+      staticInit = false;
+    }
+    for (const p of fn.node.children.slice(0,-1)) declare(p,p.declared!,body);
+    expect(body,check(body,body,fn.node.declared),fn.node.declared!);
+    function allocate(n: Tree) {
+      if ((n.kind === 'Array' || n.kind === 'Repeat') && !temps.has(n)) temps.set(n,reserve(types.get(n)!,n));
+      n.children.forEach(allocate);
+    }
+    allocate(body);
   }
 }
 export type Analysis = ReturnType<typeof analyze>;

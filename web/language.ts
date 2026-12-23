@@ -1,14 +1,17 @@
+import { Ty, primitives, signature, pointer, array, slice, UNIT, NEVER } from './types.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
 export interface Span { start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
-  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit';
+  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static';
 export interface Tree extends Span {
   kind: Kind;
   text: string;
   children: Tree[];
   annotation?: string;
+  declared?: Ty;
+  value?: string;
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, message: string) {
@@ -17,7 +20,7 @@ export class Diagnostic extends Error {
 }
 
 // Editors can scan past unfinished tokens. Compilation still matches at the cursor.
-export const sourceToken = /\s+|\/\/[^\n]*|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
+export const sourceToken = /\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
 
 export function lex(source: string, tokens: Token[] = []) {
   const pattern = new RegExp(sourceToken, 'y');
@@ -27,7 +30,7 @@ export function lex(source: string, tokens: Token[] = []) {
     if (!text) throw new Diagnostic({start, end: start + 1, line, col}, 'Unexpected character ' + source[start]);
     const end = start + text.length;
     if (!/^\s|^\/\//.test(text)) {
-      const kind = /^\d/.test(text) ? 'number' : /^[a-zA-Z_]/.test(text)
+      const kind = text.startsWith('"') ? 'string' : text.startsWith("'") ? 'character' : /^\d/.test(text) ? 'number' : /^[a-zA-Z_]/.test(text)
         ? keywords.has(text) ? 'keyword' : 'identifier' : 'operator';
       tokens.push({kind, text, start, end, line, col});
     }
@@ -39,7 +42,7 @@ export function lex(source: string, tokens: Token[] = []) {
   tokens.push({kind:'end', text:'', start, end:start, line, col});
   return tokens;
 }
-export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io as uint true false _'.split(' '));
+export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io static as uint bool int char true false _'.split(' '));
 const precedence = new Map([
   ['='], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==','!='], ['<','<=','>','>='],
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],
@@ -55,18 +58,51 @@ export function parse(tokens: Token[]): Tree {
   }
   function need(s: string) { if (!eat(s)) fail(s); }
   function name() { return peek().kind === 'identifier' ? tokens[i++].text : fail('an identifier'); }
-  function type(): string {
-    if (eat('(')) { need(')'); return '()'; }
-    let stars = '';
-    while (eat('*')) stars += '*';
-    need('uint');
-    return stars + 'uint';
+  function count() {
+    if (peek().kind !== 'number') fail('an array length');
+    const n = Number(tokens[i++].text);
+    if (!n || n > 31744) throw new Diagnostic(tokens[i-1],'Array length must be 1 through 31744');
+    return n;
   }
-  function node(at: Span, kind: Kind, text = '', children: Tree[] = [], annotation?: string): Tree {
-    return {start:at.start, end:tokens[i-1]?.end ?? at.end, line:at.line, col:at.col, kind, text, children, annotation};
+  function type(): Ty {
+    if (eat('!')) return NEVER;
+    if (is('(')) {
+      const args = list(type);
+      if (eat('->')) {
+        if (args.some(t=>!t.size)) fail('word-sized or aggregate arguments');
+        return signature(args,type());
+      }
+      if (args.length) fail('->');
+      return UNIT;
+    }
+    const indirect = eat('*');
+    if (eat('[')) {
+      const elem = type();
+      if (!elem.size) fail('an element type with storage');
+      if (indirect && eat(']')) return slice(elem);
+      need(';');
+      const length = count();
+      if (elem.size * length > 31744) fail('an array that fits in memory');
+      need(']');
+      const t = array(elem,length);
+      return indirect ? pointer(t) : t;
+    }
+    if (indirect) {
+      const t = type();
+      if (!t.size) fail('a pointer target with storage');
+      return pointer(t);
+    }
+    const t = primitives.get(peek().text);
+    if (!t) fail('a type');
+    i++;
+    return t;
   }
-  function list(item: () => Tree) {
-    const items: Tree[] = [];
+  function node(at: Span, kind: Kind, text = '', children: Tree[] = [], declared?: Ty | string): Tree {
+    return {start:at.start, end:tokens[i-1]?.end ?? at.end, line:at.line, col:at.col, kind, text, children,
+      annotation:declared?.toString(), declared:typeof declared === 'string' ? undefined : declared};
+  }
+  function list<T>(item: () => T) {
+    const items: T[] = [];
     need('(');
     while (!is(')')) {
       items.push(item());
@@ -107,6 +143,29 @@ export function parse(tokens: Token[]): Tree {
     return node(start, 'Block', '', items);
   }
   function prefix(): Tree {
+    const start = peek();
+    if (['*','&','!','-'].includes(start.text)) {
+      i++;
+      return node(start,'Unary',start.text,[prefix()]);
+    }
+    let value = atom();
+    while (true) {
+      if (is('(')) value = node(value,'Call','',[value,...list(() => expression())]);
+      else if (eat('.')) { need('len'); value = node(value,'Len','',[value]); }
+      else if (eat('[')) {
+        const low = is('..') ? node(peek(),'Number','0') : expression();
+        if (eat('..')) {
+          const args = is(']') ? [value,low] : [value,low,expression()];
+          need(']');
+          value = node(value,'Range','',args);
+        } else {
+          need(']');
+          value = node(value,'Index','',[value,low]);
+        }
+      } else return value;
+    }
+  }
+  function atom(): Tree {
     const at = peek();
     if (is('{')) return block();
     if (eat('if')) {
@@ -122,13 +181,40 @@ export function parse(tokens: Token[]): Tree {
       need(')');
       return inner;
     }
-    if (['*','&','!','-'].includes(at.text)) { i++; return node(at, 'Unary', at.text, [prefix()]); }
+    if (eat('[')) {
+      const args = [expression()];
+      if (eat(';')) {
+        const length = count();
+        need(']');
+        return node(at,'Repeat',String(length),args);
+      }
+      while (eat(',') && !is(']')) args.push(expression());
+      need(']');
+      return node(at,'Array','',args);
+    }
+    if (at.kind === 'character' || at.kind === 'string') {
+      i++;
+      const quote = at.text[0], escapes = new Map(Object.entries({'0':'\0',n:'\n',r:'\r',t:'\t',"'":"'","\"":"\"","\\":"\\"}));
+      let value = '', k = 1;
+      for (;k<at.text.length-1;k++) {
+        let ch = at.text[k];
+        if (ch === '\\') {
+          const escaped = escapes.get(at.text[++k]);
+          if (escaped === undefined) throw new Diagnostic(at,'Unknown escape sequence');
+          ch = escaped;
+        }
+        if (ch.charCodeAt(0)>127) throw new Diagnostic(at,'Expected ASCII');
+        value += ch;
+      }
+      if (at.text[k] !== quote) throw new Diagnostic(at,'Unterminated literal');
+      if (quote === "'" && value.length !== 1) throw new Diagnostic(at,'Expected one ASCII character');
+      return {...node(at,quote === "'" ? 'Char' : 'String',at.text),value};
+    }
     if (at.kind === 'number' || is('true') || is('false')) {
       i++;
-      return node(at, 'Number', at.text === 'true' ? '1' : at.text === 'false' ? '0' : at.text);
+      return node(at,at.kind === 'number' ? 'Number' : 'Bool',at.text);
     }
-    const id = name();
-    return is('(') ? node(at, 'Call', id, list(() => expression())) : node(at, 'Name', id);
+    return node(at,'Name',name());
   }
   function expression(min = 1): Tree {
     let lhs = prefix();
@@ -136,7 +222,7 @@ export function parse(tokens: Token[]): Tree {
       const op = peek().text, level = precedence.get(op) ?? 0;
       if (level < min) return lhs;
       i++;
-      if (op === 'as') lhs = node(lhs, 'Cast', type(), [lhs]);
+      if (op === 'as') { const target = type(); lhs = node(lhs,'Cast',target.name,[lhs],target); }
       else lhs = node(lhs, op === '=' ? 'Assign' : 'Binary', op, [lhs, expression(level + 1)]);
     }
   }
@@ -163,6 +249,16 @@ export function parse(tokens: Token[]): Tree {
   }
   while (peek().kind !== 'end') {
     const at = peek();
+    if (eat('static')) {
+      const id = name();
+      need(':');
+      const declared = type();
+      need('=');
+      const init = expression();
+      need(';');
+      decls.push(node(at,'Static',id,[init],declared));
+      continue;
+    }
     need('fn');
     const id = name();
     const params = list(() => {
@@ -170,8 +266,28 @@ export function parse(tokens: Token[]): Tree {
       need(':');
       return node(at, 'Parameter', param, [], type());
     });
-    const result = eat('->') ? type() : '()';
+    if (is('->')) fail(': before a function return type');
+    const result = eat(':') ? type() : UNIT;
     decls.push(node(at, 'Function', id, [...params, block()], result));
   }
   return node(start, 'Program', '', decls);
+}
+
+// Only rewrite the return separator following a declaration's parameter list.
+// Leave comments, literals and arrows inside function types untouched.
+export function upgradeDeclarations(source: string) {
+  const tokens: Token[] = [];
+  try { lex(source,tokens); } catch { /* A draft can end mid-expression. */ }
+  const edits: Token[] = [];
+  for (let i=0;i<tokens.length;i++) {
+    if (tokens[i].text !== 'fn' || tokens[i+2]?.text !== '(') continue;
+    let depth = 1, j=i+3;
+    for (;j<tokens.length && depth;j++) {
+      if (tokens[j].text === '(') depth++;
+      if (tokens[j].text === ')') depth--;
+    }
+    if (tokens[j]?.text === '->') edits.push(tokens[j]);
+  }
+  for (const tok of edits.reverse()) source = source.slice(0,tok.start).trimEnd()+':'+source.slice(tok.end);
+  return source;
 }
