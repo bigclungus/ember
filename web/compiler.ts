@@ -1,4 +1,4 @@
-import { INT, BOOL, CHAR, type Ty } from './types.js';
+import { INT, BYTE, BOOL, CHAR, type Ty } from './types.js';
 import { allocator, signedDivide } from './runtime.js';
 import { lex, parse, Diagnostic, type Tree, type Token, type Span } from './language.js';
 import { analyze, type Analysis, type Binding } from './analysis.js';
@@ -53,7 +53,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   function emit(node: Tree, ...rows: string[]) {
     for (const row of rows) {
       const instruction = !row.startsWith('@') && !row.endsWith(':');
-      if (instruction) pc++;
+      if (instruction) pc += 4;
       output.push(instruction ? '  ' + row : row);
       lines.push(node);
     }
@@ -85,14 +85,14 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
     emit(node,fn.label + ':','push f','mov f, sp');
     fn.frame = pc;
     // Spill each argument in ascending address order, even across the
-    // register/stack boundary. Parameter offsets count whole words.
+    // register/stack boundary. Each register argument occupies a full stack word.
     let word = 0;
     for (const v of variables) {
       if (v.node.kind !== 'Parameter') continue;
       for (let j=v.type.size-1;j>=0;j--) {
         const i = word+j;
         if (i < 3) emit(node,'push ' + 'abc'[i]);
-        else emit(node,'push d','push d','mov d, [f + ' + (i-1) + ']','mov [sp + 1], d','pop d');
+        else emit(node,'push d','push d','mov d, [f + ' + (i-1)*4 + ']','mov [sp + 4], d','pop d');
       }
       word += v.type.size;
       v.from = pc;
@@ -114,19 +114,21 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   if (useDiv) emit(main.node,...signedDivide.split('\n'));
   if (info.helpers.size) {
     emit(main.node,...allocator(info.limit).split('\n'));
-    faults.set(pc-1,'Invalid or repeated free');
+    faults.set(pc-4,'Invalid or repeated free');
   }
   let data = pc;
-  function append(node: Tree, name: string, words: string[]) {
-    if (data + words.length > info.limit) throw new Diagnostic(node,'Static data would overlap IO or stack');
+  function append(node: Tree, name: string, words: string[], packed = false) {
+    if (packed) while (words.length % 4) words.push("0");
+    const bytes = words.length * (packed ? 1 : 4);
+    if (data + bytes > info.limit) throw new Diagnostic(node,'Static data would overlap IO or stack');
     emit(node,name + ':');
-    for (let i=0;i<words.length;i+=64) emit(node,'@asm:data ' + words.slice(i,i+64).join(', '));
-    data += words.length;
+    for (let i=0;i<words.length;i+=64) emit(node,(packed ? '@asm:byte ' : '@asm:data ') + words.slice(i,i+64).join(', '));
+    data += bytes;
   }
-  for (const [node,name] of info.literals) append(node,name,ascii(node));
-  for (const [name,node] of info.globals) append(node,'__var_'+name,constant(node.children[0]));
+  for (const [node,name] of info.literals) append(node,name,ascii(node),true);
+  for (const [name,node] of info.globals) append(node,'__var_'+name,constant(node.children[0]),node.declared!.packed);
   if (info.helpers.size) {
-    if (info.limit-data < 3) throw new Diagnostic(main.node,'No room for the heap');
+    if (info.limit-data < 12) throw new Diagnostic(main.node,'No room for the heap');
     append(main.node,'__heap',[String(info.limit-data),'0']);
   }
   return output.join('\n');
@@ -143,12 +145,13 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       case 'String': return type(n).slice ? [info.literals.get(n)!,String(n.value!.length)] : ascii(n);
       case 'Char': return ascii(n);
       case 'Name': return [named(n.text)];
+      case 'Sizeof': return [String(n.declared!.bytes)];
       case 'Number': return [String(Number(n.text))];
       case 'Bool': return [n.text === 'true' ? '1':'0'];
       case 'Cast': case 'Unary': {
         const value = Number(constant(x)[0]);
         if (!Number.isFinite(value)) throw new Diagnostic(n,'Expected a numeric constant');
-        return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : value)];
+        return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : type(n) === BYTE ? value & 255 : value)];
       }
       default: throw new Diagnostic(n,'Expected a constant');
     }
@@ -175,24 +178,26 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
   }
   function normalize(n: Tree, t: Ty) {
     if (t === BOOL) bool(n,'jne');
+    if (t === BYTE) emit(n,'and a, 255');
     if (t === CHAR) emit(n,'and a, 127');
   }
   function read(n: Tree) {
     const t = type(n);
     if (t.array) return;
-    if (t.slice) emit(n,'mov b, [a + 1]');
-    emit(n,'mov a, [a]');
-    normalize(n,t);
+    if (t.slice) emit(n,'mov b, [a + 4]');
+    emit(n,t.narrow ? 'mov a, byte [a]' : 'mov a, [a]');
+    if (t !== BYTE) normalize(n,t);
   }
   // Store A (or A:B) at C. For arrays A points to the source.
   function store(n: Tree, t: Ty) {
     if (!t.array) {
-      emit(n,'mov [c], a');
-      if (t.slice) emit(n,'mov [c + 1], b');
+      emit(n,t.narrow ? 'mov byte [c], a' : 'mov [c], a');
+      if (t.slice) emit(n,'mov [c + 4], b');
       return;
     }
     const loop = label();
-    emit(n,'push d','mov d, '+t.size,loop+':','mov b, [a]','mov [c], b','add a, 1','add c, 1',
+    const unit = t.packed ? 1 : 4, width = t.packed ? 'byte ' : '';
+    emit(n,'push d','mov d, '+t.bytes/unit,loop+':','mov b, '+width+'[a]','mov '+width+'[c], b','add a, '+unit,'add c, '+unit,
       'sub d, 1','cmp d, 0','jne '+loop,'pop d');
   }
   function address(n: Tree) {
@@ -211,7 +216,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       visit(lo);
       if (n.kind === 'Range') {
         push(n);
-        if (hi) visit(hi); else emit(n,'mov a, [sp + 1]');
+        if (hi) visit(hi); else emit(n,'mov a, [sp + 4]');
         pop(n,'c');
         pop(n,'b');
         emit(n,'cmp a, b');
@@ -243,15 +248,15 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       visit(arg);
       const t = type(arg);
       emit(n,'mov c, sp');
-      if (i) emit(n,'add c, '+i);
+      if (i) emit(n,'add c, '+i*4);
       store(n,t);
       i += t.size;
     }
-    if (!direct) emit(n,'mov d, [sp + '+(count+Number(returning))+']');
+    if (!direct) emit(n,'mov d, [sp + '+(count+Number(returning))*4+']');
     if (returning) local(n,info.temps.get(n)!,'e');
     for (const reg of 'abc'.slice(0,count)) pop(n,reg);
     emit(n,'call '+(direct ? named(callee.text) : '__invoke'));
-    if (count > 3) { emit(n,'add sp, '+(count-3)); depth -= count-3; }
+    if (count > 3) { emit(n,'add sp, '+(count-3)*4); depth -= count-3; }
     if (returning) pop(n,'e');
     if (!direct) { pop(n,'d'); pop(n,'d'); }
   }
@@ -272,6 +277,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
         out('mov a, '+info.literals.get(n));
         if (t.slice) out('mov b, '+n.value!.length);
         break;
+      case 'Sizeof': out('mov a, '+n.declared!.bytes); break;
       case 'Number': {
         const value = Number(op);
         if (value <= 0xfffff) out('mov a, '+value);
@@ -297,7 +303,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
           out('push e','mov e, '+op,loop+':');
           if (type(x).array) out('push a');
           store(n,type(x));
-          if (type(x).array) out('pop a'); else out('add c, '+type(x).size);
+          if (type(x).array) out('pop a'); else out('add c, '+type(x).bytes);
           out('sub e, 1','cmp e, 0','jne '+loop,'pop e');
         } else n.children.forEach((item,i)=>{
           visit(item);
@@ -349,7 +355,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       }
       case 'Break': case 'Continue': {
         const loop = loops.at(-1)!;
-        if (depth > loop.depth) out('add sp, '+(depth-loop.depth));
+        if (depth > loop.depth) out('add sp, '+(depth-loop.depth)*4);
         out('jmp '+(n.kind === 'Break' ? loop.end : loop.start));
         break;
       }
@@ -390,6 +396,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
             if (t.pointer && t.stride > 1) out('mul b, '+t.stride);
             out(arithmetic.get(op)+' a, b');
           }
+          if (t === BYTE) normalize(n,t);
         }
         break;
     }

@@ -1,10 +1,11 @@
+import { STACK_BOTTOM } from './cpu.js';
 import { Ty, primitives, signature, pointer, array, slice, UNIT, NEVER } from './types.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
 export interface Span { start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
-  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static';
+  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof';
 export interface Tree extends Span {
   kind: Kind;
   text: string;
@@ -42,7 +43,7 @@ export function lex(source: string, tokens: Token[] = []) {
   tokens.push({kind:'end', text:'', start, end:start, line, col});
   return tokens;
 }
-export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io static as uint bool int char true false _'.split(' '));
+export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _'.split(' '));
 const precedence = new Map([
   ['='], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==','!='], ['<','<=','>','>='],
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],
@@ -61,7 +62,7 @@ export function parse(tokens: Token[]): Tree {
   function count() {
     if (peek().kind !== 'number') fail('an array length');
     const n = Number(tokens[i++].text);
-    if (!n || n > 31744) throw new Diagnostic(tokens[i-1],'Array length must be 1 through 31744');
+    if (!n || n > STACK_BOTTOM) throw new Diagnostic(tokens[i-1],'Array length must be 1 through '+STACK_BOTTOM);
     return n;
   }
   function type(): Ty {
@@ -82,7 +83,7 @@ export function parse(tokens: Token[]): Tree {
       if (indirect && eat(']')) return slice(elem);
       need(';');
       const length = count();
-      if (elem.size * length > 31744) fail('an array that fits in memory');
+      if (elem.bytes * length > STACK_BOTTOM) fail('an array that fits in memory');
       need(']');
       const t = array(elem,length);
       return indirect ? pointer(t) : t;
@@ -209,6 +210,12 @@ export function parse(tokens: Token[]): Tree {
       if (at.text[k] !== quote) throw new Diagnostic(at,'Unterminated literal');
       if (quote === "'" && value.length !== 1) throw new Diagnostic(at,'Expected one ASCII character');
       return {...node(at,quote === "'" ? 'Char' : 'String',at.text),value};
+    }
+    if (eat('sizeof')) {
+      need('(');
+      const t = type();
+      need(')');
+      return node(at,'Sizeof',t.name,[],t);
     }
     if (at.kind === 'number' || is('true') || is('false')) {
       i++;

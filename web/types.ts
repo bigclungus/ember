@@ -1,24 +1,27 @@
-// One word for scalars, two for slices, inline storage for fixed arrays.
+// size counts ABI word slots. bytes counts actual storage, including packed array elements.
 export class Ty {
   constructor(readonly name: string, readonly kind: string = name,
     readonly size = 1, readonly element?: Ty, readonly length?: number,
     readonly args?: Ty[], readonly result?: Ty) {}
   toString() { return this.name; }
-  get numeric() { return this === UINT || this === INT; }
+  get numeric() { return this === UINT || this === INT || this === BYTE; }
   get pointer() { return this.kind === 'pointer'; }
   get slice() { return this.kind === 'slice'; }
   get array() { return this.kind === 'array'; }
   get callable() { return this.kind === 'function'; }
-  get stride() { return this.element!.size; }
+  get narrow() { return this === CHAR || this === BOOL || this === BYTE; }
+  get bytes(): number { return this.array ? this.stride*this.length! : this.narrow ? 1 : this.size*4; }
+  get stride(): number { return this.element!.bytes; }
+  get packed(): boolean { return this.array ? this.element!.packed : this.narrow; }
   same(other: Ty) { return this.name === other.name; }
 }
-export const UINT = new Ty('uint'), INT = new Ty('int'), BOOL = new Ty('bool'), CHAR = new Ty('char');
+export const BYTE = new Ty('byte'), UINT = new Ty('uint'), INT = new Ty('int'), BOOL = new Ty('bool'), CHAR = new Ty('char');
 export const UNIT = new Ty('()', 'unit', 0), NEVER = new Ty('!', 'never', 0);
-export const primitives = new Map([UINT,INT,BOOL,CHAR].map(t => [t.name,t]));
+export const primitives = new Map([UINT,BYTE,INT,BOOL,CHAR].map(t => [t.name,t]));
 export function pointer(t: Ty) { return new Ty('*' + t,'pointer',1,t); }
 export function slice(t: Ty) { return new Ty('*[' + t + ']','slice',2,t); }
 export function array(t: Ty, count: number) {
-  return new Ty('[' + t + '; ' + count + ']','array',t.size*count,t,count);
+  return new Ty('[' + t + '; ' + count + ']','array',Math.ceil(t.bytes*count/4),t,count);
 }
 export function signature(args: Ty[], result: Ty) {
   return new Ty('(' + args.join(', ') + ') -> ' + result,'function',1,undefined,undefined,args,result);

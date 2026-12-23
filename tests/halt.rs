@@ -5,7 +5,7 @@ fn halt_is_terminal_and_interrupts_cannot_wake_it() {
     let mut cpu = Cpu { a: 42, pc: 7, s: INTERRUPT_FLAG, ..Cpu::default() };
     assert!(cpu.enable_stack());
     assert!(cpu.memory.map_device(100, Device::Switch(false)));
-    assert!(cpu.memory.set_interrupt_handler(100, 3));
+    assert!(cpu.memory.set_interrupt_handler(100, 12));
     let halted = EncodedInstruction::Halt.execute(&cpu).unwrap();
     assert!(halted.halted);
     assert_eq!((halted.a, halted.pc, halted.s, halted.sp), (42, 7, INTERRUPT_FLAG, cpu.sp));

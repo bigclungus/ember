@@ -59,7 +59,7 @@ impl Register {
 }
 
 fn advance(cpu: &mut Cpu) {
-    cpu.pc = cpu.pc.wrapping_add(1);
+    cpu.pc = cpu.pc.wrapping_add(4);
 }
 
 /// Arithmetic writes the low word and reports a wrap in S bit 1.
@@ -175,9 +175,30 @@ impl Instruction for Load {
     }
 }
 
-fn load_word(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+fn aligned(address: Word) -> Result<(), InstructionExecutionError> {
+    if address & 3 != 0 { return Err(InstructionExecutionError::Unaligned(address)); }
+    Ok(())
+}
+
+fn load_byte(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
     let mut next = cpu.clone();
-    let value = next.memory.read_consuming(address).map_err(InstructionExecutionError::MemoryAccess)?;
+    let value = next.memory.read_byte_consuming(address).map_err(InstructionExecutionError::MemoryAccess)?;
+    dst.write(&mut next, value);
+    advance(&mut next);
+    Ok(next)
+}
+
+fn store_byte(cpu: &Cpu, src: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    let mut next = cpu.clone();
+    next.memory.write_byte(address, src.read(cpu)).map_err(InstructionExecutionError::MemoryAccess)?;
+    advance(&mut next);
+    Ok(next)
+}
+
+fn load_word(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    aligned(address)?;
+    let mut next = cpu.clone();
+    let value = next.memory.read(address).map_err(InstructionExecutionError::MemoryAccess)?;
     dst.write(&mut next, value);
     advance(&mut next);
     Ok(next)
@@ -197,6 +218,7 @@ impl Instruction for Store {
 }
 
 fn store_word(cpu: &Cpu, src: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    aligned(address)?;
     let mut next = cpu.clone();
     next.memory.write(address, src.read(cpu)).map_err(InstructionExecutionError::MemoryAccess)?;
     advance(&mut next);
@@ -236,7 +258,8 @@ impl Instruction for Jump {
         };
         let mut next = cpu.clone();
         if taken {
-            if self.target >= crate::MEMORY_WORDS as Word {
+            aligned(self.target)?;
+            if self.target >= crate::MEMORY_BYTES as Word {
                 return Err(InstructionExecutionError::MemoryAccess(crate::MemoryAccessError {
                     address: self.target,
                 }));
@@ -254,7 +277,7 @@ fn check_stack(cpu: &Cpu, push: bool) -> Result<(), InstructionExecutionError> {
     if !cpu.stack_enabled() {
         return Err(InstructionExecutionError::StackDisabled);
     }
-    if !(STACK_BOTTOM..=STACK_TOP).contains(&cpu.sp) {
+    if cpu.sp & 3 != 0 || !(STACK_BOTTOM..=STACK_TOP).contains(&cpu.sp) {
         return Err(InstructionExecutionError::InvalidStackPointer(cpu.sp));
     }
     if push && cpu.sp == STACK_BOTTOM {
@@ -275,7 +298,7 @@ impl Instruction for Push {
         check_stack(cpu, true)?;
         let value = self.reg.read(cpu);
         let mut next = cpu.clone();
-        next.sp -= 1;
+        next.sp -= 4;
         next.memory.write(next.sp, value).map_err(InstructionExecutionError::MemoryAccess)?;
         advance(&mut next);
         Ok(next)
@@ -290,8 +313,8 @@ impl Instruction for Pop {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         check_stack(cpu, false)?;
         let mut next = cpu.clone();
-        let value = next.memory.read_consuming(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
-        next.sp += 1;
+        let value = next.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.sp += 4;
         self.reg.write(&mut next, value);
         advance(&mut next);
         Ok(next)
@@ -305,14 +328,15 @@ pub struct Call {
 impl Instruction for Call {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         check_stack(cpu, true)?;
-        if self.target >= crate::MEMORY_WORDS as Word {
+        aligned(self.target)?;
+        if self.target >= crate::MEMORY_BYTES as Word {
             return Err(InstructionExecutionError::MemoryAccess(crate::MemoryAccessError {
                 address: self.target,
             }));
         }
         let mut next = cpu.clone();
-        next.sp -= 1;
-        next.memory.write(next.sp, cpu.pc.wrapping_add(1)).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.sp -= 4;
+        next.memory.write(next.sp, cpu.pc.wrapping_add(4)).map_err(InstructionExecutionError::MemoryAccess)?;
         next.pc = self.target;
         Ok(next)
     }
@@ -324,11 +348,11 @@ impl Instruction for Ret {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         check_stack(cpu, false)?;
         let mut next = cpu.clone();
-        let target = next.memory.read_consuming(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
-        if target >= crate::MEMORY_WORDS as Word {
+        let target = next.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+        if target & 3 != 0 || target >= crate::MEMORY_BYTES as Word {
             return Err(InstructionExecutionError::InvalidReturnAddress(target));
         }
-        next.sp += 1;
+        next.sp += 4;
         next.pc = target;
         Ok(next)
     }
@@ -341,6 +365,10 @@ pub enum EncodedInstruction {
     Binary { op: Operation, dst: Register, src: Operand },
     Load(Load),
     Store(Store),
+    LoadByte(Load),
+    StoreByte(Store),
+    LoadByteDirect { dst: Register, address: Word },
+    StoreByteDirect { src: Register, address: Word },
     LoadDirect { dst: Register, address: Word },
     StoreDirect { src: Register, address: Word },
     Jump(Jump),
@@ -367,9 +395,9 @@ impl EncodedInstruction {
     /// Address written by a successfully executed instruction, using pre-step registers.
     pub fn written_address(&self, before: &Cpu) -> Option<Word> {
         match self {
-            Self::Store(i) => effective_address(before, i.dst, i.offset).ok(),
-            Self::StoreDirect { address, .. } => Some(*address),
-            Self::Push(_) | Self::Call(_) => before.sp.checked_sub(1),
+            Self::Store(i) | Self::StoreByte(i) => effective_address(before, i.dst, i.offset).ok(),
+            Self::StoreDirect { address, .. } | Self::StoreByteDirect { address, .. } => Some(*address),
+            Self::Push(_) | Self::Call(_) => before.sp.checked_sub(4),
             _ => None,
         }
     }
@@ -392,17 +420,23 @@ impl EncodedInstruction {
             }
             Self::Load(i) => pair(6, i.dst, i.src, i.offset),
             Self::Store(i) => pair(7, i.dst, i.src, i.offset),
+            Self::LoadByte(i) => pair(38, i.dst, i.src, i.offset),
+            Self::StoreByte(i) => pair(39, i.dst, i.src, i.offset),
+            Self::LoadByteDirect { dst: reg, address } | Self::StoreByteDirect { src: reg, address } |
             Self::LoadDirect { dst: reg, address } | Self::StoreDirect { src: reg, address } => {
-                if address >= crate::MEMORY_WORDS as Word {
+                if address >= crate::MEMORY_BYTES as Word {
                     return Err(EncodeError::ImmediateTooLarge);
                 }
-                let opcode = if matches!(self, Self::LoadDirect { .. }) { 36 } else { 37 };
+                let opcode = match self {
+                    Self::LoadDirect { .. } => 36, Self::StoreDirect { .. } => 37,
+                    Self::LoadByteDirect { .. } => 40, _ => 41,
+                };
                 opcode | (reg as Word) << 8 | address << 12
             }
             Self::Push(i) => 18 | ((i.reg as Word) << 8),
             Self::Pop(i) => 19 | ((i.reg as Word) << 8),
             Self::Call(i) => {
-                if i.target >= crate::MEMORY_WORDS as Word {
+                if i.target >= crate::MEMORY_BYTES as Word {
                     return Err(EncodeError::ImmediateTooLarge);
                 }
                 20 | (i.target << 8)
@@ -412,7 +446,7 @@ impl EncodedInstruction {
             Self::DisableInterrupts => 29,
             Self::InterruptReturn => 30,
             Self::Jump(i) => {
-                if i.target >= crate::MEMORY_WORDS as Word {
+                if i.target >= crate::MEMORY_BYTES as Word {
                     return Err(EncodeError::ImmediateTooLarge);
                 }
                 (i.condition as Word) | (i.target << 8)
@@ -448,7 +482,7 @@ impl EncodedInstruction {
             }
             9..=11 | 15 | 20 | 32..=35 => {
                 let target = word >> 8;
-                if target >= crate::MEMORY_WORDS as Word {
+                if target >= crate::MEMORY_BYTES as Word {
                     return Err(DecodeError::ReservedBits);
                 }
                 let condition = match code {
@@ -466,15 +500,18 @@ impl EncodedInstruction {
             }
             6 => Self::Load(Load { dst: first()?, src: second()?, offset }),
             7 => Self::Store(Store { dst: first()?, src: second()?, offset }),
-            36 | 37 => {
+            38 => Self::LoadByte(Load { dst: first()?, src: second()?, offset }),
+            39 => Self::StoreByte(Store { dst: first()?, src: second()?, offset }),
+            36 | 37 | 40 | 41 => {
                 let address = word >> 12;
-                if address >= crate::MEMORY_WORDS as Word {
+                if address >= crate::MEMORY_BYTES as Word {
                     return Err(DecodeError::ReservedBits);
                 }
-                if code == 36 {
-                    Self::LoadDirect { dst: first()?, address }
-                } else {
-                    Self::StoreDirect { src: first()?, address }
+                match code {
+                    36 => Self::LoadDirect { dst: first()?, address },
+                    37 => Self::StoreDirect { src: first()?, address },
+                    40 => Self::LoadByteDirect { dst: first()?, address },
+                    _ => Self::StoreByteDirect { src: first()?, address },
                 }
             }
             2 | 128..=255 => {
@@ -518,6 +555,10 @@ impl Instruction for EncodedInstruction {
                 };
                 op.apply(cpu, *dst, rhs)
             }
+            Self::LoadByte(i) => load_byte(cpu, i.dst, effective_address(cpu, i.src, i.offset)?),
+            Self::StoreByte(i) => store_byte(cpu, i.src, effective_address(cpu, i.dst, i.offset)?),
+            Self::LoadByteDirect { dst, address } => load_byte(cpu, *dst, *address),
+            Self::StoreByteDirect { src, address } => store_byte(cpu, *src, *address),
             Self::Load(i) => i.execute(cpu),
             Self::Store(i) => i.execute(cpu),
             Self::LoadDirect { dst, address } => load_word(cpu, *dst, *address),
@@ -542,16 +583,16 @@ impl Instruction for EncodedInstruction {
                     return Err(InstructionExecutionError::NotInInterrupt);
                 }
                 check_stack(cpu, false)?;
-                if cpu.sp > crate::STACK_TOP - 2 {
+                if cpu.sp > crate::STACK_TOP - 8 {
                     return Err(InstructionExecutionError::StackUnderflow);
                 }
                 let flags = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
-                let target = cpu.memory.read(cpu.sp + 1).map_err(InstructionExecutionError::MemoryAccess)?;
-                if target >= crate::MEMORY_WORDS as Word {
+                let target = cpu.memory.read(cpu.sp + 4).map_err(InstructionExecutionError::MemoryAccess)?;
+                if target & 3 != 0 || target >= crate::MEMORY_BYTES as Word {
                     return Err(InstructionExecutionError::InvalidReturnAddress(target));
                 }
                 let mut next = cpu.clone();
-                next.sp += 2;
+                next.sp += 8;
                 next.s = flags;
                 next.pc = target;
                 next.in_interrupt = false;
@@ -564,7 +605,7 @@ impl Instruction for EncodedInstruction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MEMORY_WORDS, MemoryAccessError};
+    use crate::{MEMORY_BYTES, MemoryAccessError};
     #[test]
     fn encoding_roundtrips_and_rejects_invalid_words() {
         use Register::*;
@@ -581,7 +622,7 @@ mod tests {
             EncodedInstruction::Binary { op: Operation::And, dst: A, src: Operand::Register(B) },
             EncodedInstruction::Binary { op: Operation::Or, dst: B, src: Operand::Register(C) },
             EncodedInstruction::Binary { op: Operation::Xor, dst: C, src: Operand::Register(S) },
-            EncodedInstruction::Jump(Jump { target: 32767, condition: JumpCondition::Always }),
+            EncodedInstruction::Jump(Jump { target: 131071, condition: JumpCondition::Always }),
             EncodedInstruction::Jump(Jump { target: 5, condition: JumpCondition::Equal }),
             EncodedInstruction::Jump(Jump { target: 0, condition: JumpCondition::NotEqual }),
             EncodedInstruction::Jump(Jump { target: 17, condition: JumpCondition::Overflow }),
@@ -593,7 +634,7 @@ mod tests {
         assert_eq!(EncodedInstruction::decode(0), Err(DecodeError::UnknownOpcode));
         assert_eq!(EncodedInstruction::decode(0x101), Err(DecodeError::ReservedBits));
         assert_eq!(EncodedInstruction::decode(31 | (1 << 8)), Err(DecodeError::ReservedBits));
-        assert_eq!(EncodedInstruction::decode(9 | (32768 << 8)), Err(DecodeError::ReservedBits));
+        assert_eq!(EncodedInstruction::decode(9 | (131072 << 8)), Err(DecodeError::ReservedBits));
         assert_eq!(EncodedInstruction::decode(3 | (1 << 16)), Err(DecodeError::ReservedBits));
         assert_eq!(
             EncodedInstruction::Binary { op: Operation::Move, dst: A, src: Operand::Immediate(0x10_0000) }
@@ -604,16 +645,16 @@ mod tests {
     #[test]
     fn direct_addresses_and_reserved_fields() {
         use EncodedInstruction::{LoadDirect, StoreDirect};
-        for address in [0, 1, 32767] {
+        for address in [0, 1, 131071] {
             for ins in [LoadDirect { dst: Register::F, address }, StoreDirect { src: Register::PC, address }] {
                 assert_eq!(EncodedInstruction::decode(ins.encode().unwrap()), Ok(ins));
             }
         }
-        for opcode in [36, 37] {
-            assert_eq!(EncodedInstruction::decode(opcode | 1 << 27), Err(DecodeError::ReservedBits));
+        for opcode in [36, 37, 40, 41] {
+            assert_eq!(EncodedInstruction::decode(opcode | 1 << 29), Err(DecodeError::ReservedBits));
             assert_eq!(EncodedInstruction::decode(opcode | 9 << 8), Err(DecodeError::InvalidRegister));
         }
-        assert_eq!(LoadDirect { dst: Register::A, address: 32768 }.encode(), Err(EncodeError::ImmediateTooLarge));
+        assert_eq!(LoadDirect { dst: Register::A, address: 131072 }.encode(), Err(EncodeError::ImmediateTooLarge));
         assert_eq!(
             StoreDirect { src: Register::B, address: Word::MAX }.encode(),
             Err(EncodeError::ImmediateTooLarge)
@@ -644,7 +685,7 @@ mod tests {
         let result = EncodedInstruction::Binary { op: Operation::Xor, dst: S, src: Operand::Register(S) }
             .execute(&cpu)
             .unwrap();
-        assert_eq!((result.s, result.pc, cpu.s), (0, 10, 0x80));
+        assert_eq!((result.s, result.pc, cpu.s), (0, 13, 0x80));
     }
     #[test]
     fn comparison_and_jumps_preserve_other_flags_and_input() {
@@ -654,24 +695,24 @@ mod tests {
             .execute(&cpu)
             .unwrap();
         assert_eq!((cpu.s, cpu.pc), (0x10, 3));
-        assert_eq!((equal.s, equal.pc), (0x11, 4));
+        assert_eq!((equal.s, equal.pc), (0x11, 7));
         let cmp_s = EncodedInstruction::Binary { op: Operation::Compare, dst: S, src: Operand::Register(A) }
             .execute(&equal)
             .unwrap();
-        assert_eq!((cmp_s.s, cmp_s.pc), (0x10, 5));
+        assert_eq!((cmp_s.s, cmp_s.pc), (0x10, 11));
         for (condition, state, expected) in [
-            (JumpCondition::Always, &cpu, 99),
-            (JumpCondition::Equal, &equal, 99),
-            (JumpCondition::Equal, &cpu, 4),
-            (JumpCondition::NotEqual, &cpu, 99),
-            (JumpCondition::NotEqual, &equal, 5),
+            (JumpCondition::Always, &cpu, 100),
+            (JumpCondition::Equal, &equal, 100),
+            (JumpCondition::Equal, &cpu, 7),
+            (JumpCondition::NotEqual, &cpu, 100),
+            (JumpCondition::NotEqual, &equal, 11),
         ] {
-            assert_eq!(Jump { target: 99, condition }.execute(state).unwrap().pc, expected);
+            assert_eq!(Jump { target: 100, condition }.execute(state).unwrap().pc, expected);
         }
-        assert!(Jump { target: MEMORY_WORDS as Word, condition: JumpCondition::Always }.execute(&cpu).is_err());
+        assert!(Jump { target: MEMORY_BYTES as Word, condition: JumpCondition::Always }.execute(&cpu).is_err());
         assert_eq!(
-            Jump { target: MEMORY_WORDS as Word, condition: JumpCondition::Equal }.execute(&cpu).unwrap().pc,
-            4
+            Jump { target: MEMORY_BYTES as Word, condition: JumpCondition::Equal }.execute(&cpu).unwrap().pc,
+            7
         );
     }
     #[test]
@@ -679,14 +720,14 @@ mod tests {
         use Register::*;
         let cpu = Cpu { a: Word::MAX, b: 1, s: EQUAL_FLAG | 0x80, pc: 9, ..Cpu::default() };
         let wrapped = Operation::Add.apply(&cpu, A, 1).unwrap();
-        assert_eq!((wrapped.a, wrapped.s, wrapped.pc), (0, 0x83, 10));
+        assert_eq!((wrapped.a, wrapped.s, wrapped.pc), (0, 0x83, 13));
         assert_eq!((cpu.a, cpu.s, cpu.pc), (Word::MAX, 0x81, 9));
-        assert_eq!(Jump { target: 42, condition: JumpCondition::Overflow }.execute(&wrapped).unwrap().pc, 42);
-        assert_eq!(Jump { target: 42, condition: JumpCondition::Overflow }.execute(&cpu).unwrap().pc, 10);
+        assert_eq!(Jump { target: 44, condition: JumpCondition::Overflow }.execute(&wrapped).unwrap().pc, 44);
+        assert_eq!(Jump { target: 44, condition: JumpCondition::Overflow }.execute(&cpu).unwrap().pc, 13);
         let underflow = Operation::Subtract.apply(&wrapped, A, 1).unwrap();
-        assert_eq!((underflow.a, underflow.s, underflow.pc), (Word::MAX, 0x83, 11));
+        assert_eq!((underflow.a, underflow.s, underflow.pc), (Word::MAX, 0x83, 17));
         let clear = Operation::Subtract.apply(&underflow, A, 1).unwrap();
-        assert_eq!((clear.a, clear.s, clear.pc), (Word::MAX - 1, 0x81, 12));
+        assert_eq!((clear.a, clear.s, clear.pc), (Word::MAX - 1, 0x81, 21));
         assert_ne!(Operation::Compare.apply(&wrapped, A, 1).unwrap().s & OVERFLOW_FLAG, 0);
     }
     #[test]
@@ -702,13 +743,13 @@ mod tests {
         ];
         let mut cpu = Cpu::default();
         for (address, instruction) in program.into_iter().enumerate() {
-            cpu.memory.write(address as Word, instruction.encode().unwrap()).unwrap();
+            cpu.memory.write(address as Word * 4, instruction.encode().unwrap()).unwrap();
         }
         for _ in program {
             let instruction = EncodedInstruction::decode(cpu.memory.read(cpu.pc).unwrap()).unwrap();
             cpu = instruction.execute(&cpu).unwrap();
         }
-        assert_eq!((cpu.pc, cpu.a, cpu.b, cpu.c), (6, 100, 42, 42));
+        assert_eq!((cpu.pc, cpu.a, cpu.b, cpu.c), (24, 100, 42, 42));
         assert_eq!(cpu.memory.read(100), Ok(42));
     }
     #[test]
@@ -719,8 +760,8 @@ mod tests {
         assert_eq!(cpu.memory.read(1024), Ok(0));
         assert_eq!(next.memory.read(1024), Ok(123));
         assert_eq!(Load { dst: A, src: A, offset: 0 }.execute(&next).unwrap().a, 123);
-        let invalid = Cpu { a: MEMORY_WORDS as Word, ..cpu };
-        let error = InstructionExecutionError::MemoryAccess(MemoryAccessError { address: MEMORY_WORDS as Word });
+        let invalid = Cpu { a: MEMORY_BYTES as Word, ..cpu };
+        let error = InstructionExecutionError::MemoryAccess(MemoryAccessError { address: MEMORY_BYTES as Word });
         assert_eq!(Store { dst: A, src: B, offset: 0 }.execute(&invalid), Err(error.clone()));
         assert_eq!(Load { dst: B, src: A, offset: 0 }.execute(&invalid), Err(error));
         assert_eq!(invalid.pc, 0);

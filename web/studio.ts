@@ -4,7 +4,7 @@ import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
 import { compile, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
-import type { Cpu } from './cpu.js';
+import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 import type { LineAddresses } from './assembler.js';
 
 const get = (id: string) => document.getElementById(id)!;
@@ -101,7 +101,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         row(stage,g,'static',name + ': ' + g.declared + ' · ' + b.program?.symbols.get('__VAR_' + name.toUpperCase()));
       }
       for (const [name,fn] of b.analysis.functions) {
-        row(stage,fn.node,'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-1));
+        row(stage,fn.node,'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-4));
         for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + v.scope.line + ' · PC [' + v.from + ', ' + v.until + ')');
       }
       stage.append(create('h3','Expressions'));
@@ -112,7 +112,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     } else if (activeStage === 'EmberASM' && b.assembly) {
       b.assembly.split('\n').forEach((line,i) => row(stage,b.lines[i],String(b.addresses[i]?.start ?? ''),line));
     } else if (activeStage === 'Machine' && b.program) {
-      b.program.words.forEach((word,i) => row(stage,b.locations[i],String(i),'0x' + (word>>>0).toString(16).padStart(8,'0') + '   ' + (word>>>0)));
+      b.program.words.forEach((word,i) => row(stage,b.locations[i*4],String(i*4),'0x' + (word>>>0).toString(16).padStart(8,'0') + '   ' + (word>>>0)));
     }
     if (!stage.children.length) stage.append(create('p',b.error?.message ?? 'No output yet.'));
   }
@@ -287,13 +287,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   button('show-source').onclick = () => { showSource = true; showListing(); };
   button('show-asm').onclick = () => { showSource = false; showListing(); };
   function inspectValue(t: Ty, address: number): string {
-    const word = cpu.memory_read(address)>>>0;
+    const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address)>>>0;
     if (t.callable) return [...snapshot!.analysis!.functions.values()].find(fn=>fn.entry===word)?.node.text ?? 'fn @ '+word;
-    if (t.slice) return '@'+word+' · len '+(cpu.memory_read(address+1)>>>0);
+    if (t.slice) return '@'+word+' · len '+(cpu.memory_read(address+4)>>>0);
     if (t.array) {
-      if (t.element!.size !== 1) return '@'+address+' · len '+t.length;
-      const items = Array.from({length:Math.min(t.size,6)},(_,i)=>displayWord(t.element!,cpu.memory_read(address+i)));
-      return '['+items.join(', ')+(t.size>6 ? ', …' : '')+']';
+      if (t.element!.array || t.element!.size !== 1) return '@'+address+' · len '+t.length;
+      const items = Array.from({length:Math.min(t.length!,6)},(_,i)=>displayWord(t.element!,t.element!.narrow ? cpu.memory_byte(address+i) : cpu.memory_read(address+i*t.stride)));
+      return '['+items.join(', ')+(t.length!>6 ? ', …' : '')+']';
     }
     return displayWord(t,word);
   }
@@ -320,7 +320,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
     const rows: string[] = [];
     if (functions) {
-      while (f >= 31744 && f < 32767) {
+      while (f >= STACK_BOTTOM && f <= MEMORY_BYTES - 8) {
         const fn = functions.find(fn => fn.frame <= pc && pc < fn.exit);
         if (!fn) break;
         rows.push(fn.node.text + '()    F = ' + f);
@@ -329,7 +329,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         }
         const parent = cpu.memory_read(f)>>>0;
         if (parent <= f) break;
-        pc = (cpu.memory_read(f+1)>>>0)-1;
+        pc = (cpu.memory_read(f+4)>>>0)-4;
         f = parent;
       }
     }
@@ -349,7 +349,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       assembly = text;
       snapshot = build;
       pcLines = [];
-      mapping.forEach((r,i) => { if (r) for (let pc=r.start;pc<=r.end;pc++) pcLines[pc] = i; });
+      mapping.forEach((r,i) => { if (r) for (let pc=(r.start+3)&~3;pc<=r.end;pc+=4) pcLines[pc] = i; });
       if (!reset) { breaks.clear(); showSource = !!build; }
       showListing();
     },

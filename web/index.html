@@ -49,7 +49,7 @@ fn main(): () {
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
             <summary>Ember quick reference</summary>
-            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
+            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, byte, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);
 io button: switch = switch(_);
@@ -70,13 +70,14 @@ fn main(): () {
   let a: [int; 3] = [-2, 0, 4];
   let s: *[int] = &amp;a[1..3];
   s[0] = f(s[1]);
-  let p = alloc(s.len);
+  let p = alloc(s.len * sizeof(int)) as *int;
   if p != null {
-    *p = s[0] as uint;
+    *p = s[0];
     free(p);
   }
 }</pre>
-            <p>Arrays own their words. Slices borrow a range, excluding its end. Allocate in words, check for null and free the original address once.</p>
+            <p><code>sizeof(T)</code> counts bytes. A byte, bool or char takes one, an int, uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>byte</code> wraps from 255 to 0.</p>
+            <p><code>alloc(n)</code> returns a four-byte aligned <code>*byte</code> or null. Free the original address once. Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
           </details>
         </div>
         <div id="asm-work">
@@ -86,7 +87,7 @@ fn main(): () {
         <label title="EmberASM line numbers, starting at 1">
           <input type="radio" name="gutter-mode" id="line-numbers" checked>Lines
         </label>
-        <label title="Word addresses matching the PC, starting at 0">
+        <label title="Byte addresses matching the PC, starting at 0">
           <input type="radio" name="gutter-mode" id="instruction-numbers">Instructions
         </label>
       </div>
@@ -161,9 +162,10 @@ halt</textarea>
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
               <tr><th scope="row"><code>HALT</code></th><td><code>HALT</code></td><td>Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, src</code></td><td>Copy a register or a 20-bit immediate into a register.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV A, byte [key]</code><br><code>MOV byte [B + 1], A</code></td><td>Load one byte with zero extension or store the low eight bits. Use byte access for all devices. Word transfers use four bytes, little-endian, at a multiple of four.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [addr]</code></td><td>Read a word at an absolute address. <code>MOV A, [item]</code> reads the value stored at item. <code>MOV A, item</code> copies its address.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV [addr], reg</code></td><td>Write a register to an absolute address. Examples include <code>MOV [item + 1], A</code> and <code>MOV [100], B</code>.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [base + offset]</code></td><td>Read a word from memory into a register. Example <code>MOV A, [SP + 3]</code>.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV [addr], reg</code></td><td>Write a register to an absolute address. Examples include <code>MOV [item + 4], A</code> and <code>MOV [100], B</code>.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [base + offset]</code></td><td>Read a word from memory into a register. Example <code>MOV A, [SP + 12]</code>.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV [base + offset], reg</code></td><td>Write a register to memory. Example <code>MOV [B], A</code>.</td></tr>
               <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, src</code></td><td>Add to the first register, wrapping at 32 bits.</td></tr>
               <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, src</code></td><td>Subtract from the first register, wrapping at 32 bits.</td></tr>
@@ -199,10 +201,11 @@ halt</textarea>
             <thead><tr><th scope="col">Directive</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
             <tbody>
               <tr><th scope="row"><code>@pp:define</code></th><td><code>@pp:define name, text</code></td><td>Replace <code>%name</code> outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors.</td></tr>
-              <tr><th scope="row"><code>@conf:stack</code></th><td><code>@conf:stack</code></td><td>Enable the downward-growing stack at 31744 through 32767. Use once after I/O declarations and before code, labels or assembly directives.</td></tr>
+              <tr><th scope="row"><code>@conf:stack</code></th><td><code>@conf:stack</code></td><td>Enable the downward-growing stack at 126976 through 131071. Use once after I/O declarations and before code, labels or assembly directives.</td></tr>
               <tr><th scope="row"><code>@asm:push</code></th><td><code>@asm:push reg, ...</code></td><td>Emit a PUSH for each register from left to right. Requires at least one register.</td></tr>
               <tr><th scope="row"><code>@asm:pop</code></th><td><code>@asm:pop reg, ...</code></td><td>Emit a POP for each register from left to right. To undo <code>@asm:push A, B</code>, use <code>@asm:pop B, A</code>. Each instruction steps separately.</td></tr>
-              <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address expr</code> or <code>#expr</code></td><td>Set the next word address (0 to 32767). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words.</td></tr>
+              <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address expr</code> or <code>#expr</code></td><td>Set the next byte address (0 to 131071). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words.</td></tr>
+              <tr><th scope="row"><code>@asm:byte</code></th><td><code>@asm:byte "hi", 0, 0</code></td><td>Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes.</td></tr>
               <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
               <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
               <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr[, handler]</code></td><td>Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault.</td></tr>
@@ -220,17 +223,17 @@ halt</textarea>
               <tr><th scope="row"><code>number</code></th><td>Unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Prefixes and hex digits are case insensitive.</td></tr>
               <tr><th scope="row"><code>expr</code></th><td>Chain numbers, labels and ASCII character literals with <code>+</code> or <code>-</code> from left to right. For example, <code>end - start + 1</code>. The assembler checks the final result against its field size.</td></tr>
               <tr><th scope="row"><code>src</code></th><td>Register or unsigned 20-bit immediate expression (0 to 1,048,575). Each instruction occupies one word. Larger constants can be stored with <code>@asm:data</code> and read from memory.</td></tr>
-              <tr><th scope="row"><code>[base + offset]</code></th><td>One register plus an optional signed 16-bit offset in words (-32768 through 32767). Examples include <code>[A]</code>, <code>[SP - 2]</code> and <code>[B + %size]</code>. The CPU adds the offset at runtime and faults if the address falls outside memory.</td></tr>
-              <tr><th scope="row"><code>addr</code></th><td>An expression resolving to a word address from 0 to 32767.</td></tr>
+              <tr><th scope="row"><code>[base + offset]</code></th><td>One register plus an optional signed 16-bit offset in bytes (-32768 through 32767). Examples include <code>[A]</code>, <code>[SP - 8]</code> and <code>[B + %size]</code>. The CPU adds the offset at runtime and faults if the address falls outside memory.</td></tr>
+              <tr><th scope="row"><code>addr</code></th><td>An expression resolving to a byte address from 0 to 131071.</td></tr>
               <tr><th scope="row"><code>word32</code></th><td>Raw unsigned word from 0 to 4,294,967,295.</td></tr>
-              <tr><th scope="row"><code>value</code></th><td>An expression fitting a <code>word32</code>, or a string for <code>@asm:data</code>.</td></tr>
+              <tr><th scope="row"><code>value</code></th><td>An expression fitting a <code>word32</code>, or a string for <code>@asm:data</code> or <code>@asm:byte</code>.</td></tr>
               <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
-              <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code>. <code>\0</code> and <code>\n</code> represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors.</td></tr>
-              <tr><th scope="row"><code>device_addr</code></th><td>Address expression using numbers and labels, from 0 to 32767. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. Fetches obey device read rules; failed instructions do not consume input.</td></tr>
+              <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code> or <code>@asm:byte</code>. <code>\0</code> and <code>\n</code> represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors.</td></tr>
+              <tr><th scope="row"><code>device_addr</code></th><td>Address expression using numbers and labels, from 0 to 131071. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input.</td></tr>
               <tr><th scope="row">Interrupts</th><td>Optional <code>handler</code> is an integer address or forward/backward label in loaded memory, not a device; requires <code>@conf:stack</code>. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. <code>IRET</code> restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically.</td></tr>
               <tr><th scope="row">Program slots</th><td>The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared.</td></tr>
-              <tr><th scope="row">SP / stack</th><td>SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
-              <tr><th scope="row">Memory / PC</th><td>32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
+              <tr><th scope="row">SP / stack</th><td>PUSH subtracts four and POP adds four. SP starts at 131072 with a stack, otherwise 0. Stack operations require the directive and validate SP between 126976 and 131072: push at 126976 overflows, pop at 131072 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
+              <tr><th scope="row">Memory / PC</th><td>131,072 bytes shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
               <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again.</td></tr>
               <tr><th scope="row">Arithmetic / S bit 1</th><td>ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state.</td></tr>
             </tbody>
@@ -264,6 +267,7 @@ halt</textarea>
           <div id="debug-content">
           <div id="panel-memory" role="tabpanel" aria-labelledby="tab-memory">
             <div class="viewer-tools">
+              <label>Unit <select id="memory-width" aria-label="Memory width"><option value="word">Word</option><option value="byte">Byte</option></select></label>
               <label>Format <select id="memory-format" aria-label="Memory format"><option>DEC</option><option>HEX</option><option>ASCII</option><option value="ASM">EmberASM</option></select></label>
               <label>Rows <select id="memory-rows" aria-label="Memory rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
               <label class="follow"><input type="checkbox" id="memory-follow"> Follow PC</label>
@@ -274,7 +278,7 @@ halt</textarea>
             </form>
             <div role="status" class="jump-error" id="memory-error"></div>
 
-            <div id="memory-grid" class="word-grid" role="region" tabindex="0" aria-label="Memory words">
+            <div id="memory-grid" class="word-grid" role="region" tabindex="0" aria-label="Memory cells">
               <div class="word-row word-header" id="memory-header"></div>
               <div class="word-space" id="memory-space"></div>
             </div>
@@ -286,7 +290,7 @@ halt</textarea>
               <label class="follow"><input type="checkbox" id="stack-follow" checked> Follow SP</label>
             </div>
             <form class="jump" id="stack-jump">
-              <input id="stack-address" type="text" placeholder="Stack address (31744 to 32767)" aria-label="Stack address or label" autocomplete="off" spellcheck="false">
+              <input id="stack-address" type="text" placeholder="Stack address (126976 to 131068)" aria-label="Stack address or label" autocomplete="off" spellcheck="false">
               <button type="submit">Go</button>
             </form>
             <div role="status" class="jump-error" id="stack-error"></div>
@@ -299,7 +303,7 @@ halt</textarea>
             <div id="panel-locals" role="tabpanel" aria-labelledby="tab-locals" hidden></div>
           <div class="word-legend"><span>PC</span><span>Stack</span><span>SP</span><span>I/O</span><span>Written</span></div>
             <section class="inspector" aria-label="Selected word">
-              <div class="selected-title">Word <strong id="selected-address"></strong><span id="selected-info"></span></div>
+              <div class="selected-title">Address <strong id="selected-address"></strong><span id="selected-info"></span></div>
               <dl>
                 <div><dt>DEC</dt><dd id="selected-dec"></dd></div>
                 <div><dt>HEX</dt><dd id="selected-hex"></dd></div>

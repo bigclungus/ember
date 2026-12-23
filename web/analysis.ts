@@ -1,5 +1,6 @@
+import { STACK_BOTTOM } from './cpu.js';
 import { Diagnostic, type Tree } from './language.js';
-import { Ty, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
+import { Ty, BYTE, UINT, INT, BOOL, CHAR, UNIT, NEVER, array, pointer, slice, signature } from './types.js';
 
 export interface Binding {
   node: Tree;
@@ -27,7 +28,7 @@ export interface Port {
   handler?: FunctionInfo;
 }
 export const builtins = new Map([
-  ['alloc',signature([UINT],pointer(UINT))], ['free',signature([pointer(UINT)],UNIT)],
+  ['alloc',signature([UINT],pointer(BYTE))], ['free',signature([pointer(BYTE)],UNIT)],
 ]);
 export function analyze(root: Tree) {
   const functions = new Map<string, FunctionInfo>();
@@ -43,7 +44,7 @@ export function analyze(root: Tree) {
   function expect(at: Tree, actual: Ty, required: Ty) {
     if (actual !== NEVER && !actual.same(required)) fail(at,'Expected ' + required + ', got ' + actual);
   }
-  let address = 31744;
+  let address = STACK_BOTTOM;
   const names = new Set(['ALLOC','FREE','NULL']);
   for (const node of root.children) {
     const name = node.text;
@@ -78,7 +79,7 @@ export function analyze(root: Tree) {
     if (arg?.kind === 'Name' && arg.text !== '_') port.handler = entry(arg.text,arg);
   }
   for (const fn of functions.values()) checkFunction(fn);
-  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, limit:address };
+  return { functions, main, ports, types, bindings, globals, temps, decay, literals, helpers, limit:address & ~3 };
 
   function checkFunction(fn: FunctionInfo) {
     const body = fn.node.children.at(-1)!;
@@ -88,7 +89,7 @@ export function analyze(root: Tree) {
     function reserve(t: Ty, node: Tree) {
       fn.slots += t.size;
       if (fn.slots > 1022) fail(node,'Frame exceeds the 1024-word stack');
-      return -fn.slots;
+      return -fn.slots*4;
     }
     function declare(node: Tree, type: Ty, scope: Tree) {
       const current = env.at(-1)!;
@@ -115,7 +116,7 @@ export function analyze(root: Tree) {
       const expr = (v: Tree, want?: Ty) => check(v,scope,want);
       const requireType = (v: Tree,t: Ty) => expect(v,expr(v,t),t);
       let result = UNIT;
-      if (staticInit && !['Array','Repeat','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
+      if (staticInit && !['Array','Repeat','Sizeof','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
         fail(node,'A static initializer must be constant');
       switch (node.kind) {
         case 'Block': {
@@ -127,9 +128,10 @@ export function analyze(root: Tree) {
           env.pop();
           break;
         }
+        case 'Sizeof': result = UINT; break;
         case 'Number':
-          result = hint === INT ? INT : UINT;
-          if (Number(op) > (result === INT ? 0x7fffffff : 0xffffffff)) fail(node,'Integer out of range for ' + result);
+          result = hint?.numeric ? hint : UINT;
+          if (Number(op) > (result === BYTE ? 255 : result === INT ? 0x7fffffff : 0xffffffff)) fail(node,'Integer out of range for ' + result);
           break;
         case 'Bool': result = BOOL; break;
         case 'Char': result = CHAR; break;
@@ -240,7 +242,7 @@ export function analyze(root: Tree) {
         case 'Array': case 'Repeat': {
           const elem = expr(x,hint?.element);
           const count = node.kind === 'Repeat' ? Number(op) : node.children.length;
-          if (!elem.size || count * elem.size > 31744) fail(node,'Invalid array size');
+          if (!elem.size || count * elem.bytes > STACK_BOTTOM) fail(node,'Invalid array size');
           for (const item of node.children.slice(1)) requireType(item,elem);
           result = array(elem,count);
           break;

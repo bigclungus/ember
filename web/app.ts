@@ -234,13 +234,13 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
     inspector?.load(assembled);
     devices = assembled.devices;
     buildDevices();
-    length = words.length;
+    length = words.length * 4;
     ready = true;
     loaded = true;
     snapshot = {text, build};
     ui?.snapshot(text, ranges, build, reset);
     if (show) $('tab-debugger').click();
-    render(length ? `Loaded ${length} word(s).` : 'Program is empty.');
+    render(length ? `Loaded ${length/4} word(s).` : 'Program is empty.');
     if (autoRun && length) run.click();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -258,6 +258,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
 
 function executeOne() {
   const result = cpu.step();
+  if (result === 13) { ready = false; return 'Alignment fault. Word accesses require an address divisible by four.'; }
   if (result === 12) { ready = false; return snapshot?.build?.faults.get(cpu.pc()) ?? 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
@@ -404,7 +405,7 @@ try {
     loadProgram(initial.assembly!,initial,false,false);
   } else {
     loadProgram(editor.value,undefined,false,false);
-    if (snapshot) $('asm-status').textContent = 'Assembled · ' + length + ' words';
+    if (snapshot) $('asm-status').textContent = 'Assembled · ' + length/4 + ' words';
   }
 } catch (error) {
   status.textContent = `Could not load EmberCPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;

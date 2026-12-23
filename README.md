@@ -1,6 +1,6 @@
 # Ember
 
-[Open Ember](https://apps.clung.us/ember/) to write a program, inspect its compilation to EmberASM, and step through it on EmberCPU. The 32-bit processor is written in Rust and has six general-purpose registers, a status register, a program counter, a stack pointer and unified word-addressed memory.
+[Open Ember](https://apps.clung.us/ember/) to write a program, inspect its compilation to EmberASM, and step through it on EmberCPU. The 32-bit processor is written in Rust and has six general-purpose registers, a status register, a program counter, a stack pointer and unified byte-addressed memory.
 
 ## EmberASM example
 
@@ -17,6 +17,26 @@ loop:
 mov [100], b
 halt
 ```
+
+## Byte addressing
+
+One flat 128 KiB address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four and cannot overlap a device.
+
+```ember
+fn main() {
+    let buf = alloc(4);
+    if buf != null {
+        *buf = 0x11;
+        *(buf + 1) = 0x22;
+        *(buf + 2) = 0x33;
+        *(buf + 3) = 0x44;
+        let word = *(buf as *uint); // 0x44332211
+        free(buf);
+    }
+}
+```
+
+When updating old drafts, multiply word offsets by four, use byte transfers for devices and packed text, and check hardcoded addresses for collisions with code. Reassemble before running. For example, the keyboard driver reads with `mov a, byte [key]` and writes with `mov byte [b], a`. Its `buf_end` pointer still uses a word load and store.
 
 ## Ember source workspace
 
@@ -38,7 +58,7 @@ fn main() {
 }
 ```
 
-- Declare IO first. Allocation proceeds down from 31744 in word units. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example converts newline to a space for the display.
+- Declare IO first. Allocation proceeds down from 126976 in bytes. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example converts newline to a space for the display.
 
 ### Functions and values
 
@@ -63,10 +83,12 @@ fn main(): () {
 }
 ```
 
+- `sizeof(T)` returns a byte count as a `uint`. A `byte`, `bool` or ASCII `char` takes one byte. A `uint`, `int`, pointer or function pointer takes four. A slice takes eight. Arrays pack elements at their actual size. A pointer advances by the size of its element.
+- `byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `byte` takes the low eight bits.
 - `uint` and `int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
 - Comparisons and logical operators yield `bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as bool` for numeric conditions.
 - A `char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `char` keeps the low seven bits. Lamps and switches are `*bool`. Text devices are `*char`. Device rules still apply, including the display’s rejection of newline.
-- A fixed array owns consecutive words. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*[T; N]` points to a fixed array. A `*[T]` is an address and element count. Pass `&a` to a slice parameter or use `&a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.len` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
+- A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*[T; N]` points to a fixed array. A `*[T]` is an address and element count. Pass `&a` to a slice parameter or use `&a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.len` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
 - A string literal normally produces a `*[char]` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: [char; 3] = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
 - Use `&x` for an address, `*p` for dereferencing, `1000 as *uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
@@ -83,13 +105,13 @@ fn main(): () {
 }
 ```
 
-`alloc(count): *uint` measures uninitialized storage in words. It returns `null` for zero or exhausted requests. `free(p)` accepts an original allocation address. Freeing null does nothing. A bad or repeated free halts when the address does not identify a currently allocated block. Reuse can make a stale pointer indistinguishable from a valid one.
+`alloc(count): *byte` requests uninitialized storage in bytes. The returned pointer is four-byte aligned. To allocate an array of 100 words use `alloc(100 * sizeof(uint)) as *uint`. It returns `null` for zero or exhausted requests. `free(p)` accepts an original allocation address. Freeing null does nothing. A bad or repeated free halts when the address does not identify a currently allocated block. Reuse can make a stale pointer indistinguishable from a valid one.
 
 The compiler links the allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
 
 ### Calling convention
 
-The first three argument words travel in A, B and C. The fourth starts at [F + 2]. The caller removes stack arguments. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 1] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+The first three argument words travel in A, B and C. The fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
 
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
@@ -109,9 +131,10 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
 | `HALT` | `HALT` | Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU. |
 | `MOV` | `MOV reg, src` | Copy a register or a 20-bit immediate into a register. |
+| `MOV` | `MOV A, byte [key]` or `MOV byte [B + 1], A` | Read a byte with zero extension or write the low eight bits. Works with direct and register-relative addresses. Use this form for devices. |
 | `MOV` | `MOV reg, [addr]` | Read a word at an absolute address. `MOV A, [item]` reads the value stored at item. `MOV A, item` copies its address. |
-| `MOV` | `MOV [addr], reg` | Write a register to an absolute address. Examples include `MOV [item + 1], A` and `MOV [100], B`. |
-| `MOV` | `MOV reg, [base + offset]` | Read a word from memory into a register. Example `MOV A, [SP + 3]`. |
+| `MOV` | `MOV [addr], reg` | Write a register to an absolute address. Examples include `MOV [item + 4], A` and `MOV [100], B`. |
+| `MOV` | `MOV reg, [base + offset]` | Read a word from memory into a register. Example `MOV A, [SP + 12]`. |
 | `MOV` | `MOV [base + offset], reg` | Write a register to memory. Example `MOV [B], A`. |
 | `ADD` | `ADD reg, src` | Add to the first register, wrapping at 32 bits. |
 | `SUB` | `SUB reg, src` | Subtract from the first register, wrapping at 32 bits. |
@@ -145,10 +168,11 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 | Directive | Syntax | Effect |
 | --- | --- | --- |
 | `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
-| `@conf:stack` | `@conf:stack` | Enable the downward-growing stack at 31744 through 32767. Use once after I/O declarations and before code, labels or assembly directives. |
+| `@conf:stack` | `@conf:stack` | Enable the downward-growing stack at 126976 through 131071. Use once after I/O declarations and before code, labels or assembly directives. |
 | `@asm:push` | `@asm:push reg, ...` | Emit a PUSH for each register from left to right. Requires at least one register. |
 | `@asm:pop` | `@asm:pop reg, ...` | Emit a POP for each register from left to right. To undo `@asm:push A, B`, use `@asm:pop B, A`. Each instruction steps separately. |
-| `@asm:address` | `@asm:address expr` or `#expr` | Set the next word address (0 to 32767). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
+| `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 131071). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
+| `@asm:byte` | `@asm:byte "hi", 0, 0` | Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes. |
 | `@asm:data` | `@asm:data value, ...` | Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. `WORD` is not supported. |
 | `@io:lamp` | `@io:lamp name, device_addr` | Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC. |
 | `@io:switch` | `@io:switch name, device_addr[, handler]` | Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault. |
@@ -164,17 +188,17 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 | `number` | Unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hex digits are case insensitive. |
 | `expr` | Chain numbers, labels and ASCII character literals with `+` or `-` from left to right. For example, `end - start + 1`. The assembler checks the final result against its field size. |
 | `src` | Register or unsigned 20-bit immediate expression (0 to 1,048,575). Each instruction occupies one word. Larger constants can be stored with `@asm:data` and read from memory. |
-| `[base + offset]` | One register plus an optional signed 16-bit offset in words (-32768 through 32767). Examples include `[A]`, `[SP - 2]` and `[B + %size]`. The CPU adds the offset at runtime and faults if the address falls outside memory. |
-| `addr` | An expression resolving to a word address from 0 to 32767. |
+| `[base + offset]` | One register plus an optional signed 16-bit offset in bytes (-32768 through 32767). Examples include `[A]`, `[SP - 8]` and `[B + %size]`. The CPU adds the offset at runtime and faults if the address falls outside memory. |
+| `addr` | An expression resolving to a byte address from 0 to 131071. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
-| `value` | An expression fitting a `word32`, or a string for `@asm:data`. |
+| `value` | An expression fitting a `word32`, or a string for `@asm:data` or `@asm:byte`. |
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
-| Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
-| `device_addr` | Address expression using numbers and labels, from 0 to 32767. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. Fetches obey device read rules; failed instructions do not consume input. |
+| Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
+| `device_addr` | Address expression using numbers and labels, from 0 to 131071. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
 | Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, not a device; requires `@conf:stack`. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
-| SP / stack | SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
-| Memory / PC | 32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
+| SP / stack | PUSH subtracts four and POP adds four. SP starts at 131072 with a stack, otherwise 0. Stack operations require the directive and validate SP between 126976 and 131072: push at 126976 overflows, pop at 131072 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
+| Memory / PC | 131,072 bytes shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again. |
 | Arithmetic / S bit 1 | ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state. |
 
@@ -182,8 +206,8 @@ The two drafts and pane split persist locally. Ember reads previous drafts, slot
 
 Load a program and open **Debugger** beside **EmberASM** to see the registers and flags while stepping or running.
 
-- **Memory** shows decimal row addresses. Add the column offset to get the word address. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
-- **Stack** shows the reserved words from 31744 to 32767 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 32768.
+- **Memory** shows decimal row addresses. Add the column offset to get the byte address. Select **Word** for four-byte steps or **Byte** for single-byte steps. Jumping to an unaligned address switches to bytes. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
+- **Stack** shows the reserved words from 126976 to 131071 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 131072.
 - Choose **DEC**, **HEX**, **ASCII** or **ASM** for the grid. Select a word to inspect all four formats together. Arrow keys move the selection within the grid. Selecting a word or jumping to an address turns off following.
 - Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
 - Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.
@@ -197,16 +221,17 @@ Unused bits must be zero.
 | Form | Bits 8 to 11 | Bits 12 to 15 | Bits 16 to 31 |
 | --- | --- | --- | --- |
 | Two registers | First | Second | Zero |
-| Direct read or write | Data register | Low 4 bits of address | High 11 bits of address, then 5 zero bits |
+| Direct read or write | Data register | Low 4 bits of address | High 13 bits of address, then 3 zero bits |
 | Register-relative read or write | First register | Second register | Signed two’s complement offset |
 | Immediate | Destination | Low 4 bits of immediate | High 16 bits of immediate |
 | PUSH or POP | Register | Zero | Zero |
 
 MOV uses opcodes 2 and 3 for immediate and register copies, 6 and 7 for
 register-relative reads and writes, and 36 and 37 for direct reads and writes.
-Direct operands resolve to 15-bit word addresses at assembly time. Other binary
+Byte transfers use 38 and 39 for register-relative reads and writes, and 40 and 41 for direct reads and writes.
+Direct operands resolve to 17-bit byte addresses at assembly time. Other binary
 operations set opcode bit 7 for an immediate. Branches and CALL store their
-15-bit absolute word target starting at bit 8. See [instructions.rs](src/instructions.rs)
+17-bit absolute byte target starting at bit 8. See [instructions.rs](src/instructions.rs)
 for the opcode mapping. Reassemble programs written for earlier encodings.
 
 ## Building the browser app

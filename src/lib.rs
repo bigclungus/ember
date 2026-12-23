@@ -1,4 +1,4 @@
-//! EmberCPU, a word-addressed 32-bit processor for EmberASM programs.
+//! EmberCPU, a byte-addressed 32-bit processor for EmberASM programs.
 
 use std::sync::Arc;
 use std::collections::BTreeMap;
@@ -11,12 +11,13 @@ pub type Word = u32;
 pub const CHUNK_COUNT: usize = 32;
 pub const WORDS_PER_CHUNK: usize = 1024;
 pub const MEMORY_WORDS: usize = CHUNK_COUNT * WORDS_PER_CHUNK;
-pub const STACK_BOTTOM: Word = (MEMORY_WORDS - WORDS_PER_CHUNK) as Word;
-pub const STACK_TOP: Word = MEMORY_WORDS as Word;
+pub const MEMORY_BYTES: usize = MEMORY_WORDS * 4;
+pub const STACK_TOP: Word = MEMORY_BYTES as Word;
+pub const STACK_BOTTOM: Word = STACK_TOP - 4096;
 
 type Chunk = [Word; WORDS_PER_CHUNK];
 
-/// One unified, word-addressed memory for both program and data.
+/// One unified, byte-addressed memory for both program and data.
 /// Clones share chunks until a write needs to copy one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
@@ -38,7 +39,7 @@ pub struct MemoryAccessError {
 
 impl Memory {
     fn location(address: Word) -> Result<(usize, usize), MemoryAccessError> {
-        let index = usize::try_from(address).map_err(|_| MemoryAccessError { address })?;
+        let index = (address / 4) as usize;
         if index >= MEMORY_WORDS {
             return Err(MemoryAccessError { address });
         }
@@ -65,7 +66,7 @@ impl Memory {
     }
 
     pub fn set_interrupt_handler(&mut self, address: Word, handler: Word) -> bool {
-        if !self.stack_enabled || handler >= MEMORY_WORDS as Word || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
+        if !self.stack_enabled || handler >= STACK_TOP || handler & 3 != 0 || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
         self.interrupt_handlers.insert(address, handler); true
     }
 
@@ -94,8 +95,29 @@ impl Memory {
         self.text.get(&address).copied().flatten()
     }
 
-    /// Inspect memory without consuming input.
+    // Devices occupy one byte each. A word touching any mapped lane faults
+    // before any effects, even if the first byte is ordinary RAM.
+    fn aligned_ram(&self, address: Word) -> Result<(usize, usize), MemoryAccessError> {
+        let location = Self::location(address)?;
+        if address & 3 != 0 || self.devices.range(address..address+4).next().is_some() {
+            return Err(MemoryAccessError { address });
+        }
+        Ok(location)
+    }
+
     pub fn read(&self, address: Word) -> Result<Word, MemoryAccessError> {
+        let (chunk, offset) = self.aligned_ram(address)?;
+        Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
+    }
+
+    pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
+        let (chunk, offset) = self.aligned_ram(address)?;
+        self.set_word(chunk, offset, value);
+        Ok(())
+    }
+
+    /// Inspect one byte without consuming input.
+    pub fn read_byte(&self, address: Word) -> Result<Word, MemoryAccessError> {
         let (chunk, offset) = Self::location(address)?;
         match self.devices.get(&address) {
             Some(Device::Lamp(_) | Device::TextOut) => return Err(MemoryAccessError { address }),
@@ -103,19 +125,21 @@ impl Memory {
             Some(Device::TextIn) => return Ok(self.text[&address].unwrap_or(0) as Word),
             None => {}
         }
-        Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
+        let word = self.chunks[chunk].as_ref().map_or(0, |words| words[offset]);
+        Ok((word >> (8 * (address & 3))) & 255)
     }
 
     /// Read as an instruction, consuming text input in this memory state only.
-    pub fn read_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
-        let value = self.read(address)?;
+    pub fn read_byte_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
+        let value = self.read_byte(address)?;
         if value != 0 && self.device(address) == Some(Device::TextIn) {
             *self.text.get_mut(&address).unwrap() = None;
         }
         Ok(value)
     }
 
-    pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
+    pub fn write_byte(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
+        let value = value & 255;
         let (chunk, offset) = Self::location(address)?;
         match self.devices.get_mut(&address) {
             Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
@@ -127,12 +151,16 @@ impl Memory {
             }
             None => {}
         }
-        if value == 0 && self.chunks[chunk].is_none() {
-            return Ok(());
-        }
+        let shift = 8 * (address & 3);
+        let old = self.chunks[chunk].as_ref().map_or(0, |words| words[offset]);
+        self.set_word(chunk, offset, (old & !(255 << shift)) | (value << shift));
+        Ok(())
+    }
+
+    fn set_word(&mut self, chunk: usize, offset: usize, value: Word) {
+        if value == 0 && self.chunks[chunk].is_none() { return; }
         let words = self.chunks[chunk].get_or_insert_with(|| Arc::new([0; WORDS_PER_CHUNK]));
         Arc::make_mut(words)[offset] = value;
-        Ok(())
     }
 }
 
@@ -169,12 +197,12 @@ impl Cpu {
         if self.halted || self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
         let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
-        if !(STACK_BOTTOM..=STACK_TOP).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
-        if self.sp < STACK_BOTTOM + 2 { return Err(InstructionExecutionError::StackOverflow); }
+        if self.sp & 3 != 0 || !(STACK_BOTTOM..=STACK_TOP).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
+        if self.sp < STACK_BOTTOM + 8 { return Err(InstructionExecutionError::StackOverflow); }
         let mut next = self.clone();
-        next.memory.write(next.sp - 1, self.pc).map_err(InstructionExecutionError::MemoryAccess)?;
-        next.memory.write(next.sp - 2, self.s).map_err(InstructionExecutionError::MemoryAccess)?;
-        next.sp -= 2;
+        next.memory.write(next.sp - 4, self.pc).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.memory.write(next.sp - 8, self.s).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.sp -= 8;
         next.s &= !INTERRUPT_FLAG;
         next.pc = handler;
         next.in_interrupt = true;
@@ -187,6 +215,7 @@ impl Cpu {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstructionExecutionError {
     MemoryAccess(MemoryAccessError),
+    Unaligned(Word),
     StackDisabled,
     StackOverflow,
     StackUnderflow,
@@ -208,7 +237,7 @@ pub struct Nop;
 impl Instruction for Nop {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         let mut next = cpu.clone();
-        next.pc = next.pc.wrapping_add(1);
+        next.pc = next.pc.wrapping_add(4);
         Ok(next)
     }
 }
@@ -222,24 +251,24 @@ mod tests {
         let mut memory = Memory::default();
         assert!(memory.chunks.iter().all(Option::is_none));
         assert_eq!(memory.read(0), Ok(0));
-        assert_eq!(memory.read((MEMORY_WORDS - 1) as Word), Ok(0));
+        assert_eq!(memory.read((MEMORY_BYTES - 4) as Word), Ok(0));
         memory.write(12, 0).unwrap();
         assert!(memory.chunks.iter().all(Option::is_none));
         memory.write(12, 7).unwrap();
         assert_eq!(memory.chunks.iter().filter(|c| c.is_some()).count(), 1);
         assert_eq!(memory.read(12), Ok(7));
-        assert_eq!(memory.read(13), Ok(0));
+        assert_eq!(memory.read(16), Ok(0));
     }
 
     #[test]
     fn chunk_boundaries_and_out_of_bounds() {
         let mut memory = Memory::default();
-        for (address, value) in [(1023, 1), (1024, 2), ((MEMORY_WORDS - 1) as Word, 3)] {
+        for (address, value) in [(4092, 1), (4096, 2), ((MEMORY_BYTES - 4) as Word, 3)] {
             memory.write(address, value).unwrap();
             assert_eq!(memory.read(address), Ok(value));
         }
         let error = MemoryAccessError {
-            address: MEMORY_WORDS as Word,
+            address: MEMORY_BYTES as Word,
         };
         assert_eq!(memory.read(error.address), Err(error));
         assert_eq!(memory.write(error.address, 1), Err(error));
@@ -250,7 +279,7 @@ mod tests {
     fn cloning_and_writing_copies_only_the_changed_chunk() {
         let mut original = Memory::default();
         original.write(0, 11).unwrap();
-        original.write(1024, 22).unwrap();
+        original.write(4096, 22).unwrap();
         let mut copy = original.clone();
         assert!(Arc::ptr_eq(
             original.chunks[0].as_ref().unwrap(),
@@ -285,14 +314,14 @@ mod tests {
         cpu.memory.write(0, 42).unwrap();
         let next = Nop.execute(&cpu).unwrap();
         assert_eq!(cpu.pc, 9);
-        assert_eq!(next.pc, 10);
+        assert_eq!(next.pc, 13);
         assert_eq!((next.a, next.b, next.c), (1, 2, 3));
         assert_eq!(next.memory.read(0), Ok(42));
         assert!(Arc::ptr_eq(
             cpu.memory.chunks[0].as_ref().unwrap(),
             next.memory.chunks[0].as_ref().unwrap()
         ));
-        cpu.pc = Word::MAX;
+        cpu.pc = Word::MAX - 3;
         assert_eq!(Nop.execute(&cpu).unwrap().pc, 0);
     }
 }

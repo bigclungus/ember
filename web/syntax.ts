@@ -15,7 +15,7 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (text.startsWith('//')) return 'comment';
   if (/^\d/.test(text) || text === 'true' || text === 'false') return 'number';
   if (text[0] === '"' || text[0] === "'") return 'string';
-  if (['uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
+  if (['byte','uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*\(/.test(line.slice(end))) return 'symbol';
   if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';
@@ -38,6 +38,7 @@ export function colorLine(line: string, mode: Mode): Run[] {
       else if (/^\d/.test(text)) color = 'number';
       else if (text.endsWith(':')) color = 'symbol';
       else if (head && Object.hasOwn(ops,upper)) color = 'instruction';
+      else if (upper === 'BYTE') color = 'type';
       else if (registers.includes(upper)) color = 'register';
       else if (!head && /^[a-z_]/i.test(text)) color = 'symbol';
       else if (/^[\[\]+-]/.test(text)) color = 'operator';

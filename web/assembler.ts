@@ -1,4 +1,4 @@
-import type { Cpu } from './cpu.js';
+import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 
 export type LineAddresses = ({ start: number; end: number } | undefined)[];
 export type Device = { name: string; address: number } & (
@@ -14,7 +14,7 @@ export interface Program {
 }
 
 type Statement = { index: number; cursor: number } & (
-  | { type: 'data'; values: (string | number)[] }
+  | { type: 'data'; width: number; values: (string | number)[] }
   | { type: 'instruction'; op: string; args: string[] }
 );
 interface Declaration {
@@ -39,15 +39,17 @@ const identifier = /^[a-z_][a-z0-9_]*$/i;
 
 export function disassemble(word: number, valid: Cpu['valid_instruction']): string {
   if (!valid(word)) return 'Invalid instruction';
-  const code = word & 255;
+  const raw = word & 255;
+  const code = raw === 38 || raw === 39 ? raw - 32 : raw === 40 || raw === 41 ? raw - 4 : raw;
+  const width = raw === code ? '' : 'byte ';
   const dst = registers[(word >>> 8) & 15];
   const src = registers[(word >>> 12) & 15];
-  if (code === 36) return `MOV ${dst}, [${word >>> 12}]`;
-  if (code === 37) return `MOV [${word >>> 12}], ${dst}`;
+  if (code === 36) return `MOV ${dst}, ${width}[${word >>> 12}]`;
+  if (code === 37) return `MOV ${width}[${word >>> 12}], ${dst}`;
   if (code === 6 || code === 7) {
     const offset = word >> 16;
     const suffix = offset ? ` ${offset < 0 ? '-' : '+'} ${Math.abs(offset)}` : '';
-    return code === 6 ? `MOV ${dst}, [${src}${suffix}]` : `MOV [${dst}${suffix}], ${src}`;
+    return code === 6 ? `MOV ${dst}, ${width}[${src}${suffix}]` : `MOV ${width}[${dst}${suffix}], ${src}`;
   }
   const op = code === 2 ? 'MOV' : names.get(code & 127);
   if (!op) return 'Invalid instruction';
@@ -151,7 +153,7 @@ function literal(text: string, stringAllowed: boolean) {
     // Only \0 and \n are escapes; preserve all other backslashes literally.
     const decoded = body.replace(/\\[0n]/g, escape => escape === '\\0' ? '\0' : '\n');
     if (q === "'" && decoded.length !== 1) throw new Error('character literal must contain exactly one ASCII character');
-    if (q === '"' && !stringAllowed) throw new Error('string allowed only in @asm:data');
+    if (q === '"' && !stringAllowed) throw new Error('string allowed only in @asm:data or @asm:byte');
     return Array.from(decoded, c => c.charCodeAt(0));
   }
   return null;
@@ -164,6 +166,14 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
   const occupied = new Map<number, number>();
   let cursor = 0, started = false, stackEnabled = false;
   const pp = new Preprocessor();
+  function place(index: number, count: number, width = 4) {
+    if (width === 4 && cursor % 4) throw new Error('word or instruction is not four-byte aligned');
+    const after = cursor + count * width;
+    if (after > (stackEnabled ? STACK_BOTTOM : MEMORY_BYTES)) throw new Error('program exceeds available memory or overlaps the stack');
+    addresses[index] = {start:cursor,end:after-width};
+    for (let a=cursor;a<after;a++) occupied.set(a,index);
+    cursor = after;
+  }
   // Layout directives call this during pass 1. All other expressions can
   // reference forward labels because they are evaluated after layout.
   function resolve(text: string, max: number, min = 0, visiting = new Set<string>(), allowChar = true): number {
@@ -184,7 +194,7 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
         else {
           if (visiting.has(key)) throw new Error(`cyclic device address involving ${token}`);
           visiting.add(key);
-          value = resolve(entry.reference, 32767, 0, visiting, false);
+          value = resolve(entry.reference, MEMORY_BYTES - 1, 0, visiting, false);
           visiting.delete(key);
           labels.set(key, value);
         }
@@ -205,7 +215,7 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     if (m && registers.includes(m[1].toUpperCase())) {
       return { base: reg(m[1]), offset: m[2] ? resolve(m[2], 32767, -32768) : 0 };
     }
-    return { address: resolve(address, 32767) };
+    return { address: resolve(address, MEMORY_BYTES - 1) };
   }
   const define = (name: string, value: number | Declaration) => {
     if (!identifier.test(name)) throw new Error('invalid label name');
@@ -222,7 +232,7 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     const label = /^([a-z_][a-z0-9_]*):/i.exec(line);
     if (label) {
       started = true;
-      if (cursor >= (stackEnabled ? 31744 : 32768)) throw new Error('label is outside available memory');
+      if (cursor >= (stackEnabled ? STACK_BOTTOM : MEMORY_BYTES)) throw new Error('label is outside available memory');
       define(label[1], cursor);
       line = line.slice(label[0].length).trim();
     }
@@ -230,7 +240,7 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     if (line.startsWith('#')) {
       if (/^#\s/.test(line)) throw new Error('expected an address immediately after #');
       started = true;
-      const target = resolve(line.slice(1), 32767, 0, new Set(), false);
+      const target = resolve(line.slice(1), MEMORY_BYTES - 1, 0, new Set(), false);
       if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
       cursor = target;
       return;
@@ -260,39 +270,31 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
       started = true;
       if (type === 'asm:address') {
         if (args.length !== 1) throw new Error('@asm:address expects one numeric address');
-        const target = resolve(args[0], 32767, 0, new Set(), false);
+        const target = resolve(args[0], MEMORY_BYTES - 1, 0, new Set(), false);
         if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
         cursor = target;
         return;
       }
       if (type === 'asm:push' || type === 'asm:pop') {
         if (!args.length) throw new Error(`@${type} expects at least one register`);
-        if (cursor + args.length > (stackEnabled ? 31744 : 32768)) throw new Error('program exceeds available memory or overlaps the stack');
-        addresses[index] = { start: cursor, end: cursor + args.length - 1 };
-        for (const arg of args) {
-          statements.push({ index, cursor, type: 'instruction', op: type.slice(4).toUpperCase(), args: [arg] });
-          occupied.set(cursor++, index);
-        }
+        const start = cursor;
+        place(index,args.length);
+        args.forEach((arg,i) => statements.push({index,cursor:start+4*i,type:'instruction',op:type.slice(4).toUpperCase(),args:[arg]}));
         return;
       }
-      if (type !== 'asm:data') throw new Error(`unknown directive @${type}`);
-      if (!args.length) throw new Error('@asm:data expects at least one value');
+      if (type !== 'asm:data' && type !== 'asm:byte') throw new Error(`unknown directive @${type}`);
+      if (!args.length) throw new Error('@'+type+' expects at least one value');
       const values = args.flatMap<number | string>(arg => arg.startsWith('"') ? literal(arg, true)! : [arg]);
-      if (cursor + values.length > (stackEnabled ? 31744 : 32768)) throw new Error('program exceeds available memory or overlaps the stack');
-      addresses[index] = { start: cursor, end: cursor + values.length - 1 };
-      statements.push({ index, cursor, type: 'data', values });
-      for (let i = 0; i < values.length; i++) occupied.set(cursor + i, index);
-      cursor += values.length;
+      const width = type === 'asm:byte' ? 1 : 4;
+      statements.push({ index, cursor, type:'data', width, values });
+      place(index,values.length,width);
       return;
     }
     started = true;
     const match = /^([a-z]+)(?:\s+(.*))?$/i.exec(line);
     if (!match) throw new Error('invalid syntax');
-    if (cursor >= (stackEnabled ? 31744 : 32768)) throw new Error('program exceeds available memory or overlaps the stack');
-    addresses[index] = { start: cursor, end: cursor };
     statements.push({ index, cursor, type: 'instruction', op: match[1].toUpperCase(), args: argumentsOf(match[2] || '') });
-    occupied.set(cursor, index);
-    cursor++;
+    place(index,1);
   });
 
   pp.validate();
@@ -300,11 +302,11 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
   // Pass 2: resolve device ranges, aliases and interrupt handlers.
   const mapped = new Set<number>();
   const devices = declarations.map(({ index, name, kind, extra }) => atLine(index, (): Device => {
-    const address = resolve(name, 32767);
-    const width = kind === 'textout' && extra ? resolve(extra, 32768) : 1;
-    if (!width || address + width > 32768) throw new Error('device range outside memory');
+    const address = resolve(name, MEMORY_BYTES - 1);
+    const width = kind === 'textout' && extra ? resolve(extra, MEMORY_BYTES) : 1;
+    if (!width || address + width > MEMORY_BYTES) throw new Error('device range outside memory');
     for (let cell = address; cell < address + width; cell++) {
-      if (stackEnabled && cell >= 31744) throw new Error(`device address ${cell} overlaps the stack`);
+      if (stackEnabled && cell >= STACK_BOTTOM) throw new Error(`device address ${cell} overlaps the stack`);
       if (mapped.has(cell)) throw new Error(`duplicate device address ${cell}`);
       const line = occupied.get(cell);
       if (line !== undefined) throw new Error(`device address ${cell} overlaps code or data on line ${line + 1}`);
@@ -314,17 +316,26 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     if (kind === 'lamp') return { kind, name, address };
     if (!extra) return { kind, name, address };
     if (!stackEnabled) throw new Error('interrupt handlers require @conf:stack');
-    return { kind, name, address, handler: resolve(extra, 32767) };
+    return { kind, name, address, handler: resolve(extra, MEMORY_BYTES - 1) };
   }));
   devices.forEach(({ handler }, i) => atLine(declarations[i].index, () => {
-    if (handler !== undefined && (handler >= cursor || mapped.has(handler))) throw new Error('interrupt handler must be in loaded memory and not on a device');
+    if (handler !== undefined && (handler % 4 || handler >= cursor || [0,1,2,3].some(i=>mapped.has(handler+i)))) throw new Error('interrupt handler must be four-byte aligned and in loaded memory outside I/O');
   }));
   // Pass 3: encode the resolved, desugared statements.
   const words: number[] = [];
   for (const stmt of statements) atLine(stmt.index, () => {
-    while (words.length < stmt.cursor) words.push(0);
+    while (words.length < Math.floor(stmt.cursor/4)) words.push(0);
     if (stmt.type === 'data') {
-      for (const item of stmt.values) words.push(typeof item === 'number' ? item : resolve(item, 0xffffffff));
+      let addr = stmt.cursor;
+      for (const item of stmt.values) {
+        const n = typeof item === 'number' ? item : resolve(item,stmt.width === 1 ? 255 : 0xffffffff);
+        if (stmt.width === 4) words.push(n);
+        else {
+          const i = addr >>> 2;
+          words[i] = ((words[i] ?? 0) | (n << ((addr & 3)*8))) >>> 0;
+          addr++;
+        }
+      }
       return;
     }
     const { op, args } = stmt;
@@ -336,20 +347,22 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
       dst = reg(args[0]);
     } else if (branches.has(op)) {
       if (args.length !== 1) throw new Error(`${op} expects one address`);
-      operand = resolve(args[0], 32767);
+      operand = resolve(args[0], MEMORY_BYTES - 1);
+      if (operand % 4) throw new Error("branch target must be four-byte aligned");
     } else if (Object.hasOwn(ops, op)) {
       if (args.length !== 2) throw new Error(`${op} expects two comma-separated operands`);
-      const [left, right] = args;
+      const byte = args.some(arg => /^byte\s*\[/i.test(arg));
+      const [left,right] = byte ? args.map(arg=>arg.replace(/^byte\s*(?=\[)/i,'')) : args;
       if (op === 'MOV' && (left.startsWith('[') || right.startsWith('['))) {
         const store = left.startsWith('[');
         const memory = memoryOperand(store ? left : right);
         const dataReg = reg(store ? right : left);
         if (memory.address !== undefined) {
-          code = store ? 37 : 36;
+          code = (store ? 37 : 36) + (byte ? 4 : 0);
           dst = dataReg;
           operand = memory.address;
         } else {
-          code = store ? 7 : 6;
+          code = (store ? 7 : 6) + (byte ? 32 : 0);
           dst = store ? memory.base : dataReg;
           operand = store ? dataReg : memory.base;
           offset = memory.offset;

@@ -10,7 +10,7 @@ function load(source: string) {
   const result = compile(source, cpu.encode);
   assert.ok(result.program, result.error?.message);
   const p = result.program;
-  assert.equal(p.words.length, result.locations.length);
+  assert.equal(p.words.length, Math.ceil(result.locations.length / 4));
   cpu.reset();
   assert.equal(cpu.enable_stack(), 1);
   for (const word of p.words) assert.equal(cpu.append(word), 1);
@@ -24,7 +24,7 @@ function run() {
   for (let i=0;i<5000;i++) {
     const status = cpu.step();
     if (status === 12) {
-      assert.equal(cpu.register_sp(), 32768);
+      assert.equal(cpu.register_sp(), 131072);
       assert.equal(cpu.register_f(), 0);
       return;
     }
@@ -43,12 +43,12 @@ test('recursive expression body, source spans, symbol lifetimes and frame chain'
   const result = load(factorial);
   const fn = result.analysis!.functions.get('factorial')!;
   const n = fn.variables[0];
-  assert.equal(n.offset,-1);
+  assert.equal(n.offset,-4);
   assert.equal(result.locations[n.from].line,2);
   assert.equal(result.tokens[0].text,'fn');
-  for (let i=0;i<500 && !(cpu.pc()===n.from && cpu.memory_read(cpu.register_f()-1)===2);i++) assert.equal(cpu.step(),1);
+  for (let i=0;i<500 && !(cpu.pc()===n.from && cpu.memory_read(cpu.register_f()-4)===2);i++) assert.equal(cpu.step(),1);
   const parent = cpu.memory_read(cpu.register_f());
-  assert.equal(cpu.memory_read(parent-1),3);
+  assert.equal(cpu.memory_read(parent-4),3);
   run();
   assert.equal(cpu.memory_read(1000),120);
 });
@@ -58,7 +58,7 @@ test('explicit returns, mutable variables, pointer arithmetic, large constants a
     return a + 2*b + 3*c + 4*d + foo(0,0,0,0,e);
   }
   fn main() {
-    let p = 1000 as *uint;
+    let p = 4000 as *uint;
     let i = 0;
     while i < 4 { *(p + i) = i; i = i + 1; }
     *p = foo(1,2,3,4,5);
@@ -68,7 +68,7 @@ test('explicit returns, mutable variables, pointer arithmetic, large constants a
     *(p+3) = (20 % 7) + ((false && (1/0 == 1)) as uint);
   }`);
   run();
-  assert.deepEqual([1000,1001,1002,1003].map(a=>cpu.memory_read(a)>>>0),[35,4294967295,2,6]);
+  assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)>>>0),[35,4294967295,2,6]);
 });
 test('automatic IO, ignored switch interrupt and preserving interrupted expression', () => {
   const b = load(`io key: textin = textin(key_int);
@@ -78,7 +78,7 @@ fn key_int() { *display = *key; }
 fn main() { let a = 0; loop { a = a + 1; *(1000 as *uint) = a; } }`);
   const [key,button,display] = b.program!.devices;
   assert.equal(button.handler,undefined);
-  assert.equal(display.address,31710);
+  assert.equal(display.address,126942);
   for (let i=0;i<24;i++) assert.equal(cpu.step(),1);
   const state = () => [cpu.pc(),cpu.register_f(),cpu.register_sp(),cpu.register_s(),cpu.register_a(),cpu.register_b(),cpu.register_c()];
   const before = state();
@@ -101,7 +101,7 @@ test('errors retain earlier stages and never return runnable output', () => {
     ['fn main(){ foo(); }', /Unknown function/],
     ['fn main(){ let x = 0; { let y = x; } x = y; }', /Unknown variable/],
     ['io key: switch = switch(bad); fn bad(x:uint) {} fn main(){}', /no parameters/],
-    ['io out: textout = textout(31744); fn main(){}', /overlap|collid/i],
+    ['io out: textout = textout(126976); fn main(){}', /overlap|collid/i],
   ] as const) {
     const build = compile(source, cpu.encode);
     assert.equal(build.program,undefined);
@@ -131,7 +131,7 @@ test('signed arithmetic, comparison, shifts and canonical casts', () => {
     *(p+6) = (193 as char) as int;
   }`);
   run();
-  assert.deepEqual(Array.from({length:7},(_,i)=>cpu.memory_read(3000+i)|0),[-3,-1,-4,1,-2147483648,1,65]);
+  assert.deepEqual(Array.from({length:7},(_,i)=>cpu.memory_read(3000+i*4)|0),[-3,-1,-4,1,-2147483648,1,65]);
 });
 
 test('statics, ASCII literals, arrays, implicit slice conversion, slicing and string arguments', () => {
@@ -155,7 +155,7 @@ test('statics, ASCII literals, arrays, implicit slice conversion, slicing and st
     }`);
   run();
   const base=b.program!.symbols.get('__VAR_BUF')!;
-  assert.equal(String.fromCharCode(...Array.from({length:10},(_,i)=>cpu.memory_read(base+i))),'ABCDEDE!\n\0');
+  assert.equal(String.fromCharCode(...Array.from({length:10},(_,i)=>cpu.memory_byte(base+i))),'ABCDEDE!\n\0');
 });
 
 test('function pointers in arrays, callbacks across register boundary, slices and arrays returned by value', () => {
@@ -173,11 +173,11 @@ test('function pointers in arrays, callbacks across register boundary, slices an
       let copy = data;
       let view = apply(2, 4, &data, ops[1]);
       *(3000 as *int) = ops[0](view[0]);
-      *(3001 as *int) = copy[0];
-      *(3002 as *int) = data[0];
+      *(3004 as *int) = copy[0];
+      *(3008 as *int) = data[0];
     }`);
   run();
-  assert.deepEqual([3000,3001,3002].map(i=>cpu.memory_read(i)),[15,9,18]);
+  assert.deepEqual([3000,3004,3008].map(i=>cpu.memory_read(i)),[15,9,18]);
 });
 
 test('local repeat array and pointer to array', () => {
@@ -193,15 +193,15 @@ test('heap allocation splits, frees, coalesces in either order, returns null on 
       fn main() {
         let a = alloc(4); let b = alloc(6); let c = alloc(8);
         *a = 5; *b = 6; *c = 7;
-        counter = counter + *a + *b + *c;
+        counter = counter + (*a as uint) + (*b as uint) + (*c as uint);
         ${order}
         let d = alloc(20);
-        *light = d == a && d != null && alloc(0) == null && alloc(31744) == null;
+        *light = d == a && d != null && alloc(0) == null && alloc(126976) == null;
         free(d); free(null);
       }`);
     run();
     assert.equal(cpu.memory_read(result.program!.symbols.get('__VAR_COUNTER')!),106);
-    assert.equal(cpu.device_state(31743),1);
+    assert.equal(cpu.device_state(126975),1);
   }
 });
 test('bad frees and dynamic bounds stop on the compiler fault, not the program exit', () => {
@@ -230,11 +230,11 @@ test('arrays crossing all argument registers are contiguous, passed by value, an
     let a = [10, 3, 20, 30, 40];
     let b = f(a);
     *(3000 as *uint) = b[1];
-    *(3001 as *uint) = a[1];
+    *(3004 as *uint) = a[1];
   }`);
   run();
   assert.equal(cpu.memory_read(3000),100);
-  assert.equal(cpu.memory_read(3001),3);
+  assert.equal(cpu.memory_read(3004),3);
 });
 
 test('interrupt handler shares a static buffer and heap with a diverging main', () => {
@@ -254,8 +254,69 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   for(let i=0;i<6;i++) {
     for(let j=0;j<13;j++) assert.equal(cpu.step(),1);
     cpu.text_stage_clear(); cpu.text_stage_push(65+i);
-    assert.equal(cpu.text_submit(31743),1);
+    assert.equal(cpu.text_submit(126975),1);
     for(let j=0;j<500;j++) assert.equal(cpu.step(),1);
-    assert.equal(cpu.memory_read(addr+1),65+i);
+    assert.equal(cpu.memory_byte(addr+1),65+i);
   }
+});
+
+test('little-endian byte packing, sizeof, truncation and scaled pointers', () => {
+  load(`fn main() {
+    let buf = alloc(4);
+    *(buf + 0) = 0x11;
+    *(buf + 1) = 0x22;
+    *(buf + 2) = 0x33;
+    *(buf + 3) = 0x44;
+    let word = *(buf as *uint);
+    let p = 4000 as *uint;
+    *p = word;
+    *(p+1) = sizeof([byte; 5]) + sizeof(char) + sizeof(bool) + sizeof(uint) + sizeof(*byte) + sizeof(*[byte]);
+    *(p+2) = ((word >> 8) as byte) as uint;
+    let x: byte = 255;
+    *(p+3) = (x + 2) as uint;
+    free(buf);
+  }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[0x44332211,23,34,1]);
+  assert.match(compile('fn main(){ let x: byte = 256; }',cpu.encode).error!.message,/out of range/);
+});
+
+test('a pointer cast does not realign an unaligned heap address', () => {
+  load('fn main(){ let buf = alloc(16); let p = (buf + 1) as *uint; *p = 42; }');
+  for (let i=0;i<500;i++) {
+    const pc = cpu.pc();
+    const status = cpu.step();
+    if (status === 1) continue;
+    assert.equal(status,13);
+    assert.equal(cpu.pc(),pc);
+    assert.equal(cpu.register_c()%4,1);
+    assert.equal(cpu.memory_byte(cpu.register_c()),0);
+    return;
+  }
+  assert.fail('expected an alignment fault');
+});
+
+test('packed nested arrays, byte arguments, slice length and aligned heap blocks', () => {
+  const b = load(`static values: [[byte; 3]; 2] = [[0,1,2],[3,4,5]];
+    static flags: [bool; 3] = [true,false,true];
+    static n: uint = sizeof([char; 5]);
+    fn copy(a: [byte; 3], x: byte, y: byte, z: byte): [byte; 3] {
+      a[2] = x+y+z;
+      a
+    }
+    fn main() {
+      let a = alloc(1);
+      let b = alloc(5);
+      *(b as *uint) = n;
+      values[1] = copy(values[1], 1, 2, 6);
+      let s = &values[1][1..];
+      *(4000 as *uint) = s.len + (s[1] as uint) + *(b as *uint);
+      free(a);
+      free(b);
+    }`);
+  run();
+  const addr = b.program!.symbols.get('__VAR_VALUES')!;
+  assert.deepEqual(Array.from({length:6},(_,i)=>cpu.memory_byte(addr+i)),[0,1,2,3,4,9]);
+  assert.equal(cpu.memory_read(b.program!.symbols.get('__VAR_FLAGS')!),0x10001);
+  assert.equal(cpu.memory_read(4000),16);
 });

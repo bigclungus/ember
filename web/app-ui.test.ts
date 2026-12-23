@@ -130,17 +130,17 @@ test('HALT is shown in the inspector and stops Step and Run until reset', async 
   get('program').value = 'MOV A, 1\nHALT\nMOV A, 99';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
-  get('address').value = '1';
+  get('address').value = '4';
   get('tab-debugger').click();
   get('memory-jump').dispatchEvent(new Event('submit'));
-  assert.equal(get('selected-address').textContent, '1');
+  assert.equal(get('selected-address').textContent, '4');
   assert.equal(get('selected-dec').textContent, '31');
   assert.equal(get('selected-asm').textContent, 'HALT');
   get('step').click();
   get('step').click();
   assert.equal(get('status').textContent, 'Program halted. Load / reset to run again.');
   assert.equal(get('a').textContent, '1');
-  assert.equal(get('pc').textContent, '1');
+  assert.equal(get('pc').textContent, '4');
   assert.equal(get('step').disabled, true);
   assert.equal(get('run').disabled, true);
   get('load').click();
@@ -160,13 +160,13 @@ test('device controls update from the running WASM session', async () => {
 @io:textin keys, 102
 @io:textout screen, 103, 2
 MOV A, toggle
-MOV B, [A]
+MOV B, byte [A]
 MOV C, light
-MOV [C], B
+MOV byte [C], B
 MOV A, keys
-MOV B, [A]
+MOV B, byte [A]
 MOV C, screen
-MOV [C], B`;
+MOV byte [C], B`;
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   const [toggle, light, keys, screen] = get('devices').children;
@@ -187,22 +187,22 @@ MOV [C], B`;
 test('stepping each expanded word keeps the correct gutter row and inspector', async () => {
   values.clear();
   const { get } = await page();
-  get('program').value = '@conf:stack\nmov f, 123\n@asm:push d, e, f\nmov e, [sp + 1]\n@asm:pop f, e, d';
+  get('program').value = '@conf:stack\nmov f, 123\n@asm:push d, e, f\nmov e, [sp + 4]\n@asm:pop f, e, d';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   get('instruction-numbers').checked = true;
   get('instruction-numbers').dispatchEvent(new Event('change'));
   get('tab-debugger').click();
-  get('address').value = '4';
+  get('address').value = '16';
   get('memory-jump').dispatchEvent(new Event('submit'));
   for (let i = 1; i <= 3; i++) {
     get('step').click();
     const row = get('gutter').children[2];
-    assert.equal(row.textContent, '1–3');
+    assert.equal(row.textContent, '4–12');
     assert.equal(row.className, 'active');
-    assert.equal(get('pc').textContent, String(i));
+    assert.equal(get('pc').textContent, String(i*4));
     assert.equal(get('f').textContent, '123');
-    assert.match(get('selected-asm').textContent, /MOV E, \[SP \+ 1\]/);
+    assert.match(get('selected-asm').textContent, /MOV E, \[SP \+ 4\]/);
   }
   get('step').click();
   assert.equal(get('gutter').children[3].className, 'active');
@@ -220,10 +220,10 @@ test('gutter switches between source lines and addresses without resetting the C
   const message = get('status').textContent;
   get('instruction-numbers').checked = true;
   get('instruction-numbers').dispatchEvent(new Event('change'));
-  assert.deepEqual(labels(), ['','','','0','1','','100–102','']);
+  assert.deepEqual(labels(), ['','','','0','4','','100–108','']);
   assert.equal(get('gutter').children[4].className, 'active');
   assert.equal(get('status').textContent, message);
-  assert.equal(get('pc').textContent, '1');
+  assert.equal(get('pc').textContent, '4');
   assert.equal(get('a').textContent, '7');
   get('step').click();
   assert.match(get('status').textContent, /halted/);
@@ -251,7 +251,7 @@ test('memory navigation, formats, write flashes and stack tracking share a live 
 mov a, 72
 push a
 mov [buf], a
-mov b, [keys]
+mov b, byte [keys]
 halt
 #2048
 buf: @asm:data 72, 10, 0`;
@@ -272,19 +272,19 @@ buf: @asm:data 72, 10, 0`;
     return get('memory-space').children.flatMap(row => row.children.slice(1));
   }
   const cell = (n: number) => cells().find(c => c.attributes['data-address'] === String(n))!;
-  assert.equal(cell(2049).textContent, '\\n');
-  assert.equal(cell(2050).textContent, '\\0');
-  cell(2049).click();
+  assert.equal(cell(2052).textContent, '\\n');
+  assert.equal(cell(2056).textContent, '\\0');
+  cell(2052).click();
   assert.equal(get('selected-dec').textContent, '10');
-  jump('32768');
-  assert.match(get('memory-error').textContent, /32767/);
-  assert.equal(get('selected-address').textContent, '2049');
+  jump('131072');
+  assert.match(get('memory-error').textContent, /131071/);
+  assert.equal(get('selected-address').textContent, '2052');
   get('step').click();
   get('step').click();
   get('tab-stack').click();
   assert.equal(get('panel-reference').hidden, true);
   assert.equal(get('panel-debugger').hidden, false);
-  assert.equal(get('selected-address').textContent, '32767');
+  assert.equal(get('selected-address').textContent, '131068');
   assert.equal(get('selected-dec').textContent, '72');
   assert.match(get('stack-status').textContent, /1 of 1024/);
   get('tab-memory').click();
@@ -299,6 +299,8 @@ buf: @asm:data 72, 10, 0`;
   get('step').click();
   assert.equal(get('b').textContent, '89');
   assert.equal(get('selected-dec').textContent, '0');
+  get('memory-width').value = 'word';
+  get('memory-width').dispatchEvent(new Event('change'));
   get('memory-follow').checked = true;
   get('memory-follow').dispatchEvent(new Event('change'));
   assert.equal(get('selected-asm').textContent, 'HALT');

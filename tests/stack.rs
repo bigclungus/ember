@@ -11,19 +11,19 @@ fn stack_lifo_aliases_and_snapshots() {
     let c = Cpu { a: 12, b: 34, s: 7, pc: 10, ..stack() };
     let a = Push { reg: Register::A }.execute(&c).unwrap();
     let b = Push { reg: Register::B }.execute(&a).unwrap();
-    assert_eq!((c.sp, c.memory.read(STACK_TOP - 1)), (STACK_TOP, Ok(0)));
-    assert_eq!((a.sp, a.memory.read(STACK_TOP - 1)), (STACK_TOP - 1, Ok(12)));
+    assert_eq!((c.sp, c.memory.read(STACK_TOP - 4)), (STACK_TOP, Ok(0)));
+    assert_eq!((a.sp, a.memory.read(STACK_TOP - 4)), (STACK_TOP - 4, Ok(12)));
     let popped = Pop { reg: Register::S }.execute(&b).unwrap();
-    assert_eq!((popped.s, popped.sp, popped.pc), (34, STACK_TOP - 1, 13));
+    assert_eq!((popped.s, popped.sp, popped.pc), (34, STACK_TOP - 4, 22));
     let popped = Pop { reg: Register::C }.execute(&popped).unwrap();
     assert_eq!((popped.c, popped.sp), (12, STACK_TOP));
     let pushed_sp = Push { reg: Register::SP }.execute(&c).unwrap();
-    assert_eq!(pushed_sp.memory.read(STACK_TOP - 1), Ok(STACK_TOP));
+    assert_eq!(pushed_sp.memory.read(STACK_TOP - 4), Ok(STACK_TOP));
     let popped_sp = Pop { reg: Register::SP }.execute(&pushed_sp).unwrap();
     assert_eq!(popped_sp.sp, STACK_TOP);
     let pushed_pc = Push { reg: Register::PC }.execute(&c).unwrap();
     let popped_pc = Pop { reg: Register::PC }.execute(&pushed_pc).unwrap();
-    assert_eq!(popped_pc.pc, 11);
+    assert_eq!(popped_pc.pc, 14);
     let mut corrupt = pushed_sp.clone();
     corrupt.memory.write(corrupt.sp, 2).unwrap();
     let corrupt = Pop { reg: Register::SP }.execute(&corrupt).unwrap();
@@ -58,7 +58,7 @@ fn boundaries_and_device_collision() {
     assert!(!c.memory.map_device(STACK_BOTTOM, Device::Lamp(false)));
     assert!(c.memory.map_device(STACK_BOTTOM - 1, Device::Lamp(false)));
     let mut c = Cpu::default();
-    assert!(c.memory.map_device(STACK_TOP - 1, Device::Switch(false)));
+    assert!(c.memory.map_device(STACK_TOP - 4, Device::Switch(false)));
     let before = c.clone();
     assert!(!c.enable_stack());
     assert_eq!(c, before);
@@ -66,15 +66,15 @@ fn boundaries_and_device_collision() {
 
 #[test]
 fn nested_calls_and_invalid_returns_are_atomic() {
-    let c = Cpu { pc: 3, s: 0xaa, ..stack() };
-    let c = Call { target: 10 }.execute(&c).unwrap();
-    assert_eq!((c.pc, c.sp, c.s, c.memory.read(c.sp)), (10, STACK_TOP - 1, 0xaa, Ok(4)));
+    let c = Cpu { pc: 0, s: 0xaa, ..stack() };
+    let c = Call { target: 12 }.execute(&c).unwrap();
+    assert_eq!((c.pc, c.sp, c.s, c.memory.read(c.sp)), (12, STACK_TOP - 4, 0xaa, Ok(4)));
     let c = Call { target: 20 }.execute(&c).unwrap();
     let c = Ret.execute(&c).unwrap();
-    assert_eq!((c.pc, c.sp, c.s), (11, STACK_TOP - 1, 0xaa));
+    assert_eq!((c.pc, c.sp, c.s), (16, STACK_TOP - 4, 0xaa));
     let mut c = Ret.execute(&c).unwrap();
     assert_eq!((c.pc, c.sp), (4, STACK_TOP));
-    c.sp -= 1;
+    c.sp -= 4;
     c.memory.write(c.sp, STACK_TOP).unwrap();
     let before = c.clone();
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::InvalidReturnAddress(STACK_TOP)));
@@ -133,21 +133,21 @@ fn extended_registers_encoding_and_pc_semantics() {
             .execute(&c)
             .unwrap()
             .pc,
-        11
+        14
     );
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::Move, dst: PC, src: Operand::Register(SP) }
             .execute(&c)
             .unwrap()
             .pc,
-        6
+        9
     );
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::Add, dst: PC, src: Operand::Register(A) }
             .execute(&c)
             .unwrap()
             .pc,
-        18
+        21
     );
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::Move, dst: SP, src: Operand::Register(PC) }
@@ -157,7 +157,7 @@ fn extended_registers_encoding_and_pc_semantics() {
         7
     );
     assert_eq!(
-        EncodedInstruction::Binary { op: Operation::Move, dst: PC, src: Operand::Immediate(Word::MAX) }
+        EncodedInstruction::Binary { op: Operation::Move, dst: PC, src: Operand::Immediate(Word::MAX - 3) }
             .execute(&c)
             .unwrap()
             .pc,

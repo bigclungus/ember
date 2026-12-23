@@ -36,11 +36,11 @@ fn multiply_divide_results_faults_and_flags() {
     let result = EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(B) }
         .execute(&cpu)
         .unwrap();
-    assert_eq!((result.a, result.s, result.pc), (84, 0x81, 10));
+    assert_eq!((result.a, result.s, result.pc), (84, 0x81, 13));
     let result = EncodedInstruction::Binary { op: Operation::Divide, dst: A, src: Operand::Register(B) }
         .execute(&cpu)
         .unwrap();
-    assert_eq!((result.a, result.s, result.pc), (5, 0x81, 10));
+    assert_eq!((result.a, result.s, result.pc), (5, 0x81, 13));
     let result = EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(A) }
         .execute(&cpu)
         .unwrap();
@@ -53,7 +53,7 @@ fn multiply_divide_results_faults_and_flags() {
     let next = (EncodedInstruction::Binary { op: Operation::Multiply, dst: A, src: Operand::Register(B) })
         .execute(&overflow)
         .unwrap();
-    assert_eq!((next.a, next.b, next.s, next.pc), (u32::MAX - 1, 2, 0x83, 10));
+    assert_eq!((next.a, next.b, next.s, next.pc), (u32::MAX - 1, 2, 0x83, 13));
     assert_eq!(overflow.s, 0x81);
     let zero = Cpu { b: 0, ..cpu.clone() };
     assert_eq!(
@@ -80,7 +80,7 @@ fn multiply_divide_results_faults_and_flags() {
             .execute(&pc)
             .unwrap()
             .pc,
-        6
+        9
     );
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::Multiply, dst: SP, src: Operand::Register(PC) }
@@ -103,7 +103,7 @@ fn shifts_rotates_cover_edges_and_special_registers() {
             (27, cpu.a.rotate_right(count)),
         ] {
             let next = binary(opcode, A, B).execute(&cpu).unwrap();
-            assert_eq!((next.a, next.s, next.pc), (expected, 0x83, 8), "opcode {opcode}, count {count}");
+            assert_eq!((next.a, next.s, next.pc), (expected, 0x83, 11), "opcode {opcode}, count {count}");
         }
     }
     let cpu = Cpu { a: 1, s: 3, pc: 7, sp: 33, ..Cpu::default() };
@@ -126,7 +126,7 @@ fn shifts_rotates_cover_edges_and_special_registers() {
             .execute(&cpu)
             .unwrap()
             .pc,
-        4
+        7
     );
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::ShiftLeft, dst: A, src: Operand::Register(A) }

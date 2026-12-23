@@ -1,15 +1,14 @@
 import { readSetting, writeSetting } from './program-storage.js';
 import { disassemble, type Device, type Program } from './assembler.js';
-import type { Cpu } from './cpu.js';
+import { MEMORY_BYTES as TOP, STACK_BOTTOM as BOTTOM, type Cpu } from './cpu.js';
 
-const TOP = 32768, BOTTOM = TOP - 1024;
 type View = 'memory' | 'stack';
 const formats = ['DEC', 'HEX', 'ASCII', 'ASM'] as const;
 type Format = typeof formats[number];
 
-export function formatWord(word: number, format: Format, cpu: Cpu): string {
+export function formatWord(word: number, format: Format, cpu: Cpu, width = 4): string {
   switch (format) {
-    case 'HEX': return word.toString(16).toUpperCase().padStart(8, '0');
+    case 'HEX': return word.toString(16).toUpperCase().padStart(width*2, '0');
     case 'ASCII':
       if (word === 0) return '\\0';
       if (word === 10) return '\\n';
@@ -43,18 +42,30 @@ export function createDebugger(cpu: Cpu) {
   const flashUntil = new Float64Array(TOP);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  // Device state accessors also expose write-only outputs. memory_read peeks
+  // Device state accessors also expose write-only outputs. memory_byte peeks
   // at text input without acknowledging it or affecting pending interrupts.
-  function read(address: number): number {
+  function readByte(address: number): number {
     switch (devices.get(address)?.kind) {
       case 'lamp': return cpu.device_state(address);
       case 'textout': return cpu.text_byte(address, 0);
-      default: return cpu.memory_read(address) >>> 0;
+      default: return cpu.memory_byte(address) >>> 0;
     }
   }
 
-  function inspect(address: number) {
-    const word = read(address);
+  function isDevice(address: number, width: number) {
+    for (let i=0;i<width;i++) if (devices.has(address+i)) return true;
+    return false;
+  }
+
+  function read(address: number, width: number) {
+    if (width === 1) return readByte(address);
+    if (!isDevice(address,width)) return cpu.memory_read(address) >>> 0;
+    // A synthetic preview of four lanes. CPU word access across I/O faults.
+    return (readByte(address) | readByte(address+1)<<8 | readByte(address+2)<<16 | readByte(address+3)<<24) >>> 0;
+  }
+
+  function inspect(address: number, width: number) {
+    const word = read(address,width);
     text(element('selected-address'), String(address));
     const device = devices.get(address);
     let info = names.get(address)?.join(', ') ?? '';
@@ -64,11 +75,12 @@ export function createDebugger(cpu: Cpu) {
       const direction = device.kind === 'lamp' || device.kind === 'textout' ? 'write only' : 'read only';
       info = `${label} · ${device.kind} · ${direction}`;
     }
+    if (width === 4 && isDevice(address,width)) info = 'I/O preview · use byte access';
     if (address === (cpu.pc() >>> 0)) info = info ? 'PC · ' + info : 'PC';
     if (program?.stackEnabled && address === (cpu.register_sp() >>> 0)) info = info ? 'SP · ' + info : 'SP';
     text(element('selected-info'), info);
     for (const mode of formats) {
-      text(element('selected-' + mode.toLowerCase()), formatWord(word, mode, cpu));
+      text(element('selected-' + mode.toLowerCase()), mode === 'ASM' && (width === 1 || isDevice(address,width)) ? '·' : formatWord(word, mode, cpu,width));
     }
   }
 
@@ -81,6 +93,8 @@ export function createDebugger(cpu: Cpu) {
     const header = element(id + '-header');
     const space = element(id + '-space');
     const format = element<HTMLSelectElement>(id + '-format');
+    const units = stack ? undefined : element<HTMLSelectElement>('memory-width');
+    let stride = 4;
     const rows = element<HTMLSelectElement>(id + '-rows');
     const follow = element<HTMLInputElement>(id + '-follow');
     const input = element<HTMLInputElement>(stack ? 'stack-address' : 'address');
@@ -91,7 +105,7 @@ export function createDebugger(cpu: Cpu) {
       if (saved && Array.from(rows.options).some(o => o.value === saved)) rows.value = saved;
     } catch { /* Auto sizing works without storage. */ }
 
-    let selected = stack ? TOP - 1 : 0;
+    let selected = stack ? TOP - 4 : 0;
     let columns = 0, count = 0, height = 0;
     let first = -1;
     let cells: HTMLButtonElement[] = [];
@@ -109,11 +123,14 @@ export function createDebugger(cpu: Cpu) {
       const room = window.innerHeight - controls - (width < 375 ? 245 : 225) - (pane.offsetTop || 0) + 32;
       const auto = Math.max(3, Math.min(32, Math.floor(room / size) - 1));
       const nextCount = Number(rows.value) || auto;
-      const cellWidth = format.value === 'ASM' ? 185 : format.value === 'ASCII' ? 48 : 88;
+      const step = units?.value === 'byte' ? 1 : 4;
+      const cellWidth = format.value === 'ASM' ? 185 : format.value === 'ASCII' || step === 1 ? 48 : 88;
       const nextColumns = stack ? 1 : width >= 60 + cellWidth * 4 ? 4 : width >= 60 + cellWidth * 2 ? 2 : 1;
-      if (nextColumns === columns && count === nextCount && height === size) return;
-      const oldTop = height ? Math.floor(grid.scrollTop / height) * columns : 0;
-      const keepSelected = selected >= start + oldTop && selected < start + oldTop + columns * count;
+      if (stride === step && nextColumns === columns && count === nextCount && height === size) return;
+      const oldTop = height ? Math.floor(grid.scrollTop / height) * columns * stride : 0;
+      const keepSelected = selected >= start + oldTop && selected < start + oldTop + columns * count * stride;
+      stride = step;
+      selected -= selected % stride;
       columns = nextColumns;
       count = nextCount;
       height = size;
@@ -121,23 +138,23 @@ export function createDebugger(cpu: Cpu) {
       grid.style.setProperty('--columns', String(columns));
       grid.style.setProperty('--row-height', height + 'px');
       grid.style.height = ((count + 1) * height + 2) + 'px';
-      space.style.height = ((TOP - start) / columns * height) + 'px';
+      space.style.height = ((TOP - start) / columns / stride * height) + 'px';
       header.replaceChildren();
-      const titles = stack ? ['Address', 'Word'] : ['Address', ...Array.from({ length: columns }, (_, i) => '+' + i)];
+      const titles = stack ? ['Address', 'Word'] : ['Address', ...Array.from({ length: columns }, (_, i) => '+' + i*stride)];
       for (const label of titles) {
         const item = document.createElement('span');
         item.textContent = label;
         header.append(item);
       }
-      grid.scrollTop = Math.floor(oldTop / columns) * height;
+      grid.scrollTop = Math.floor(oldTop / columns / stride) * height;
       if (keepSelected) reveal(selected, false);
     }
 
     function reveal(address: number, center: boolean) {
-      const top = Math.floor((address - start) / columns) * height;
+      const top = Math.floor((address - start) / columns / stride) * height;
       // Keep as many occupied words as possible in view when following SP.
       if (stack && follow.checked) {
-        grid.scrollTop = Math.min(top, (TOP - start - count) * height);
+        grid.scrollTop = Math.min(top, ((TOP - start)/stride - count) * height);
       } else if (center || top < grid.scrollTop || top + height > grid.scrollTop + count * height) {
         grid.scrollTop = Math.max(0, top - Math.floor(count / 2) * height);
       }
@@ -157,20 +174,20 @@ export function createDebugger(cpu: Cpu) {
     function paint() {
       if (!visible() || !height || grid.hidden) return;
       const head = Math.floor(grid.scrollTop / height);
-      const base = start + head * columns;
+      const base = start + head * columns * stride;
       if (first !== head) {
         first = head;
         cells = [];
         space.replaceChildren();
-        for (let i = 0; i <= count && base + i * columns < TOP; i++) {
+        for (let i = 0; i <= count && base + i * columns * stride < TOP; i++) {
           const row = document.createElement('div');
           row.className = 'word-row';
           row.style.top = (head + i) * height + 'px';
           const label = document.createElement('span');
-          label.textContent = String(base + i * columns);
+          label.textContent = String(base + i * columns * stride);
           row.append(label);
           for (let j = 0; j < columns; j++) {
-            const address = base + i * columns + j;
+            const address = base + i * columns * stride + j*stride;
             const cell = document.createElement('button');
             cell.type = 'button';
             cell.tabIndex = -1;
@@ -186,19 +203,21 @@ export function createDebugger(cpu: Cpu) {
       const now = performance.now();
       let expiry = Infinity;
       for (const [i, cell] of cells.entries()) {
-        const a = base + i;
-        const value = formatWord(read(a), format.value as Format, cpu);
+        const a = base + i*stride;
+        const value = formatWord(read(a,stride), format.value as Format, cpu,stride);
         const reserved = !!program?.stackEnabled && a >= BOTTOM;
         const occupied = reserved && sp >= BOTTOM && a >= sp;
         const classes = ['word'];
-        if (devices.has(a)) classes.push('io');
+        if (isDevice(a,stride)) classes.push('io');
         if (reserved) classes.push(occupied ? 'occupied' : 'reserved');
         if (a === pc) classes.push('pc');
         if (reserved && a === sp) classes.push('sp');
         if (a === selected) classes.push('selected');
-        if (now < flashUntil[a]) {
+        let until = flashUntil[a];
+        for (let j=1;j<stride;j++) until = Math.max(until,flashUntil[a+j]);
+        if (now < until) {
           classes.push('written');
-          expiry = Math.min(expiry, flashUntil[a]);
+          expiry = Math.min(expiry, until);
         }
         const style = classes.join(' ');
         if (cell.className !== style) cell.className = style;
@@ -209,7 +228,7 @@ export function createDebugger(cpu: Cpu) {
           cell.setAttribute('aria-label', title);
         }
       }
-      inspect(selected);
+      inspect(selected,stride);
       if (expiry < Infinity && timer === undefined) {
         timer = setTimeout(() => { timer = undefined; refresh(); }, Math.ceil(expiry - now));
       }
@@ -221,14 +240,14 @@ export function createDebugger(cpu: Cpu) {
         const sp = pointer();
         grid.hidden = !program?.stackEnabled;
         const message = grid.hidden ? 'Enable the stack with @conf:stack.'
-          : sp < BOTTOM || sp > TOP ? `Invalid SP (${sp}). Expected ${BOTTOM} to ${TOP}.`
-          : `${sp === TOP ? 'Empty' : sp === BOTTOM ? 'Full' : (TOP - sp) + ' of 1024 words'} · ${BOTTOM} to ${TOP - 1} · grows down`;
+          : sp < BOTTOM || sp > TOP || sp%4 ? `Invalid SP (${sp}). Expected ${BOTTOM} to ${TOP}.`
+          : `${sp === TOP ? 'Empty' : sp === BOTTOM ? 'Full' : (TOP - sp)/4 + ' of 1024 words'} · ${BOTTOM} to ${TOP - 1} · grows down`;
         text(element('stack-status'), message);
         if (grid.hidden) return;
       }
       layout();
       if (follow.checked) {
-        const a = stack && pointer() === TOP ? TOP - 1 : pointer();
+        const a = stack && pointer() === TOP ? TOP - 4 : pointer();
         if (inRange(a)) {
           selected = a;
           reveal(a, false);
@@ -249,10 +268,26 @@ export function createDebugger(cpu: Cpu) {
         error.textContent = `Enter a label or address from ${start} to ${TOP - 1}.`;
         return;
       }
+      if (address % stride) {
+        if (!units) { error.textContent = 'Stack words start on multiples of four.'; return; }
+        units.value = 'byte';
+        if (format.value === 'ASM') format.value = 'HEX';
+        layout();
+      }
       select(address, true);
     });
     follow.addEventListener('change', draw);
-    format.addEventListener('change', () => { pendingJump = true; draw(); });
+    format.addEventListener('change', () => {
+      if (units && format.value === 'ASM') units.value = 'word';
+      if (units && format.value === 'ASCII') units.value = 'byte';
+      pendingJump = true;
+      draw();
+    });
+    units?.addEventListener('change', () => {
+      if (units.value === 'byte' && format.value === 'ASM') format.value = 'HEX';
+      pendingJump = true;
+      draw();
+    });
     rows.addEventListener('change', () => {
       try { writeSetting(window.localStorage, key, rows.value); } catch { /* Session only. */ }
       draw();
@@ -261,17 +296,17 @@ export function createDebugger(cpu: Cpu) {
     grid.addEventListener('keydown', e => {
       const steps: Record<string, number> = {
         ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns,
-        PageDown: count * columns, PageUp: -count * columns, Home: start - selected, End: TOP - 1 - selected,
+        PageDown: count * columns, PageUp: -count * columns, Home: -TOP, End: TOP,
       };
       if (!Object.hasOwn(steps, e.key)) return;
       e.preventDefault();
-      select(Math.max(start, Math.min(TOP - 1, selected + steps[e.key])));
+      select(Math.max(start, Math.min(TOP - stride, selected + steps[e.key]*stride)));
       grid.focus({ preventScroll: true });
     });
     return {
       draw,
       reset() {
-        selected = stack ? TOP - 1 : 0;
+        selected = stack ? TOP - 4 : 0;
         pendingJump = true;
         error.textContent = input.value = '';
       },

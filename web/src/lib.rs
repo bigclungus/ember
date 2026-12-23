@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the EmberCPU library.
 use std::cell::RefCell;
-use ember_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_WORDS, STACK_BOTTOM};
+use ember_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_BYTES, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -13,36 +13,47 @@ struct Session {
 impl Session {
     // Run renders every 256 steps. Even an interrupt writes at most two words.
     fn note_write(&mut self, address: Word) {
-        if self.writes.len() == 512 { self.writes.clear(); }
+        if self.writes.len() == 2048 { self.writes.clear(); }
         self.writes.push(address);
     }
 
+    fn note_word(&mut self, address: Word) {
+        for lane in 0..4 { self.note_write(address + lane); }
+    }
+
     fn append(&mut self, word: Word) -> bool {
-        if self.length >= MEMORY_WORDS || (self.cpu.stack_enabled() && self.length >= STACK_BOTTOM as usize) { return false; }
+        if self.length >= MEMORY_BYTES || (self.cpu.stack_enabled() && self.length >= STACK_BOTTOM as usize) { return false; }
         self.cpu.memory.write(self.length as Word, word).unwrap();
-        self.length += 1;
+        self.length += 4;
         true
     }
 
     // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 12 = halted.
     fn step(&mut self) -> u32 {
         if self.cpu.halted { return 12; }
+        if self.cpu.pc & 3 != 0 { return 13; }
         if self.cpu.pc as usize >= self.length { return 0; }
         match self.cpu.service_interrupt() {
             Ok(true) => {
-                self.note_write(self.cpu.sp + 1);
-                self.note_write(self.cpu.sp);
+                self.note_word(self.cpu.sp + 4);
+                self.note_word(self.cpu.sp);
                 return 1;
             }
             Ok(false) => {},
             Err(error) => return error_code(error),
         }
-        let mut candidate = self.cpu.clone();
-        let Ok(word) = candidate.memory.read_consuming(candidate.pc) else { return 3; };
+        let candidate = &self.cpu;
+        let Ok(word) = candidate.memory.read(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
-        match instruction.execute(&candidate) {
+        match instruction.execute(candidate) {
             Ok(next) => {
-                if let Some(address) = instruction.written_address(&candidate) { self.note_write(address); }
+                if let Some(address) = instruction.written_address(candidate) {
+                    if matches!(instruction, EncodedInstruction::StoreByte(_) | EncodedInstruction::StoreByteDirect { .. }) {
+                        self.note_write(address);
+                    } else {
+                        self.note_word(address);
+                    }
+                }
                 self.cpu = next;
                 if self.cpu.halted { 12 } else { 1 }
             }
@@ -53,6 +64,7 @@ impl Session {
 
 fn error_code(error: InstructionExecutionError) -> u32 {
     match error {
+        InstructionExecutionError::Unaligned(_) => 13,
         InstructionExecutionError::MemoryAccess(_) => 3,
         InstructionExecutionError::StackDisabled => 5,
         InstructionExecutionError::StackOverflow => 6,
@@ -67,12 +79,12 @@ fn error_code(error: InstructionExecutionError) -> u32 {
 // Reject out-of-range fields before packing. The same decoder used by step()
 // validates register numbers, allowed opcodes and reserved bits.
 fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Word {
-    if op > 255 || dst > 15 || (!(6..=7).contains(&op) && offset != 0) { return 0; }
+    if op > 255 || dst > 15 || (!matches!(op, 6 | 7 | 38 | 39) && offset != 0) { return 0; }
     let word = match op {
-        9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_WORDS as Word => op | operand << 8,
-        36 | 37 if operand < MEMORY_WORDS as Word => op | dst << 8 | operand << 12,
+        9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_BYTES as Word => op | operand << 8,
+        36 | 37 | 40 | 41 if operand < MEMORY_BYTES as Word => op | dst << 8 | operand << 12,
         2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
-        3..=8 | 12..=14 | 22..=27 if operand < 16 && i16::try_from(offset).is_ok() =>
+        3..=8 | 12..=14 | 22..=27 | 38 | 39 if operand < 16 && i16::try_from(offset).is_ok() =>
             op | dst << 8 | operand << 12 | (offset as Word) << 16,
         18 | 19 if operand == 0 => op | dst << 8,
         1 | 21 | 28..=31 if dst == 0 && operand == 0 => op,
@@ -125,6 +137,10 @@ pub extern "C" fn take_write() -> i32 {
 // The UI validates addresses before calling this; invalid addresses read as zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
+#[unsafe(no_mangle)]
+pub extern "C" fn memory_byte(address: Word) -> Word {
+    SESSION.with(|s| s.borrow().cpu.memory.read_byte(address).unwrap_or(0))
+}
 // Devices are added only after the complete program (including gaps) has been loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
@@ -185,41 +201,41 @@ mod tests {
         let mut s = Session::default();
         assert!(s.cpu.enable_stack());
         assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
-        assert!(s.cpu.memory.set_interrupt_handler(100, 1));
+        assert!(s.cpu.memory.set_interrupt_handler(100, 4));
         assert!(s.append(28)); // enableint
         assert!(s.append(encode_instruction(37, 0, 100, 0))); // mov [100], a
         assert_eq!(s.step(), 1);
         assert!(s.writes.is_empty());
         assert!(s.cpu.memory.set_switch(100, true));
         assert_eq!(s.step(), 1);
-        assert_eq!(s.writes, [32767, 32766]);
+        assert_eq!(s.writes, [131068, 131069, 131070, 131071, 131064, 131065, 131066, 131067]);
         assert_eq!(s.step(), 3);
-        assert_eq!(s.writes, [32767, 32766]);
+        assert_eq!(s.writes, [131068, 131069, 131070, 131071, 131064, 131065, 131066, 131067]);
     }
     #[test]
     fn devices_route_reads_writes_faults_and_reset() {
         let mut s = Session::default();
-        // mov a, 100; mov b, 7; mov [a], b; mov a, 101; mov c, [a]
-        for (op, dst, arg) in [(2,0,100), (2,1,7), (7,0,1), (2,0,101), (6,2,0)] {
+        // mov a, 100; mov b, 7; mov byte [a], b; mov a, 101; mov c, byte [a]
+        for (op, dst, arg) in [(2,0,100), (2,1,7), (39,0,1), (2,0,101), (38,2,0)] {
             assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
         assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
         assert!(!s.cpu.memory.map_device(100, Device::Switch(false)));
-        assert!(!s.cpu.memory.map_device(MEMORY_WORDS as u32, Device::Lamp(false)));
+        assert!(!s.cpu.memory.map_device(MEMORY_BYTES as u32, Device::Lamp(false)));
         assert!(s.cpu.memory.set_switch(101, true));
         for _ in 0..5 { assert_eq!(s.step(), 1); }
         assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(true)));
-        assert_eq!((s.cpu.c, s.cpu.pc), (1, 5));
+        assert_eq!((s.cpu.c, s.cpu.pc), (1, 20));
         assert_eq!(s.cpu.memory.read(100), Err(ember_cpu::MemoryAccessError { address: 100 }));
-        assert!(s.cpu.memory.write(100, 0).is_ok());
+        assert!(s.cpu.memory.write_byte(100, 0).is_ok());
         assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
-        s.cpu.pc = 4;
+        s.cpu.pc = 16;
         s.cpu.a = 100;
         let before = s.cpu.clone();
         assert_eq!(s.step(), 3);
         assert_eq!(s.cpu, before);
-        s.cpu.pc = 2;
+        s.cpu.pc = 8;
         s.cpu.a = 101;
         let before = s.cpu.clone();
         assert_eq!(s.step(), 3);
@@ -235,12 +251,12 @@ mod tests {
     #[test]
     fn instruction_fetch_obeys_device_read_rules() {
         let mut s = Session::default();
-        assert!(s.append(encode_instruction(9, 0, 1, 0)));
+        assert!(s.append(encode_instruction(9, 0, 4, 0)));
         assert!(s.append(0)); // A loader-created gap inside the loaded image.
         assert!(s.append(encode_instruction(1, 0, 0, 0)));
-        assert!(s.cpu.memory.map_device(1, Device::Lamp(false)));
+        assert!(s.cpu.memory.map_device(5, Device::Lamp(false)));
         assert_eq!(s.step(), 1);
-        assert_eq!(s.cpu.pc, 1);
+        assert_eq!(s.cpu.pc, 4);
         let before = s.cpu.clone();
         assert_eq!(s.step(), 3);
         assert_eq!(s.cpu, before);
@@ -249,15 +265,15 @@ mod tests {
     #[test]
     fn wrapping_arithmetic_continues_and_can_branch_on_overflow() {
         let mut s = Session::default();
-        for (op, dst, arg) in [(2,0,0), (2,1,1), (5,0,1), (15,0,5), (2,2,99), (2,2,42)] {
+        for (op, dst, arg) in [(2,0,0), (2,1,1), (5,0,1), (15,0,20), (2,2,99), (2,2,42)] {
             assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         assert_eq!(s.step(), 1);
         assert_eq!(s.step(), 1);
         assert_eq!(s.step(), 1);
-        assert_eq!((s.cpu.a, s.cpu.s, s.cpu.pc), (Word::MAX, 2, 3));
+        assert_eq!((s.cpu.a, s.cpu.s, s.cpu.pc), (Word::MAX, 2, 12));
         assert_eq!(s.step(), 1);
-        assert_eq!(s.cpu.pc, 5);
+        assert_eq!(s.cpu.pc, 20);
         assert_eq!(s.step(), 1);
         assert_eq!(s.cpu.c, 42);
     }
@@ -270,7 +286,7 @@ mod tests {
             assert!(s.append(word));
         }
         for _ in 0..9 { assert_eq!(s.step(), 1); }
-        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.c, s.cpu.pc), (0, 42, 42, 9));
+        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.c, s.cpu.pc), (0, 42, 42, 36));
         assert_eq!(s.cpu.memory.read(100), Ok(42));
         assert_eq!(s.step(), 0);
     }
@@ -280,12 +296,12 @@ mod tests {
         assert_eq!(encode_instruction(2, 0, 0x40_0000, 0), 0);
         assert_eq!(encode_instruction(3, 9, 0, 0), 0);
         assert_eq!(encode_instruction(3, 0, 9, 0), 0);
-        assert_eq!(encode_instruction(9, 0, MEMORY_WORDS as u32, 0), 0);
+        assert_eq!(encode_instruction(9, 0, MEMORY_BYTES as u32, 0), 0);
         let mut s = Session::default();
         assert!(s.append(0));
         assert_eq!(s.step(), 2);
         s.cpu.memory.write(0, encode_instruction(6, 0, 1, 0)).unwrap();
-        s.cpu.b = MEMORY_WORDS as Word;
+        s.cpu.b = MEMORY_BYTES as Word;
         assert_eq!(s.step(), 3);
         assert_eq!(s.cpu.pc, 0);
     }
@@ -299,25 +315,25 @@ mod tests {
             assert!(s.append(word));
         }
         for _ in 0..5 { assert_eq!(s.step(), 1); }
-        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.pc), (0, 12, 5));
+        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.pc), (0, 12, 20));
     }
     #[test]
     fn inspector_uses_execution_decoder() {
         for (op, dst, arg) in [(1,0,0), (2,2,0xfffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
             assert_eq!(valid_instruction(encode_instruction(op, dst, arg, 0)), 1);
         }
-        for word in [0, 0x101, 3 | (1 << 16), 9 | (32768 << 8)] {
+        for word in [0, 0x101, 3 | (1 << 16), 9 | (131072 << 8)] {
             assert_eq!(valid_instruction(word), 0);
         }
     }
     #[test]
     fn branch_program_uses_status_register() {
         let mut s = Session::default();
-        for (op, dst, arg) in [(2,0,7), (2,1,7), (8,0,1), (10,0,5), (2,2,99), (11,0,7), (9,0,8), (2,2,88), (3,2,3)] {
+        for (op, dst, arg) in [(2,0,7), (2,1,7), (8,0,1), (10,0,20), (2,2,99), (11,0,28), (9,0,32), (2,2,88), (3,2,3)] {
             assert!(s.append(encode_instruction(op, dst, arg, 0)));
         }
         for _ in 0..7 { assert_eq!(s.step(), 1); }
-        assert_eq!((s.cpu.s, s.cpu.c, s.cpu.pc), (1, 1, 9));
+        assert_eq!((s.cpu.s, s.cpu.c, s.cpu.pc), (1, 1, 36));
     }
     #[test]
     fn modified_instructions_are_decoded_at_execution_time_and_capacity_is_bounded() {
@@ -326,7 +342,7 @@ mod tests {
         s.cpu.memory.write(0, encode_instruction(2, 1, 123, 0)).unwrap();
         assert_eq!(s.step(), 1);
         assert_eq!(s.cpu.b, 123);
-        while s.length < MEMORY_WORDS { assert!(s.append(1)); }
+        while s.length < MEMORY_BYTES { assert!(s.append(1)); }
         assert!(!s.append(1));
     }
 }
