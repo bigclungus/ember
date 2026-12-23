@@ -97,6 +97,16 @@ fn main(): () {
   *p = s[0];
   free(buf);
 }</pre>
+            <h3>Lambdas</h3>
+            <p>Lambdas are function pointers. Give the parameters types or let the expected signature supply them. For one parameter, omit the header to use <code>it</code>. The last expression gives the result. Annotate the pointer to specify the return type.</p>
+            <pre>fn apply(x: uint, f: (uint) -&gt; uint): uint { f(x) }
+
+fn main() {
+  let add = { x: uint, y: uint -&gt; x + y };
+  let positive: (uint) -&gt; bool = { it &gt; 0 };
+  let n = apply(5) { x -&gt; x + 1 };
+}</pre>
+            <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and IO. Pass local data explicitly because lambdas cannot capture it.</p>
             <h3>Structs, tuples and enums</h3>
             <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
             <pre>io display: textout = textout(2);

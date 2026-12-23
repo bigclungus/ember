@@ -4,7 +4,7 @@ import { request, Op, metadata } from './toolchain.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
 export interface Span { file?: string; start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
-export type Kind = 'Defer' | 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Construct' | 'Init' | 'Tuple' | 'Switch' | 'Arm' | 'Bind' | 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
+export type Kind = 'Defer' | 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Construct' | 'Init' | 'Tuple' | 'Switch' | 'Arm' | 'Bind' | 'Program' | 'IO' | 'Function' | 'Lambda' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
   'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Field' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
@@ -17,7 +17,7 @@ export interface Tree extends Span {
   typeArgs?: Ty[];
   value?: string;
   field?: Span;
-  form?: Shape['form'];
+  form?: Shape['form'] | 'expression' | 'implicit' | 'trailing';
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, public reason: string) {

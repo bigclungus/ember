@@ -164,6 +164,26 @@ Use `defer v.free();` to call the cleanup method on leaving the enclosing block.
 
 Cleanup is explicit. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
+### Lambdas
+
+A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops, `return` and `defer` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
+
+```ember
+fn apply(n: uint, f: (uint) -> uint): uint { f(n) }
+
+fn main() {
+    let add = { x: uint, y: uint -> x + y };
+    let positive: (uint) -> bool = { it > 0 };
+    let a = apply(3, { x: uint -> x + 1 });
+    let b = apply(3) { x -> x + 1 };
+    let c = apply(3) { it + 1 };
+}
+```
+
+Ember infers the result from the last expression and explicit returns. To specify a result, annotate the function pointer as in `positive`. An expected function type supplies missing parameter types. With exactly one expected parameter, omit the header to use `it`. With none, use `{ -> 42 }` or simply `{ 42 }` when a function pointer is expected. Otherwise braces without an arrow still form a block.
+
+A final lambda can follow the argument list. If it is the only argument, `visit({ x -> f(x) })`, `visit() { x -> f(x) }` and `visit { x -> f(x) }` are equivalent. In an `if` or `while` condition, parenthesize a trailing call, for example `if (any { it > 0 }) { ... }`, to distinguish the two blocks.
+
 ### Function pointers
 
 ```ember
@@ -306,6 +326,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 - Prototype a language server and execution outside the browser.
 - Explore generic constraints.
 - Backlog items include modules, visibility rules and imports.
+- Backlog: `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 
 ## Instructions
 

@@ -1282,3 +1282,94 @@ test('same-line recursion steps out exactly one frame',()=>{
   assert.equal(sourceStep('out',b),3);
   assert.equal(cpu.call_depth(),1);
 });
+
+test('five equivalent method lambda forms, mutation through a pointer and ordinary loop conditions', () => {
+  const b = load(`struct String { chars: &[char] }
+fn String.foreach(self, action: (*char) -> ()) {
+  let idx = 0;
+  while idx < self.chars.size {
+    action(self.chars.ptr + idx);
+    idx = idx + 1;
+  }
+}
+fn main() {
+  let str = String { chars: "ab" };
+  str.foreach({ c: *char -> *c = 'a' });
+  str.foreach() { c: *char -> *c = 'b' }
+  str.foreach { c: *char -> *c = 'c' }
+  str.foreach { c -> *c = 'd' }
+  str.foreach { *it = ((*it as uint) + 1) as char }
+  if str.chars[1] != 'e' { panic(); }
+}`);
+  const lambdas = [...b.analysis!.functions.values()].filter(fn=>fn.node.kind==='Lambda');
+  assert.equal(lambdas.length,5);
+  assert.deepEqual(lambdas.map(fn=>fn.variables[0].node.text),['c','c','c','c','it']);
+  run();
+});
+
+test('contextual parameters, generic callbacks, explicit returns and trailing calls with arguments', () => {
+  load(`fn apply<T>(x: T, f: (T) -> T): T { f(x) }
+fn choose(f: (uint, uint) -> bool): bool { f(4, 9) }
+fn main() {
+  let add = { a: uint, b: uint -> a + b };
+  let pred: (uint) -> bool = { it > 2 };
+  let f = { x: uint -> if x == 0 { return 7; } x };
+  let n = apply<uint>(add(2, 3)) { x -> x * 2 };
+  let m = apply<uint>(n, { it + 1 });
+  if pred(m) {
+    if (choose { a, b: uint -> a < b }) {
+      *(24000 as *uint) = m + f(0);
+    }
+  }
+}`);
+  run();
+  assert.equal(cpu.memory_read(24000),18);
+});
+
+test('lambda frames support generics, statics, zero arguments, locals, defers and returned pointers', () => {
+  load(`static inc: (uint) -> uint = { it + 1 };
+static counter: uint = 0;
+fn bump() { counter = inc(counter); }
+fn identity<T>(): (T) -> T { { value: T -> let copy = value; copy } }
+fn run(f: () -> uint): uint { f() }
+fn main() {
+  let a = identity<uint>();
+  let b = identity<byte>();
+  let outer = { -> 4 };
+  let result = run { defer bump(); return 8; };
+  let block = { let n = 1; n + 2 };
+  *(24000 as *uint) = a(result) + outer() + counter + block + (b(5) as uint);
+}`);
+  run();
+  assert.equal(cpu.memory_read(24000),21);
+});
+
+test('implicit lambdas in deferred arguments and nested return types keep distinct scopes', () => {
+  load(`fn use(f: (uint) -> ()) { f(3); }
+fn main() {
+  let factory: () -> (uint) -> uint = { { it + 2 } };
+  let f = factory();
+  *(24000 as *uint) = f(5);
+  defer use({ *(24000 as *uint) = *(24000 as *uint) + it; return; });
+}`);
+  run();
+  assert.equal(cpu.memory_read(24000),10);
+});
+
+test('lambda diagnostics and scope boundaries', () => {
+  for (const [body,reason] of [
+    ['let f = { x -> x };', /Cannot infer type/],
+    ['let n = 4; let f: (uint) -> uint = { it + n };', /cannot capture local n/],
+    ['let f: (uint, uint) -> uint = { it };', /Implicit it/],
+    ['let f: (uint) -> uint = { -> 1 };', /Expected 1 lambda parameter/],
+    ['let f: (uint) -> bool = { it + 1 };', /Expected bool/],
+    ['let f: (uint) -> uint = { x: byte -> x };', /Expected uint/],
+    ['let f = { x: uint -> if x == 0 { return true; } x };', /Expected bool/],
+    ['while true { let f = { -> break; }; }', /outside a loop/],
+    ['let x = 2; let f = { x: uint, x: uint -> x };', /Duplicate parameter/],
+    ['other { 2 };', /final function pointer/],
+  ] as const) {
+    const r = compile('fn other(n: uint) {} fn main() { '+body+' }');
+    assert.match(r.error?.message ?? '',reason,body);
+  }
+});

@@ -10,6 +10,7 @@ struct Parser<'a> {
     edits: Option<&'a mut Vec<(Span, String)>>,
     layouts: Vec<(String, Span)>,
     depth: usize,
+    condition: bool,
 }
 pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<Id> {
     let tokens = b.tokens.clone();
@@ -40,6 +41,7 @@ pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<I
         edits,
         layouts: vec![],
         depth: 0,
+        condition: false,
     };
     p.program()
 }
@@ -529,6 +531,10 @@ impl Parser<'_> {
     fn block(&mut self) -> Result<Id> {
         let at = self.at();
         self.need("{")?;
+        self.contents(at)
+    }
+    fn contents(&mut self, at: Span) -> Result<Id> {
+        let old = std::mem::take(&mut self.condition);
         let mut items = vec![];
         while self.text() != "}" {
             let start = self.at();
@@ -578,10 +584,12 @@ impl Parser<'_> {
                     self.node(start, "Discard", "", vec![v])
                 } else if self.text() == "}" {
                     v
-                } else if matches!(
-                    self.b.nodes[v].kind,
-                    "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
-                ) {
+                } else if self.b.nodes[v].form == "trailing"
+                    || matches!(
+                        self.b.nodes[v].kind,
+                        "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
+                    )
+                {
                     self.node(start, "Discard", "", vec![v])
                 } else {
                     return Err(self.expected("; or }"));
@@ -590,6 +598,7 @@ impl Parser<'_> {
             items.push(n)
         }
         self.need("}")?;
+        self.condition = old;
         Ok(self.node(at, "Block", "", items))
     }
     fn expr(&mut self, min: u8) -> Result<Id> {
@@ -642,6 +651,55 @@ impl Parser<'_> {
         self.depth -= 1;
         Ok(lhs)
     }
+    // In a condition the opening brace belongs to if/while. Nested
+    // argument lists and parenthesized expressions still allow lambdas.
+    fn condition_expr(&mut self) -> Result<Id> {
+        let old = std::mem::replace(&mut self.condition, true);
+        let id = self.expr(1)?;
+        self.condition = old;
+        Ok(id)
+    }
+    fn braced(&mut self, trailing: bool) -> Result<Id> {
+        self.enter()?;
+        let at = self.next().span;
+        let explicit = self.text() == "->"
+            || self.peek().kind == "identifier"
+                && self
+                    .tokens
+                    .get(self.i + 1)
+                    .is_some_and(|t| matches!(t.text.as_str(), ":" | "," | "->"));
+        let mut args = vec![];
+        if explicit {
+            while self.text() != "->" {
+                let pos = self.at();
+                let name = self.name()?;
+                let ty = if self.eat(":") {
+                    self.ty()?
+                } else {
+                    String::new()
+                };
+                let arg = self.node(pos, "Parameter", name, vec![]);
+                args.push(self.declare(arg, ty));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.need("->")?;
+        }
+        let body = self.contents(at)?;
+        self.depth -= 1;
+        if !explicit && !trailing {
+            // Resolve { it + 1 } versus an ordinary block using the expected type.
+            self.b.nodes[body].form = "expression";
+            return Ok(body);
+        }
+        args.push(body);
+        let id = self.node(at, "Lambda", "", args);
+        if !explicit {
+            self.b.nodes[id].form = "implicit";
+        }
+        Ok(id)
+    }
     fn prefix(&mut self) -> Result<Id> {
         let at = self.at();
         if matches!(self.text(), "*" | "&" | "!" | "-") {
@@ -658,6 +716,7 @@ impl Parser<'_> {
         let mut v = self.atom()?;
         for _ in 0..192 {
             if self.eat("(") {
+                let old = std::mem::take(&mut self.condition);
                 let mut args = vec![v];
                 while self.text() != ")" {
                     args.push(self.expr(1)?);
@@ -666,7 +725,22 @@ impl Parser<'_> {
                     }
                 }
                 self.need(")")?;
+                self.condition = old;
                 v = self.node(at, "Call", "", args);
+            } else if self.text() == "{"
+                && !self.condition
+                && matches!(self.b.nodes[v].kind, "Call" | "Name" | "Field" | "Index")
+                && self.b.nodes[v].form != "trailing"
+            {
+                let lambda = self.braced(true)?;
+                let mut args = if self.b.nodes[v].kind == "Call" {
+                    self.b.nodes[v].children.clone()
+                } else {
+                    vec![v]
+                };
+                args.push(lambda);
+                v = self.node(at, "Call", "", args);
+                self.b.nodes[v].form = "trailing";
             } else if self.eat(".") {
                 let f = self.at();
                 let id = if self.peek().kind == "number" {
@@ -750,7 +824,7 @@ impl Parser<'_> {
             return Ok(self.node(at, "Asm", out, args));
         }
         if self.text() == "{" {
-            return self.block();
+            return self.braced(false);
         }
         if self.text() == "switch" && self.tokens[self.i + 1].kind == "identifier" {
             self.i += 1;
@@ -781,7 +855,7 @@ impl Parser<'_> {
             return Ok(self.node(at, "Switch", "", arms));
         }
         if self.eat("if") {
-            let mut args = vec![self.expr(1)?, self.block()?];
+            let mut args = vec![self.condition_expr()?, self.block()?];
             if self.eat("else") {
                 args.push(if self.text() == "if" {
                     self.expr(255)?
@@ -796,7 +870,7 @@ impl Parser<'_> {
             return Ok(self.node(at, "Loop", "", vec![b]));
         }
         if self.eat("while") {
-            let cond = self.expr(1)?;
+            let cond = self.condition_expr()?;
             let b = self.block()?;
             return Ok(self.node(at, "While", "", vec![cond, b]));
         }
@@ -804,7 +878,9 @@ impl Parser<'_> {
             if self.eat(")") {
                 return Ok(self.node(at, "Unit", "", vec![]));
             }
+            let old = std::mem::take(&mut self.condition);
             let inner = self.expr(1)?;
+            self.condition = old;
             if !self.eat(",") {
                 self.need(")")?;
                 return Ok(inner);

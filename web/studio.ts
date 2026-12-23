@@ -398,7 +398,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const identifiers = new Map<number,Map<number,Tree[]>>();
     if (showSource && snapshot?.analysis) {
       for (const fn of snapshot.analysis.functions.values()) {
-        if (!fn.template) continue;
+        if (!fn.template && fn.node.kind !== 'Lambda') continue;
         const seen = new Set<number>();
         for (let pc=fn.entry;pc<fn.end;pc+=4) {
           const line = snapshot.locations[pc].line-1;

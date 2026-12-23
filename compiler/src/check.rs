@@ -56,6 +56,7 @@ struct Checker<'a> {
     b: &'a mut Build,
     a: Analysis,
     env: Vec<Map<String, Id>>,
+    boundary: usize,
     loops: Vec<bool>,
     static_init: bool,
     current: String,
@@ -67,6 +68,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         b,
         a: Analysis::default(),
         env: vec![],
+        boundary: 0,
         loops: vec![],
         static_init: false,
         current: String::new(),
@@ -82,6 +84,11 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         c.current = name.clone();
         let generic = f.template.is_some();
         let node = f.node;
+        // Lambdas are checked at their expression site with the expected signature.
+        if c.b.nodes[node].kind == "Lambda" {
+            i += 1;
+            continue;
+        }
         c.check_function(node, root).map_err(|mut e| {
             if generic {
                 e.reason = format!("In {} · {}", c.current, e.reason)
@@ -329,6 +336,9 @@ impl Checker<'_> {
     }
     fn allocate(&mut self, id: Id, mut deferred: bool) -> Result<()> {
         let node = &self.b.nodes[id];
+        if node.kind == "Lambda" {
+            return Ok(());
+        }
         let result = match node.kind {
             "Return" if deferred && node.x() != 0 => Some(node.x()),
             "Block"
@@ -401,7 +411,7 @@ impl Checker<'_> {
         Ok(())
     }
     fn find(&self, s: &str) -> Option<Id> {
-        self.env
+        self.env[self.boundary..]
             .iter()
             .rev()
             .find_map(|scope| scope.get(s).copied())
@@ -526,12 +536,127 @@ impl Checker<'_> {
         Ok(Some(ty))
     }
 
+    // A noncapturing lambda is a function with its own stack frame. Check
+    // it immediately, since the surrounding expression may need its result.
+    fn lambda(&mut self, id: Id, hint: &Ty) -> Result<String> {
+        let mut n = self.b.nodes[id].clone();
+        if n.kind == "Block" {
+            n.form = "";
+            self.b.nodes.push(n.clone());
+            n.kind = "Lambda";
+            n.children = vec![self.b.nodes.len() - 1];
+            n.form = "implicit";
+        }
+        if n.form == "implicit" {
+            match hint.args.len() {
+                0 => (),
+                1 => {
+                    let param = self.b.nodes.len();
+                    self.b.nodes.push(Node {
+                        kind: "Parameter",
+                        text: "it".into(),
+                        span: Span {
+                            end: n.span.start + 1,
+                            ..n.span
+                        },
+                        ..Default::default()
+                    });
+                    n.children.insert(0, param);
+                }
+                _ => return Err(n.span.err(
+                    "Name the lambda parameters before ->. Implicit it needs exactly one parameter",
+                )),
+            }
+        }
+        let (&body, params) = n.children.split_last().unwrap();
+        if hint.is("function") && hint.args.len() != params.len() {
+            return Err(n.span.err(format!(
+                "Expected {} lambda parameter(s), got {}",
+                hint.args.len(),
+                params.len()
+            )));
+        }
+        let mut args = vec![];
+        for (i, &p) in params.iter().enumerate() {
+            let arg = &mut self.b.nodes[p];
+            if arg.declared.is_empty() {
+                arg.declared = hint.args.get(i).cloned().ok_or_else(|| {
+                    arg.span.err(format!(
+                        "Cannot infer type of {}. Annotate the parameter or the function pointer",
+                        arg.text
+                    ))
+                })?;
+            } else if let Some(expected) = hint.args.get(i)
+                && expected != &arg.declared
+            {
+                return Err(arg
+                    .span
+                    .err(format!("Expected {expected}, got {}", arg.declared)));
+            }
+            args.push(arg.declared.clone());
+        }
+        let name = format!("<lambda {id}>");
+        n.text = name.clone();
+        n.declared = hint.result.clone();
+        self.b.nodes[id] = n.clone();
+        let depth = self.a.functions[&self.current].depth;
+        self.a.functions.insert(
+            name.clone(),
+            Function {
+                node: id,
+                label: format!("__lambda_{id}"),
+                depth,
+                ..Default::default()
+            },
+        );
+        let outer = std::mem::replace(&mut self.current, name.clone());
+        let loops = std::mem::take(&mut self.loops);
+        let was_static = std::mem::take(&mut self.static_init);
+        let boundary = std::mem::replace(&mut self.boundary, self.env.len());
+        self.env.push(Map::new());
+        for (&p, ty) in params.iter().zip(&args) {
+            self.declare(p, ty, body, None)?;
+        }
+        let tail = self.expr(body, body, &hint.result)?;
+        let mut ret = self.b.nodes[id].declared.clone();
+        if ret.is_empty() {
+            ret = tail
+        } else {
+            self.expect(body, &tail, &ret)?
+        }
+        self.b.nodes[id].declared = ret.clone();
+        self.allocate(body, false)?;
+        self.env.pop();
+        self.boundary = boundary;
+        self.static_init = was_static;
+        self.loops = loops;
+        self.current = outer;
+        let ty = self.b.types.signature(args, &ret);
+        self.a.functions[&name].ty = ty.clone();
+        self.a.types.insert(id, ty.clone());
+        Ok(ty)
+    }
+
     fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
         let n = self.b.nodes[id].clone();
         let op = n.text.as_str();
         let (x, y, z) = (n.x(), n.y(), n.z());
         let left = self.b.nodes[x].clone();
         let hint_ty = self.b.types.0.get(hint).cloned().unwrap_or_default();
+        if n.kind == "Lambda"
+            || n.kind == "Block" && n.form == "expression" && hint_ty.is("function")
+        {
+            return self.lambda(id, &hint_ty);
+        }
+        if n.kind == "Name"
+            && self.boundary != 0
+            && self.find(op).is_none()
+            && self.env[..self.boundary].iter().any(|e| e.contains_key(op))
+        {
+            return Err(n.span.err(format!(
+                "Lambda cannot capture local {op}. Pass it as a parameter instead"
+            )));
+        }
         if self.static_init
             && !matches!(
                 n.kind,
@@ -666,11 +791,16 @@ impl Checker<'_> {
                 return Ok(result);
             }
             "Defer" => {
+                // Resolve contextually typed lambdas before walking the arguments.
+                self.require(x, scope, "()")?;
                 // Control transfers in cleanup expressions could recursively
                 // trigger the same cleanup. Only expression arguments are legal.
                 let mut pending = vec![x];
                 while let Some(at) = pending.pop() {
                     let item = &self.b.nodes[at];
+                    if item.kind == "Lambda" {
+                        continue;
+                    }
                     if matches!(item.kind, "Return" | "Break" | "Continue" | "Defer") {
                         return Err(item.span.err(
                             "Control flow and nested defer are not allowed in deferred calls",
@@ -678,7 +808,6 @@ impl Checker<'_> {
                     }
                     pending.extend(&item.children)
                 }
-                self.require(x, scope, "()")?;
             }
             "Discard" => {
                 if self.expr(x, scope, "")? == "!" {
@@ -697,7 +826,11 @@ impl Checker<'_> {
                 } else {
                     "()".into()
                 };
-                self.expect(id, &t, &ret)?;
+                if ret.is_empty() && t != "!" {
+                    self.b.nodes[self.a.functions[&self.current].node].declared = t;
+                } else {
+                    self.expect(id, &t, &ret)?;
+                }
                 result = "!".into()
             }
             "Call" => {
@@ -742,6 +875,16 @@ impl Checker<'_> {
                             "{name} expects {} arguments",
                             f.args.len() - implicit
                         )));
+                    }
+                    if n.form == "trailing"
+                        && !f
+                            .args
+                            .last()
+                            .is_some_and(|t| self.b.types[t].is("function"))
+                    {
+                        return Err(n
+                            .span
+                            .err("Trailing lambda requires a final function pointer parameter"));
                     }
                     // Type::method(value, ...) borrows the first argument
                     // exactly when the declared parameter is implicit self.

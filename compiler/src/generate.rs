@@ -350,7 +350,7 @@ impl Generator<'_> {
                 vec![self.a.literals[&id].clone(), n.value.len().to_string()]
             }
             "Char" | "String" => self.ascii(id),
-            "Name" => vec![self.named(id)],
+            "Name" | "Lambda" => vec![self.named(id)],
             "Sizeof" => vec![self.b.types[&n.declared].bytes.to_string()],
             "Number" => vec![n.num().to_string()],
             "Bool" => vec![if n.text == "true" {
@@ -589,7 +589,8 @@ impl Generator<'_> {
         let callee = n.x();
         let target = &self.b.nodes[callee];
         let receiver = self.a.receivers.get(&callee).copied();
-        let direct = receiver.is_some()
+        let direct = target.kind == "Lambda"
+            || receiver.is_some()
             || target.kind == "Name"
                 && !self.a.bindings.contains_key(&callee)
                 && !self.a.globals.contains_key(&target.text);
@@ -776,7 +777,7 @@ impl Generator<'_> {
                     )
                 }
             }
-            "Name" => {
+            "Name" | "Lambda" => {
                 if self.a.bindings.contains_key(&id) || self.a.globals.contains_key(op) {
                     self.address(id)?;
                     self.read(id)
