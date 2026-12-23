@@ -1,4 +1,5 @@
-import { assemble, disassemble, type Device, type LineAddresses } from './assembler.js';
+import { createDebugger } from './debugger.js';
+import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage } from './program-storage.js';
 import { instantiateCpu, type Cpu } from './cpu.js';
 
@@ -24,7 +25,7 @@ const load = field('load', 'button');
 const step = field('step', 'button');
 const run = field('run', 'button');
 const stop = field('stop', 'button');
-const address = field('address', 'input');
+let inspector: ReturnType<typeof createDebugger> | undefined;
 let cpu: Cpu;
 let length = 0;
 let ready = false;
@@ -87,24 +88,7 @@ function syncScroll() {
 function render(message: string) {
   for (const name of ['s', 'a', 'b', 'c', 'd', 'e', 'f', 'sp'] as const) $(name).textContent = String(cpu[`register_${name}`]() >>> 0);
   $('pc').textContent = String(cpu.pc() >>> 0);
-  const addr = address.value;
-  const n = Number(addr);
-  if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
-    const device = devices.find(d => n >= d.address && n < d.address + (d.width || 1));
-    if (device) {
-      if (device.kind === 'lamp' || device.kind === 'switch') {
-        const state = cpu.device_state(n);
-        $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${state ? 'on' : 'off'} (${device.kind === 'lamp' ? 'write-only' : 'read-only'})`;
-      } else {
-        $('memory').textContent = `${device.kind} ${device.name} at ${n} (${device.kind === 'textout' ? 'write-only cell ' + (n - device.address) : 'read-only; inspection does not consume input'})`;
-      }
-    } else {
-      const word = cpu.memory_read(n) >>> 0;
-      $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word, cpu.valid_instruction)})`;
-    }
-  } else {
-    $('memory').textContent = 'Enter a valid word address (0 to 32767).';
-  }
+  inspector?.refresh();
   for (const refresh of refreshDevices) refresh();
   status.textContent = message;
   updateLines();
@@ -223,6 +207,7 @@ function loadProgram() {
       }
       if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler)) throw new Error('Could not configure interrupt handler.');
     }
+    inspector?.load(assembled);
     devices = assembled.devices;
     buildDevices();
     length = words.length;
@@ -232,6 +217,7 @@ function loadProgram() {
   } catch (error) {
     ready = false;
     loaded = false;
+    inspector?.load();
     devices = [];
     buildDevices();
     render(error instanceof Error ? error.message : String(error));
@@ -278,33 +264,44 @@ loadSlot.addEventListener('click', () => {
     $('storage-status').textContent = `Opened slot ${slot}. Load / reset to execute.`;
   } catch (_) { $('storage-status').textContent = 'Could not read browser storage.'; }
 });
-const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-function selectTab(tab: HTMLButtonElement) {
-  for (const item of tabs) {
-    const selected = item === tab;
-    item.setAttribute('aria-selected', String(selected));
-    item.tabIndex = selected ? 0 : -1;
-    const panel = item.getAttribute('aria-controls');
-    if (!panel) throw new Error('Reference tab missing aria-controls');
-    $(panel).hidden = !selected;
+function bindTabs(selector: string, onSelect?: (tab: HTMLButtonElement) => void) {
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>(selector)];
+  function select(tab: HTMLButtonElement) {
+    for (const item of tabs) {
+      const selected = item === tab;
+      item.setAttribute('aria-selected', String(selected));
+      item.tabIndex = selected ? 0 : -1;
+      const panel = item.getAttribute('aria-controls');
+      if (!panel) throw new Error('Tab missing aria-controls');
+      $(panel).hidden = !selected;
+    }
+    onSelect?.(tab);
+  }
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      select(tabs[next]);
+      tabs[next].focus();
+    });
   }
 }
-for (const tab of tabs) {
-  tab.addEventListener('click', () => selectTab(tab));
-  tab.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const index = tabs.indexOf(tab);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-    selectTab(tabs[next]); tabs[next].focus();
-  });
-}
+bindTabs('.reference-tabs [role="tab"]');
+bindTabs('.pane-tabs [role="tab"]', () => {
+  $('side-pane').scrollTop = 0;
+  inspector?.refresh();
+});
+bindTabs('.viewer-tabs [role="tab"]', () => inspector?.refresh());
 
 load.addEventListener('click', loadProgram);
 editor.addEventListener('input', () => {
   try { storage?.saveDraft(editor.value); $('storage-status').textContent = ''; } catch (_) { $('storage-status').textContent = 'Could not save draft in browser storage.'; }
   ready = false;
   loaded = false;
+  inspector?.load();
   lineAddresses = [];
   devices = [];
   buildDevices();
@@ -312,7 +309,6 @@ editor.addEventListener('input', () => {
   render('Program changed. Load it before executing.');
 });
 editor.addEventListener('scroll', syncScroll);
-address.addEventListener('input', () => { if (cpu) render(status.textContent); });
 step.addEventListener('click', () => render(executeOne()));
 stop.addEventListener('click', () => { running = false; render('Stopped.'); });
 run.addEventListener('click', () => {
@@ -336,6 +332,7 @@ try {
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   cpu = await instantiateCpu(await response.arrayBuffer());
+  inspector = createDebugger(cpu);
   loadProgram();
 } catch (error) {
   status.textContent = `Could not load the CPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;

@@ -364,6 +364,16 @@ pub enum EncodeError {
 }
 
 impl EncodedInstruction {
+    /// Address written by a successfully executed instruction, using pre-step registers.
+    pub fn written_address(&self, before: &Cpu) -> Option<Word> {
+        match self {
+            Self::Store(i) => effective_address(before, i.dst, i.offset).ok(),
+            Self::StoreDirect { address, .. } => Some(*address),
+            Self::Push(_) | Self::Call(_) => before.sp.checked_sub(1),
+            _ => None,
+        }
+    }
+
     /// Encode a canonical 32-bit instruction word. The low byte selects the format.
     pub fn encode(self) -> Result<Word, EncodeError> {
         let pair = |op: Word, dst: Register, src: Register, offset: i16| {

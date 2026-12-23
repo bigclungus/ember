@@ -12,6 +12,9 @@ const tags: Record<string, string> = {
 
 class Element {
   value = '';
+  getBoundingClientRect() { return { top: 0 }; }
+  scrollTop = 0;
+  clientWidth = 540;
   className = '';
   textContent = '';
   attributes: Record<string, string> = {};
@@ -48,15 +51,20 @@ async function page() {
     return element;
   };
   get('program').value = 'NOP'; get('program-slot').value = '1'; get('address').value = '0';
-  const tabs = ['instructions', 'directives', 'terms'].map((name, i) => {
+  get('memory-format').value = get('stack-format').value = 'DEC';
+  get('stack-follow').checked = true;
+  const group = (names: string[]) => names.map((name, i) => {
     const tab = get('tab-' + name); tab.setAttribute('aria-controls', 'panel-' + name); tab.setAttribute('aria-selected', String(i === 0)); get('panel-' + name).hidden = i !== 0; return tab;
   });
+  const tabs = group(['instructions', 'directives', 'terms']);
+  const panes = group(['reference', 'debugger']);
+  const viewers = group(['memory', 'stack']);
   Object.assign(globalThis, {
     document: {
       getElementById: get, querySelector: () => get('editor-shell'),
-      querySelectorAll: () => tabs, createElement: (tag: string) => new Element('', tag),
+      querySelectorAll: (selector: string) => selector.startsWith('.pane-') ? panes : selector.startsWith('.viewer-') ? viewers : tabs, createElement: (tag: string) => new Element('', tag),
     },
-    window: { localStorage },
+    window: { localStorage, innerHeight: 800 },
     confirm: () => true,
     fetch: async (url: URL) => new Response(await readFile(url)),
   });
@@ -99,8 +107,11 @@ test('HALT is shown in the inspector and stops Step and Run until reset', async 
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   get('address').value = '1';
-  get('address').dispatchEvent(new Event('input'));
-  assert.equal(get('memory').textContent, 'Memory[1] = 31 (HALT)');
+  get('tab-debugger').click();
+  get('memory-jump').dispatchEvent(new Event('submit'));
+  assert.equal(get('selected-address').textContent, '1');
+  assert.equal(get('selected-dec').textContent, '31');
+  assert.equal(get('selected-asm').textContent, 'HALT');
   get('step').click();
   get('step').click();
   assert.equal(get('status').textContent, 'Program halted. Load / reset to run again.');
@@ -157,7 +168,9 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
   get('load').click();
   get('instruction-numbers').checked = true;
   get('instruction-numbers').dispatchEvent(new Event('change'));
+  get('tab-debugger').click();
   get('address').value = '4';
+  get('memory-jump').dispatchEvent(new Event('submit'));
   for (let i = 1; i <= 3; i++) {
     get('step').click();
     const row = get('gutter').children[2];
@@ -165,7 +178,7 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
     assert.equal(row.className, 'active');
     assert.equal(get('pc').textContent, String(i));
     assert.equal(get('f').textContent, '123');
-    assert.match(get('memory').textContent, /MOV E, \[SP \+ 1\]/);
+    assert.match(get('selected-asm').textContent, /MOV E, \[SP \+ 1\]/);
   }
   get('step').click();
   assert.equal(get('gutter').children[3].className, 'active');
@@ -203,4 +216,65 @@ test('gutter switches between source lines and addresses without resetting the C
   get('load').click();
   assert.match(get('status').textContent, /Line 3/);
   assert.deepEqual(labels(), ['1','2','3']);
+});
+
+test('memory navigation, formats, write flashes and stack tracking share a live session', async () => {
+  values.clear();
+  const { get } = await page();
+  get('program').value = `@io:textin keys, 4000
+@conf:stack
+mov a, 72
+push a
+mov [buf], a
+mov b, [keys]
+halt
+#2048
+buf: @asm:data 72, 10, 0`;
+  get('program').dispatchEvent(new Event('input'));
+  get('load').click();
+  get('tab-debugger').click();
+  const jump = (value: string) => {
+    get('address').value = value;
+    get('memory-jump').dispatchEvent(new Event('submit'));
+  };
+  jump('BuF');
+  assert.equal(get('selected-address').textContent, '2048');
+  assert.equal(get('selected-hex').textContent, '00000048');
+  assert.equal(get('selected-ascii').textContent, 'H');
+  get('memory-format').value = 'ASCII';
+  get('memory-format').dispatchEvent(new Event('change'));
+  function cells() {
+    return get('memory-space').children.flatMap(row => row.children.slice(1));
+  }
+  const cell = (n: number) => cells().find(c => c.attributes['data-address'] === String(n))!;
+  assert.equal(cell(2049).textContent, '\\n');
+  assert.equal(cell(2050).textContent, '\\0');
+  cell(2049).click();
+  assert.equal(get('selected-dec').textContent, '10');
+  jump('32768');
+  assert.match(get('memory-error').textContent, /32767/);
+  assert.equal(get('selected-address').textContent, '2049');
+  get('step').click();
+  get('step').click();
+  get('tab-stack').click();
+  assert.equal(get('panel-reference').hidden, true);
+  assert.equal(get('panel-debugger').hidden, false);
+  assert.equal(get('selected-address').textContent, '32767');
+  assert.equal(get('selected-dec').textContent, '72');
+  assert.match(get('stack-status').textContent, /1 of 1024/);
+  get('tab-memory').click();
+  get('step').click();
+  assert.match(cell(2048).className, /written/);
+  jump('keys');
+  assert.match(cell(4000).className, /io/);
+  const form = get('devices').children[0].children[1];
+  form.children[0].value = 'Y';
+  form.dispatchEvent(new Event('submit'));
+  assert.equal(get('selected-ascii').textContent, 'Y');
+  get('step').click();
+  assert.equal(get('b').textContent, '89');
+  assert.equal(get('selected-dec').textContent, '0');
+  get('memory-follow').checked = true;
+  get('memory-follow').dispatchEvent(new Event('change'));
+  assert.equal(get('selected-asm').textContent, 'HALT');
 });

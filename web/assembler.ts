@@ -10,6 +10,7 @@ export interface Program {
   words: number[];
   devices: Device[];
   stackEnabled: boolean;
+  symbols: ReadonlyMap<string, number>;
 }
 
 type Statement = { index: number; cursor: number } & (
@@ -369,5 +370,10 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     if (!word) throw new Error(`invalid operands for ${op}`);
     words.push(word);
   });
-  return { words, devices, stackEnabled };
+  const symbols = new Map<string, number>();
+  for (const [name, value] of labels) {
+    // Device references have been resolved and cached by pass 2.
+    if (typeof value === 'number') symbols.set(name, value);
+  }
+  return { words, devices, stackEnabled, symbols };
 }

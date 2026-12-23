@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261223-gutter">
+  <link rel="stylesheet" href="style.css?v=20261223-debugger">
 </head>
 <body>
   <main>
@@ -53,27 +53,15 @@ halt</textarea>
           <button id="stop" disabled>Stop</button>
         </div>
         <p id="status" role="status" aria-live="polite">Loading CPU…</p>
-        <h2>CPU state</h2>
-        <dl class="cpu-state">
-          <div><dt>S</dt><dd id="s">0</dd></div>
-          <div><dt>A</dt><dd id="a">0</dd></div>
-          <div><dt>B</dt><dd id="b">0</dd></div>
-          <div><dt>C</dt><dd id="c">0</dd></div>
-          <div><dt>D</dt><dd id="d">0</dd></div>
-          <div><dt>E</dt><dd id="e">0</dd></div>
-          <div><dt>F</dt><dd id="f">0</dd></div>
-          <div><dt>PC</dt><dd id="pc">0</dd></div>
-          <div><dt>SP</dt><dd id="sp">0</dd></div>
-        </dl>
         <h3>I/O devices</h3>
         <div id="devices">No I/O devices declared.</div>
-        <h3>Inspect memory</h3>
-        <label for="address">Word address (0 to 32767)</label>
-        <input id="address" type="number" min="0" max="32767" value="100">
-        <p id="memory" aria-live="polite">Memory unavailable.</p>
       </section>
-      <aside aria-labelledby="reference-heading" tabindex="0">
-        <h2 id="reference-heading">Reference</h2>
+      <aside id="side-pane" aria-label="Tools">
+        <div class="pane-tabs" role="tablist" aria-label="Tools">
+          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">Reference</button>
+          <button type="button" role="tab" id="tab-debugger" aria-selected="false" aria-controls="panel-debugger" tabindex="-1">Debugger</button>
+        </div>
+        <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
         <div class="reference-tabs" role="tablist" aria-label="Reference tables">
           <button type="button" role="tab" id="tab-instructions" aria-selected="true" aria-controls="panel-instructions">Instructions</button>
           <button type="button" role="tab" id="tab-directives" aria-selected="false" aria-controls="panel-directives" tabindex="-1">Directives</button>
@@ -161,9 +149,80 @@ halt</textarea>
             </tbody>
           </table>
         </div>
+        </div>
+        <div id="panel-debugger" role="tabpanel" aria-labelledby="tab-debugger" hidden>
+          <dl class="cpu-state" aria-label="Registers">
+            <div><dt>A</dt><dd id="a">0</dd></div>
+            <div><dt>B</dt><dd id="b">0</dd></div>
+            <div><dt>C</dt><dd id="c">0</dd></div>
+            <div><dt>D</dt><dd id="d">0</dd></div>
+            <div><dt>E</dt><dd id="e">0</dd></div>
+            <div><dt>F</dt><dd id="f">0</dd></div>
+            <div><dt>S</dt><dd id="s">0</dd></div>
+            <div><dt>PC</dt><dd id="pc">0</dd></div>
+            <div><dt>SP</dt><dd id="sp">0</dd></div>
+          </dl>
+          <div class="flags" aria-label="Status flags">
+            <span id="flag-equal">Equal</span>
+            <span id="flag-less">Less</span>
+            <span id="flag-overflow">Overflow</span>
+            <span id="flag-interrupt">Interrupts</span>
+          </div>
+          <div class="viewer-tabs" role="tablist" aria-label="Debugger views">
+          <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory">Memory</button>
+          <button type="button" role="tab" id="tab-stack" aria-selected="false" aria-controls="panel-stack" tabindex="-1">Stack</button>
+        </div>
+          <div id="debug-empty" hidden>Load a program to inspect it.</div>
+          <div id="debug-content">
+          <div id="panel-memory" role="tabpanel" aria-labelledby="tab-memory">
+            <div class="viewer-tools">
+              <label>Format <select id="memory-format" aria-label="Memory format"><option>DEC</option><option>HEX</option><option>ASCII</option><option>ASM</option></select></label>
+              <label>Rows <select id="memory-rows" aria-label="Memory rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
+              <label class="follow"><input type="checkbox" id="memory-follow"> Follow PC</label>
+            </div>
+            <form class="jump" id="memory-jump">
+              <input id="address" type="text" placeholder="Go to address or label" aria-label="Memory address or label" autocomplete="off" spellcheck="false">
+              <button type="submit">Go</button>
+            </form>
+            <div role="status" class="jump-error" id="memory-error"></div>
+
+            <div id="memory-grid" class="word-grid" role="region" tabindex="0" aria-label="Memory words">
+              <div class="word-row word-header" id="memory-header"></div>
+              <div class="word-space" id="memory-space"></div>
+            </div>
+          </div>
+          <div id="panel-stack" role="tabpanel" aria-labelledby="tab-stack" hidden>
+            <div class="viewer-tools">
+              <label>Format <select id="stack-format" aria-label="Stack format"><option>DEC</option><option>HEX</option><option>ASCII</option><option>ASM</option></select></label>
+              <label>Rows <select id="stack-rows" aria-label="Stack rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
+              <label class="follow"><input type="checkbox" id="stack-follow" checked> Follow SP</label>
+            </div>
+            <form class="jump" id="stack-jump">
+              <input id="stack-address" type="text" placeholder="Stack address (31744 to 32767)" aria-label="Stack address or label" autocomplete="off" spellcheck="false">
+              <button type="submit">Go</button>
+            </form>
+            <div role="status" class="jump-error" id="stack-error"></div>
+            <p id="stack-status"></p>
+            <div id="stack-grid" class="word-grid" role="region" tabindex="0" aria-label="Stack words">
+              <div class="word-row word-header" id="stack-header"></div>
+              <div class="word-space" id="stack-space"></div>
+            </div>
+          </div>
+            <div class="word-legend"><span>PC</span><span>Stack</span><span>SP</span><span>I/O</span><span>Written</span></div>
+            <section class="inspector" aria-label="Selected word">
+              <div class="selected-title">Word <strong id="selected-address"></strong><span id="selected-info"></span></div>
+              <dl>
+                <div><dt>DEC</dt><dd id="selected-dec"></dd></div>
+                <div><dt>HEX</dt><dd id="selected-hex"></dd></div>
+                <div><dt>ASCII</dt><dd id="selected-ascii"></dd></div>
+                <div><dt>ASM</dt><dd id="selected-asm"></dd></div>
+              </dl>
+            </section>
+          </div>
+        </div>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261223-direct"></script>
+  <script type="module" src="app.js?v=20261223-debugger"></script>
 </body>
 </html>

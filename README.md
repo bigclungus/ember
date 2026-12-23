@@ -92,6 +92,16 @@ halt
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again. |
 | Arithmetic / S bit 1 | ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state. |
 
+## Debugger
+
+Load a program and open **Debugger** beside **Reference** to see the registers and flags while stepping or running.
+
+- **Memory** shows decimal row addresses. Add the column offset to get the word address. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
+- **Stack** shows the reserved words from 31744 to 32767 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 32768.
+- Choose **DEC**, **HEX**, **ASCII** or **ASM** for the grid. Select a word to inspect all four formats together. Arrow keys move the selection within the grid. Selecting a word or jumping to an address turns off following.
+- Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
+- Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.
+
 ## Encoding
 
 Each instruction occupies one 32-bit word. The low byte selects the opcode.

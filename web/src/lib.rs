@@ -7,9 +7,16 @@ struct Session {
     cpu: Cpu,
     length: usize,
     input_staging: Option<u8>,
+    writes: Vec<Word>,
 }
 
 impl Session {
+    // Run renders every 256 steps. Even an interrupt writes at most two words.
+    fn note_write(&mut self, address: Word) {
+        if self.writes.len() == 512 { self.writes.clear(); }
+        self.writes.push(address);
+    }
+
     fn append(&mut self, word: Word) -> bool {
         if self.length >= MEMORY_WORDS || (self.cpu.stack_enabled() && self.length >= STACK_BOTTOM as usize) { return false; }
         self.cpu.memory.write(self.length as Word, word).unwrap();
@@ -22,7 +29,11 @@ impl Session {
         if self.cpu.halted { return 12; }
         if self.cpu.pc as usize >= self.length { return 0; }
         match self.cpu.service_interrupt() {
-            Ok(true) => return 1,
+            Ok(true) => {
+                self.note_write(self.cpu.sp + 1);
+                self.note_write(self.cpu.sp);
+                return 1;
+            }
             Ok(false) => {},
             Err(error) => return error_code(error),
         }
@@ -30,7 +41,11 @@ impl Session {
         let Ok(word) = candidate.memory.read_consuming(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
         match instruction.execute(&candidate) {
-            Ok(next) => { self.cpu = next; if self.cpu.halted { 12 } else { 1 } }
+            Ok(next) => {
+                if let Some(address) = instruction.written_address(&candidate) { self.note_write(address); }
+                self.cpu = next;
+                if self.cpu.halted { 12 } else { 1 }
+            }
             Err(error) => error_code(error),
         }
     }
@@ -102,6 +117,11 @@ pub extern "C" fn register_f() -> Word { SESSION.with(|s| s.borrow().cpu.f) }
 pub extern "C" fn pc() -> Word { SESSION.with(|s| s.borrow().cpu.pc) }
 #[unsafe(no_mangle)]
 pub extern "C" fn register_sp() -> Word { SESSION.with(|s| s.borrow().cpu.sp) }
+// Drain committed writes between debugger refreshes. Zero is a valid address.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_write() -> i32 {
+    SESSION.with(|s| s.borrow_mut().writes.pop().map_or(-1, |addr| addr as i32))
+}
 // The UI validates addresses before calling this; invalid addresses read as zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
@@ -160,6 +180,22 @@ pub extern "C" fn text_byte(address: Word, index: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debugger_records_interrupt_frame_but_skips_faulted_stores() {
+        let mut s = Session::default();
+        assert!(s.cpu.enable_stack());
+        assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
+        assert!(s.cpu.memory.set_interrupt_handler(100, 1));
+        assert!(s.append(28)); // enableint
+        assert!(s.append(encode_instruction(37, 0, 100, 0))); // mov [100], a
+        assert_eq!(s.step(), 1);
+        assert!(s.writes.is_empty());
+        assert!(s.cpu.memory.set_switch(100, true));
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.writes, [32767, 32766]);
+        assert_eq!(s.step(), 3);
+        assert_eq!(s.writes, [32767, 32766]);
+    }
     #[test]
     fn devices_route_reads_writes_faults_and_reset() {
         let mut s = Session::default();

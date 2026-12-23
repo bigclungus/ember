@@ -5,6 +5,7 @@ const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/cpu.js': ['cpu.js', 'text/javascript; charset=utf-8'],
+  '/debugger.js': ['debugger.js', 'text/javascript; charset=utf-8'],
   '/assembler.js': ['assembler.js', 'text/javascript; charset=utf-8'],
   '/program-storage.js': ['program-storage.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
