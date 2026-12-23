@@ -1,0 +1,947 @@
+use super::*;
+use ember_asm::number;
+struct Parser<'a> {
+    b: &'a mut Build,
+    tokens: Vec<Token>,
+    i: usize,
+    records: Set<String>,
+    params: Vec<String>,
+    edits: Option<&'a mut Vec<(Span, String)>>,
+    layouts: Vec<(String, Span)>,
+    depth: usize,
+}
+pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<Id> {
+    let tokens = b.tokens.clone();
+    let mut records = Set::new();
+    for pair in tokens.windows(2) {
+        if matches!(pair[0].text.as_str(), "struct" | "enum") && pair[1].kind == "identifier" {
+            let id = &pair[1];
+            if !records.insert(id.text.clone()) {
+                return Err(id.span.err(format!("Duplicate type {}", id.text)));
+            }
+            b.types.named(
+                &id.text,
+                if pair[0].text == "enum" {
+                    "enum"
+                } else {
+                    "struct"
+                },
+            );
+        }
+    }
+    let mut p = Parser {
+        b,
+        tokens,
+        i: 0,
+        records,
+        params: vec![],
+        edits,
+        layouts: vec![],
+        depth: 0,
+    };
+    p.program()
+}
+impl Parser<'_> {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.i]
+    }
+    fn at(&self) -> Span {
+        self.peek().span
+    }
+    fn text(&self) -> &str {
+        &self.peek().text
+    }
+    fn next(&mut self) -> Token {
+        let t = self.peek().clone();
+        self.i += 1;
+        t
+    }
+    fn eat(&mut self, s: &str) -> bool {
+        if self.text() == s {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expected(&self, s: &str) -> Diagnostic {
+        self.at().err(format!(
+            "Expected {s}, found {}",
+            if self.text().is_empty() {
+                "end of file"
+            } else {
+                self.text()
+            }
+        ))
+    }
+    fn need(&mut self, s: &str) -> Result<()> {
+        if self.eat(s) {
+            Ok(())
+        } else {
+            Err(self.expected(s))
+        }
+    }
+    fn name(&mut self) -> Result<String> {
+        if self.peek().kind == "identifier" {
+            Ok(self.next().text)
+        } else {
+            Err(self.expected("an identifier"))
+        }
+    }
+    fn count(&mut self) -> Result<u32> {
+        let t = self.peek();
+        let n = number(&t.text).unwrap_or(0);
+        if t.kind != "number" || n == 0 || n > STACK_BOTTOM {
+            return Err(t
+                .span
+                .err(format!("Array length must be 1 through {STACK_BOTTOM}")));
+        }
+        self.i += 1;
+        Ok(n)
+    }
+    fn angle(&mut self) -> Result<()> {
+        if matches!(self.text(), ">>" | ">=") {
+            let mut t = self.peek().clone();
+            t.text.remove(0);
+            t.span.start += 1;
+            t.span.col += 1;
+            self.tokens[self.i].text = ">".into();
+            self.tokens[self.i].span.end -= 1;
+            self.tokens.insert(self.i + 1, t);
+        }
+        self.need(">")
+    }
+    fn parameters(&mut self) -> Result<Vec<String>> {
+        if self.eat("<") {
+            loop {
+                let at = self.at();
+                let k = self.name()?;
+                if self.params.contains(&k) {
+                    return Err(at.err(format!("Duplicate type parameter {k}")));
+                }
+                if self.records.contains(&k) {
+                    return Err(at.err(format!("Type parameter conflicts with {k}")));
+                }
+                self.b.types.named(&k, "parameter");
+                self.params.push(k);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.angle()?;
+        }
+        Ok(self.params.clone())
+    }
+    fn type_args(&mut self) -> Result<Vec<String>> {
+        let mut args = vec![];
+        if self.eat("<") {
+            if self.text() == ">" {
+                return Err(self.expected("a type argument"));
+            }
+            loop {
+                if self.peek().kind == "identifier"
+                    && !self.params.iter().any(|p| p == self.text())
+                    && !self.records.contains(self.text())
+                {
+                    return Err(self
+                        .at()
+                        .err(format!("Unknown type argument {}", self.text())));
+                }
+                args.push(self.ty()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.angle()?;
+        }
+        Ok(args)
+    }
+    fn named(&mut self, name: &str, at: Span) -> Result<String> {
+        let args = self.type_args()?;
+        if args.iter().any(|a| !value(a)) {
+            return Err(at.err("Expected a value type argument"));
+        }
+        let t = self.b.types.apply(name, args);
+        self.layouts.push((t.clone(), at));
+        Ok(t)
+    }
+    fn ty(&mut self) -> Result<String> {
+        self.enter()?;
+        let r = self.type_inner();
+        self.depth -= 1;
+        r
+    }
+    fn enter(&mut self) -> Result<()> {
+        if self.depth >= 128 {
+            return Err(self.at().err("Nesting too deep"));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+    fn type_inner(&mut self) -> Result<String> {
+        let at = self.at();
+        if self.eat("!") {
+            return Ok("!".into());
+        }
+        if self.eat("(") {
+            let mut args = vec![];
+            while self.text() != ")" {
+                args.push(self.ty()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.need(")")?;
+            if args.iter().any(|a| !value(a)) {
+                return Err(at.err("Expected value types"));
+            }
+            if self.eat("->") {
+                let ret = self.ty()?;
+                return Ok(self.b.types.signature(args, &ret));
+            }
+            if args.is_empty() {
+                return Ok("()".into());
+            }
+            if args.len() == 1 && self.tokens[self.i - 2].text != "," {
+                return Ok(args.remove(0));
+            }
+            if args.len() > 8 {
+                return Err(at.err("Tuples support at most 8 elements"));
+            }
+            let ty = self.b.types.tuple(args);
+            self.layouts.push((ty.clone(), at));
+            return Ok(ty);
+        }
+        let view = self.eat("&");
+        let ptr = !view && self.eat("*");
+        if view || self.text() == "[" {
+            self.need("[")?;
+            let elem = self.ty()?;
+            if !value(&elem) {
+                return Err(self.expected("an element type with storage"));
+            }
+            if view || ptr && self.text() == "]" {
+                if ptr {
+                    if let Some(edits) = &mut self.edits {
+                        edits.push((at, "&".into()))
+                    } else {
+                        return Err(at.err(
+                            "Slice types use &[T]. Use *[T; N] for a pointer to a fixed array",
+                        ));
+                    }
+                }
+                self.need("]")?;
+                return Ok(self.b.types.slice(&elem));
+            }
+            self.need(";")?;
+            let n = self.count()?;
+            self.need("]")?;
+            let t = self.b.types.array(&elem, n);
+            self.layouts.push((t.clone(), at));
+            return Ok(if ptr { self.b.types.ptr(&t) } else { t });
+        }
+        if ptr {
+            let e = self.ty()?;
+            if !value(&e) {
+                return Err(self.expected("a pointer target with storage"));
+            }
+            return Ok(self.b.types.ptr(&e));
+        }
+        if self.records.contains(self.text()) {
+            let k = self.next().text;
+            return self.named(&k, at);
+        }
+        if matches!(self.text(), "uint" | "int" | "byte" | "bool" | "char")
+            || self.params.iter().any(|p| p == self.text())
+        {
+            return Ok(self.next().text);
+        }
+        Err(self.expected("a type"))
+    }
+    fn node(
+        &mut self,
+        mut span: Span,
+        kind: &'static str,
+        text: impl Into<String>,
+        children: Vec<Id>,
+    ) -> Id {
+        if self.i > 0 {
+            span.end = span.end.max(self.tokens[self.i - 1].span.end)
+        }
+        let id = self.b.nodes.len();
+        self.b.nodes.push(Node {
+            span,
+            kind,
+            text: text.into(),
+            children,
+            ..Default::default()
+        });
+        id
+    }
+    fn declare(&mut self, id: Id, ty: String) -> Id {
+        let n = &mut self.b.nodes[id];
+        n.annotation = ty.clone();
+        n.declared = ty;
+        id
+    }
+    fn form(&mut self) -> (&'static str, &'static str) {
+        if self.eat("(") {
+            ("tuple", ")")
+        } else if self.eat("{") {
+            ("fields", "}")
+        } else {
+            ("unit", "")
+        }
+    }
+    fn shape(&mut self, base: &str, id: &str) -> Result<Vec<Id>> {
+        let (form, end) = self.form();
+        let mut fields = vec![];
+        let mut members = vec![];
+        if !end.is_empty() {
+            while self.text() != end {
+                let at = self.at();
+                let key = if form == "fields" {
+                    let name = self.name()?;
+                    self.need(":")?;
+                    name
+                } else {
+                    members.len().to_string()
+                };
+                if fields.iter().any(|f: &Member| f.name == key) {
+                    return Err(at.err(format!("Duplicate field {key}")));
+                }
+                let ty = self.ty()?;
+                if !value(&ty) {
+                    return Err(at.err("A field needs a value type"));
+                }
+                fields.push(Member {
+                    name: key.clone(),
+                    ty: ty.clone(),
+                    offset: 0,
+                });
+                let m = self.node(at, "Member", key, vec![]);
+                members.push(self.declare(m, ty));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.need(end)?;
+        }
+        let t = self.b.types.0.get_mut(base).unwrap();
+        let tag = t.is("enum").then_some(t.shapes.len() as u32);
+        t.shapes.push(Shape {
+            name: id.into(),
+            tag,
+            fields,
+            form,
+        });
+        Ok(members)
+    }
+    fn program(&mut self) -> Result<Id> {
+        let start = self.at();
+        let mut decls = vec![];
+        while self.text() == "io" {
+            let at = self.next().span;
+            let name = self.name()?;
+            self.need(":")?;
+            let device = self.name()?;
+            let mut args = vec![];
+            if device != "lamp" {
+                self.need("=")?;
+                self.need(&device)?;
+                self.need("(")?;
+                let loc = self.at();
+                if device == "textout" {
+                    if self.peek().kind != "number" {
+                        return Err(self.expected("a display width"));
+                    }
+                    let width = self.next().text;
+                    args.push(self.node(loc, "Number", width, vec![]));
+                } else {
+                    let handler = if self.eat("_") {
+                        "_".into()
+                    } else {
+                        self.name()?
+                    };
+                    args.push(self.node(loc, "Name", handler, vec![]));
+                }
+                self.need(")")?;
+            }
+            self.need(";")?;
+            let n = self.node(at, "IO", name, args);
+            self.b.nodes[n].annotation = device;
+            decls.push(n);
+        }
+        while self.peek().kind != "end" {
+            let at = self.at();
+            if self.eat("struct") || self.eat("enum") {
+                let name = self.name()?;
+                let params = self.parameters()?;
+                let t = self.b.types.0.get_mut(&name).unwrap();
+                t.params = params.clone();
+                t.symbolic = !params.is_empty();
+                let n = if t.is("struct") {
+                    if self.text() == "(" {
+                        return Err(self.expected("named fields in braces or a unit struct"));
+                    }
+                    let fields = self.shape(&name, &name)?;
+                    self.node(at, "Struct", &name, fields)
+                } else {
+                    self.need("{")?;
+                    let mut variants = vec![];
+                    while self.text() != "}" {
+                        let at = self.at();
+                        let key = self.name()?;
+                        if self.b.types[&name].shapes.iter().any(|s| s.name == key) {
+                            return Err(at.err(format!("Duplicate variant {key}")));
+                        }
+                        let fields = self.shape(&name, &key)?;
+                        variants.push(self.node(at, "Variant", key, fields));
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    if variants.is_empty() {
+                        return Err(self.expected("at least one enum variant"));
+                    }
+                    self.need("}")?;
+                    self.node(at, "Enum", &name, variants)
+                };
+                self.b.nodes[n].type_params = params;
+                self.params.clear();
+                self.eat(";");
+                if !self.b.types[&name].symbolic {
+                    self.layouts.push((name.clone(), at))
+                }
+                decls.push(self.declare(n, name));
+                continue;
+            }
+            if self.eat("static") {
+                let name = self.name()?;
+                self.need(":")?;
+                let ty = self.ty()?;
+                self.need("=")?;
+                let x = self.expr(1)?;
+                self.need(";")?;
+                let n = self.node(at, "Static", name, vec![x]);
+                decls.push(self.declare(n, ty));
+                continue;
+            }
+            let raw = self.eat("asm");
+            self.need("fn")?;
+            let name = self.name()?;
+            let params = self.parameters()?;
+            let mut args = vec![];
+            self.need("(")?;
+            while self.text() != ")" {
+                let at = self.at();
+                let param = self.name()?;
+                self.need(":")?;
+                let ty = self.ty()?;
+                let arg = self.node(at, "Parameter", param, vec![]);
+                args.push(self.declare(arg, ty));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.need(")")?;
+            if self.text() == "->" {
+                return Err(self.expected(": before a function return type"));
+            }
+            let ret = if self.eat(":") {
+                self.ty()?
+            } else {
+                "()".into()
+            };
+            args.push(if raw { self.asm_body()? } else { self.block()? });
+            let n = self.node(at, "Function", name, args);
+            self.b.nodes[n].type_params = params;
+            self.params.clear();
+            decls.push(self.declare(n, ret));
+        }
+        for (name, at) in &self.layouts {
+            let ty = &self.b.types[name];
+            if matches!(ty.kind, "struct" | "enum") {
+                let base = if ty.base.is_empty() {
+                    ty
+                } else {
+                    &self.b.types[&ty.base]
+                };
+                if ty.args.len() != base.params.len() {
+                    return Err(at.err(format!(
+                        "{} expects {} type arguments, got {}",
+                        base.name,
+                        base.params.len(),
+                        ty.args.len()
+                    )));
+                }
+            }
+            self.b.types.layout(name, *at)?;
+        }
+        Ok(self.node(start, "Program", "", decls))
+    }
+
+    fn block(&mut self) -> Result<Id> {
+        let at = self.at();
+        self.need("{")?;
+        let mut items = vec![];
+        while self.text() != "}" {
+            let start = self.at();
+            let n = if self.eat("let") {
+                self.eat("mut");
+                let id = self.name()?;
+                let ty = if self.eat(":") {
+                    self.ty()?
+                } else {
+                    String::new()
+                };
+                self.need("=")?;
+                let x = self.expr(1)?;
+                self.need(";")?;
+                let n = self.node(start, "Let", id, vec![x]);
+                self.declare(n, ty)
+            } else if self.eat("return") {
+                let args = if self.text() == ";" {
+                    vec![]
+                } else {
+                    vec![self.expr(1)?]
+                };
+                self.need(";")?;
+                self.node(start, "Return", "", args)
+            } else if matches!(self.text(), "break" | "continue") {
+                let kind = if self.next().text == "break" {
+                    "Break"
+                } else {
+                    "Continue"
+                };
+                self.need(";")?;
+                self.node(start, kind, "", vec![])
+            } else {
+                let v = self.expr(if matches!(self.text(), "if" | "while" | "loop" | "{") {
+                    255
+                } else {
+                    1
+                })?;
+                if self.eat(";") {
+                    self.node(start, "Discard", "", vec![v])
+                } else if self.text() == "}" {
+                    v
+                } else if matches!(
+                    self.b.nodes[v].kind,
+                    "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
+                ) {
+                    self.node(start, "Discard", "", vec![v])
+                } else {
+                    return Err(self.expected("; or }"));
+                }
+            };
+            items.push(n)
+        }
+        self.need("}")?;
+        Ok(self.node(at, "Block", "", items))
+    }
+    fn expr(&mut self, min: u8) -> Result<Id> {
+        self.enter()?;
+        let at = self.at();
+        let mut lhs = self.prefix()?;
+        let mut chain = 0;
+        loop {
+            let l = &self.b.nodes[lhs];
+            if l.kind == "Asm" && l.text.is_empty() {
+                break;
+            }
+            let level = match self.text() {
+                "=" => 1,
+                "||" => 2,
+                "&&" => 3,
+                "|" => 4,
+                "^" => 5,
+                "&" => 6,
+                "==" | "!=" => 7,
+                "<" | "<=" | ">" | ">=" => 8,
+                "<<" | ">>" => 9,
+                "+" | "-" => 10,
+                "*" | "/" | "%" => 11,
+                "as" => 12,
+                _ => break,
+            };
+            if level < min {
+                break;
+            }
+            chain += 1;
+            if chain > 192 {
+                return Err(at.err("Expression too deep"));
+            }
+            let op = self.next().text;
+            lhs = if op == "as" {
+                let t = self.ty()?;
+                let n = self.node(at, "Cast", &t, vec![lhs]);
+                self.declare(n, t)
+            } else {
+                let rhs = self.expr(level + 1)?;
+                self.node(
+                    at,
+                    if op == "=" { "Assign" } else { "Binary" },
+                    op,
+                    vec![lhs, rhs],
+                )
+            };
+        }
+        self.depth -= 1;
+        Ok(lhs)
+    }
+    fn prefix(&mut self) -> Result<Id> {
+        let at = self.at();
+        if matches!(self.text(), "*" | "&" | "!" | "-") {
+            let op = self.next().text;
+            let x = self.expr(255)?;
+            if op == "&"
+                && self.b.nodes[x].kind == "Range"
+                && let Some(e) = &mut self.edits
+            {
+                e.push((at, String::new()))
+            }
+            return Ok(self.node(at, "Unary", op, vec![x]));
+        }
+        let mut v = self.atom()?;
+        for _ in 0..192 {
+            if self.eat("(") {
+                let mut args = vec![v];
+                while self.text() != ")" {
+                    args.push(self.expr(1)?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.need(")")?;
+                v = self.node(at, "Call", "", args);
+            } else if self.eat(".") {
+                let f = self.at();
+                let id = if self.peek().kind == "number" {
+                    self.next().text
+                } else {
+                    self.name()?
+                };
+                if id == "len"
+                    && self.records.is_empty()
+                    && let Some(e) = &mut self.edits
+                {
+                    e.push((f, "size".into()))
+                }
+                v = self.node(at, "Field", id, vec![v]);
+                self.b.nodes[v].field = Some(f);
+            } else if self.eat("[") {
+                let lo = if self.text() == ".." {
+                    self.node(self.at(), "Number", "0", vec![])
+                } else {
+                    self.expr(1)?
+                };
+                let mut args = vec![v, lo];
+                let range = self.eat("..");
+                if range && self.text() != "]" {
+                    args.push(self.expr(1)?)
+                }
+                self.need("]")?;
+                v = self.node(at, if range { "Range" } else { "Index" }, "", args);
+            } else {
+                return Ok(v);
+            }
+        }
+        Err(at.err("Expression too deep"))
+    }
+    fn asm_body(&mut self) -> Result<Id> {
+        let at = self.at();
+        self.need("{")?;
+        let mut rows = vec![];
+        while self.peek().kind == "assembly" {
+            let t = self.next();
+            let indent = t.text.len() - t.text.trim_start().len();
+            let mut span = t.span;
+            span.start += indent;
+            span.col += indent;
+            rows.push(self.node(span, "AsmLine", t.text.trim(), vec![]));
+        }
+        self.need("}")?;
+        Ok(self.node(at, "AsmBody", "", rows))
+    }
+    fn register(&mut self) -> Result<String> {
+        let s = self.text().to_ascii_lowercase();
+        if !matches!(s.as_str(), "a" | "b" | "c" | "d" | "e") {
+            return Err(self.expected("a register A through E"));
+        }
+        self.i += 1;
+        Ok(s)
+    }
+    fn atom(&mut self) -> Result<Id> {
+        let at = self.at();
+        if self.eat("asm") {
+            let mut args = vec![];
+            if self.eat("(") {
+                while self.text() != ")" {
+                    let loc = self.at();
+                    let reg = self.register()?;
+                    self.need("=")?;
+                    let x = self.expr(1)?;
+                    args.push(self.node(loc, "AsmInput", reg, vec![x]));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.need(")")?;
+            }
+            let out = if self.eat("->") {
+                self.register()?
+            } else {
+                String::new()
+            };
+            args.push(self.asm_body()?);
+            return Ok(self.node(at, "Asm", out, args));
+        }
+        if self.text() == "{" {
+            return self.block();
+        }
+        if self.text() == "switch" && self.tokens[self.i + 1].kind == "identifier" {
+            self.i += 1;
+            let x = self.next();
+            let mut arms = vec![self.node(x.span, "Name", &x.text, vec![])];
+            self.need("{")?;
+            while self.text() != "}" {
+                let loc = self.at();
+                let (id, key) = if self.eat("_") {
+                    ("_".into(), "_".into())
+                } else {
+                    let id = self.name()?;
+                    self.need("::")?;
+                    let key = self.name()?;
+                    (format!("{id}::{key}"), key)
+                };
+                let bind = self.node(loc, "Bind", &x.text, vec![]);
+                self.need("->")?;
+                let body = self.expr(1)?;
+                let arm = self.node(loc, "Arm", id, vec![bind, body]);
+                self.b.nodes[arm].value = key;
+                arms.push(arm);
+                if !self.eat(",") && self.b.nodes[body].kind != "Block" {
+                    break;
+                }
+            }
+            self.need("}")?;
+            return Ok(self.node(at, "Switch", "", arms));
+        }
+        if self.eat("if") {
+            let mut args = vec![self.expr(1)?, self.block()?];
+            if self.eat("else") {
+                args.push(if self.text() == "if" {
+                    self.expr(255)?
+                } else {
+                    self.block()?
+                })
+            }
+            return Ok(self.node(at, "If", "", args));
+        }
+        if self.eat("loop") {
+            let b = self.block()?;
+            return Ok(self.node(at, "Loop", "", vec![b]));
+        }
+        if self.eat("while") {
+            let cond = self.expr(1)?;
+            let b = self.block()?;
+            return Ok(self.node(at, "While", "", vec![cond, b]));
+        }
+        if self.eat("(") {
+            if self.eat(")") {
+                return Ok(self.node(at, "Unit", "", vec![]));
+            }
+            let inner = self.expr(1)?;
+            if !self.eat(",") {
+                self.need(")")?;
+                return Ok(inner);
+            }
+            let mut items = vec![inner];
+            while self.text() != ")" {
+                items.push(self.expr(1)?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.need(")")?;
+            if items.len() > 8 {
+                return Err(at.err("Tuples support at most 8 elements"));
+            }
+            return Ok(self.node(at, "Tuple", "", items));
+        }
+        if self.eat("[") {
+            let mut args = vec![self.expr(1)?];
+            if self.eat(";") {
+                let n = self.count()?;
+                self.need("]")?;
+                return Ok(self.node(at, "Repeat", n.to_string(), args));
+            }
+            while self.eat(",") && self.text() != "]" {
+                args.push(self.expr(1)?)
+            }
+            self.need("]")?;
+            return Ok(self.node(at, "Array", "", args));
+        }
+        if matches!(self.peek().kind, "character" | "string") {
+            let text = self.next().text;
+            let mut chars = text.chars();
+            let q = chars.next().unwrap();
+            let mut value = String::new();
+            loop {
+                let c = chars.next().ok_or_else(|| at.err("Unterminated literal"))?;
+                if c == q {
+                    break;
+                }
+                if !c.is_ascii() {
+                    return Err(at.err("Expected ASCII"));
+                }
+                value.push(if c == '\\' {
+                    match chars.next() {
+                        Some('0') => '\0',
+                        Some('n') => '\n',
+                        Some('r') => '\r',
+                        Some('t') => '\t',
+                        Some(c @ ('\'' | '"' | '\\')) => c,
+                        _ => return Err(at.err("Unknown escape sequence")),
+                    }
+                } else {
+                    c
+                });
+            }
+            if q == '\'' && value.len() != 1 {
+                return Err(at.err("Expected one ASCII character"));
+            }
+            let id = self.node(at, if q == '\'' { "Char" } else { "String" }, text, vec![]);
+            self.b.nodes[id].value = value;
+            return Ok(id);
+        }
+        if self.eat("sizeof") {
+            self.need("(")?;
+            let t = self.ty()?;
+            self.need(")")?;
+            let n = self.node(at, "Sizeof", &t, vec![]);
+            return Ok(self.declare(n, t));
+        }
+        if self.peek().kind == "number" || matches!(self.text(), "true" | "false") {
+            let t = self.next();
+            return Ok(self.node(
+                at,
+                if t.kind == "number" { "Number" } else { "Bool" },
+                t.text,
+                vec![],
+            ));
+        }
+        let name = self.name()?;
+        if self.records.contains(&name) {
+            let ty = self.named(&name, at)?;
+            let mut variant = String::new();
+            let mut id = ty.clone();
+            if self.b.types[&ty].is("enum") {
+                self.need("::")?;
+                variant = self.name()?;
+                id = format!("{ty}::{variant}")
+            }
+            let (form, end) = self.form();
+            let mut items = vec![];
+            if !end.is_empty() {
+                while self.text() != end {
+                    let loc = self.at();
+                    let key = if form == "tuple" {
+                        items.len().to_string()
+                    } else {
+                        self.name()?
+                    };
+                    let x = if form == "tuple" || self.eat(":") {
+                        self.expr(1)?
+                    } else {
+                        self.node(loc, "Name", &key, vec![])
+                    };
+                    items.push(self.node(loc, "Init", key, vec![x]));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.need(end)?;
+            }
+            let n = self.node(at, "Construct", id, items);
+            self.b.nodes[n].form = form;
+            self.b.nodes[n].value = variant;
+            return Ok(self.declare(n, ty));
+        }
+        let mut args = vec![];
+        if self.text() == "<" {
+            let first = &self.tokens[self.i + 1];
+            let obvious = matches!(
+                first.text.as_str(),
+                "uint" | "bool" | "char" | "byte" | "int" | ">"
+            ) || self.records.contains(&first.text)
+                || first.kind == "identifier"
+                    && self.tokens.get(self.i + 2).is_some_and(|t| t.text == ">");
+            if obvious {
+                args = self.type_args()?
+            } else if self.params.contains(&first.text)
+                || matches!(first.text.as_str(), "*" | "&" | "[" | "(" | "!")
+            {
+                let saved = self.i;
+                let count = self.layouts.len();
+                if let Ok(list) = self.type_args() {
+                    args = list
+                } else {
+                    self.i = saved;
+                    self.layouts.truncate(count)
+                }
+            }
+        }
+        let id = self.node(at, "Name", name, vec![]);
+        self.b.nodes[id].type_args = args;
+        Ok(id)
+    }
+}
+
+fn replace(source: &str, mut edits: Vec<(Span, String)>) -> String {
+    let mut units: Vec<_> = source.encode_utf16().collect();
+    edits.sort_by_key(|(span, _)| span.start);
+    for (span, text) in edits.into_iter().rev() {
+        let mut start = span.start;
+        if text == ":" {
+            while start > 0 && [32, 9, 10, 13].contains(&units[start - 1]) {
+                start -= 1
+            }
+        }
+        units.splice(start..span.end, text.encode_utf16());
+    }
+    String::from_utf16_lossy(&units)
+}
+pub fn upgrade(source: &str) -> String {
+    let mut t = vec![];
+    let _ = lex(source, &mut t, false);
+    let mut edits = vec![];
+    for i in 0..t.len() {
+        if t[i].text != "fn" || t.get(i + 2).is_none_or(|t| t.text != "(") {
+            continue;
+        }
+        let mut depth = 1;
+        for j in i + 3..t.len() {
+            match t[j].text.as_str() {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                if let Some(tok) = t.get(j + 1).filter(|t| t.text == "->") {
+                    edits.push((tok.span, ":".into()))
+                }
+                break;
+            }
+        }
+    }
+    let s = replace(source, edits);
+    let mut b = Build::default();
+    let mut changes = vec![];
+    if lex(&s, &mut b.tokens, false).is_ok() && parse(&mut b, Some(&mut changes)).is_ok() {
+        replace(&s, changes)
+    } else {
+        s
+    }
+}

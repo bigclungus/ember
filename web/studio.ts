@@ -275,7 +275,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function update() {
     clearTimeout(timer);
     dirty = false;
-    current = compile(main,cpu.encode,files);
+    current = compile(main,files);
     showStatus();
     showStage();
     scroll();

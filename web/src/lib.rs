@@ -1,6 +1,7 @@
 //! WebAssembly execution session around the EmberCPU library.
+mod toolchain;
 use std::cell::RefCell;
-use ember_cpu::{Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_BYTES, STACK_BOTTOM};
+use ember_cpu::{encode_instruction, Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_BYTES, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -74,23 +75,6 @@ fn error_code(error: InstructionExecutionError) -> u32 {
         InstructionExecutionError::DivisionByZero => 10,
         InstructionExecutionError::NotInInterrupt => 11,
     }
-}
-
-// Reject out-of-range fields before packing. The same decoder used by step()
-// validates register numbers, allowed opcodes and reserved bits.
-fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Word {
-    if op > 255 || dst > 15 || (!matches!(op, 6 | 7 | 38 | 39) && offset != 0) { return 0; }
-    let word = match op {
-        9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_BYTES as Word => op | operand << 8,
-        36 | 37 | 40 | 41 if operand < MEMORY_BYTES as Word => op | dst << 8 | operand << 12,
-        2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
-        3..=8 | 12..=14 | 22..=27 | 38 | 39 if operand < 16 && i16::try_from(offset).is_ok() =>
-            op | dst << 8 | operand << 12 | (offset as Word) << 16,
-        18 | 19 if operand == 0 => op | dst << 8,
-        1 | 21 | 28..=31 if dst == 0 && operand == 0 => op,
-        _ => return 0,
-    };
-    if EncodedInstruction::decode(word).is_ok() { word } else { 0 }
 }
 
 thread_local! { static SESSION: RefCell<Session> = RefCell::new(Session::default()); }

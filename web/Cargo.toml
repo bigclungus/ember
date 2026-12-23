@@ -9,3 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ember-cpu = { path = ".." }
+ember-asm = { path = "../asm" }
+ember-compiler = { path = "../compiler" }
+serde_json.workspace = true
+serde.workspace = true

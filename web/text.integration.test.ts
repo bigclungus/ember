@@ -8,7 +8,7 @@ const bytes = await readFile(new URL('./ember_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
 const kinds = { lamp: 1, switch: 2, textout: 3, textin: 4 };
 function load(source: string) {
-  const p = assemble(source, cpu.encode);
+  const p = assemble(source);
   cpu.reset();
   if (p.stackEnabled) assert.equal(cpu.enable_stack(), 1);
   for (const word of p.words) assert.equal(cpu.append(word), 1);
@@ -89,8 +89,8 @@ test('assembler validates cell ranges and interrupt declarations', () => {
     '@io:textout x, 126975, 2\n@conf:stack\nNOP', '@io:textin x, 100, h\nh: NOP',
     '@io:switch x, 100, 101\n@conf:stack\nNOP', '@io:lamp x, 100, 0\nNOP',
     '@asm:interrupt x, 0\nNOP', 'EI', 'DI', 'CP'
-  ]) assert.throws(() => assemble(src, cpu.encode), /Line/);
-  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\n@conf:stack\nhandler: IRET', cpu.encode);
+  ]) assert.throws(() => assemble(src), /Line/);
+  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\n@conf:stack\nhandler: IRET');
   assert.deepEqual(p.devices, [{kind:'textout',name:'x',address:5,width:2}, {kind:'textin',name:'y',address:7,handler:0}]);
 });
 

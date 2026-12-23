@@ -1,0 +1,12 @@
+[package]
+name = "ember-compiler"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ember-cpu = { path = ".." }
+ember-asm = { path = "../asm" }
+serde.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+serde_json.workspace = true

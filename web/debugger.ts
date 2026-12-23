@@ -14,7 +14,7 @@ export function formatWord(word: number, format: Format, cpu: Cpu, width = 4): s
       if (word === 10) return '\\n';
       if (word === 32) return '␠';
       return word >= 33 && word <= 126 ? String.fromCharCode(word) : '·';
-    case 'ASM': return disassemble(word, cpu.valid_instruction);
+    case 'ASM': return disassemble(word);
     default: return String(word);
   }
 }

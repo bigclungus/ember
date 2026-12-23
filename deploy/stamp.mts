@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 // Browsers don't propagate the entry point's query to its imports. Give the
-// entire release one cache key. app.js forwards its own query to WASM.
+// entire release one cache key. toolchain.js forwards its own query to WASM.
 const files = process.argv.slice(2);
 const hash = createHash('sha256');
 for (const file of files) hash.update(file).update(readFileSync(file));

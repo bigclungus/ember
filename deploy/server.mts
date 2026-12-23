@@ -4,10 +4,10 @@ import { readFile } from 'node:fs/promises';
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/types.js': ['types.js', 'text/javascript; charset=utf-8'],
-  '/runtime.js': ['runtime.js', 'text/javascript; charset=utf-8'],
+  '/toolchain.js': ['toolchain.js', 'text/javascript; charset=utf-8'],
+  '/analysis.js': ['analysis.js', 'text/javascript; charset=utf-8'],
   '/syntax.js': ['syntax.js', 'text/javascript; charset=utf-8'],
   '/language.js': ['language.js', 'text/javascript; charset=utf-8'],
-  '/analysis.js': ['analysis.js', 'text/javascript; charset=utf-8'],
   '/compiler.js': ['compiler.js', 'text/javascript; charset=utf-8'],
   '/studio.js': ['studio.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],

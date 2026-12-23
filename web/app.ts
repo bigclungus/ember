@@ -3,7 +3,8 @@ import { stopReason, type Build } from './compiler.js';
 import { createDebugger } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
-import { instantiateCpu, type Cpu } from './cpu.js';
+import { instance } from './toolchain.js';
+import { cpuExports, type Cpu } from './cpu.js';
 
 function $(id: string): HTMLElement {
   const element = document.getElementById(id);
@@ -206,7 +207,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
   let started = false;
   try {
     const ranges: LineAddresses = [];
-    const assembled = assemble(text, cpu.encode, ranges);
+    const assembled = assemble(text, ranges);
     if (text === editor.value) lineAddresses = ranges;
     started = true;
     const { words } = assembled;
@@ -345,7 +346,7 @@ function checkAssembly() {
   lineAddresses = [];
   const info = $('asm-status');
   try {
-    const draft = assemble(editor.value, cpu.encode, lineAddresses);
+    const draft = assemble(editor.value, lineAddresses);
     info.textContent = 'Assembled · ' + draft.words.length + ' words';
     info.classList.toggle('error',false);
   } catch (error) {
@@ -388,12 +389,7 @@ run.addEventListener('click', () => execute(false));
 $('step-line').addEventListener('click', () => execute(true));
 
 try {
-  // Match the module's release version so cached WASM cannot outlive its JS.
-  const wasmUrl = new URL('ember_cpu_web.wasm', import.meta.url);
-  wasmUrl.search = new URL(import.meta.url).search;
-  const response = await fetch(wasmUrl);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  cpu = await instantiateCpu(await response.arrayBuffer());
+  cpu = cpuExports(instance);
   inspector = createDebugger(cpu);
   if (document.getElementById('source')) {
     ui = studio(cpu,loadProgram,() => inspector?.refresh());

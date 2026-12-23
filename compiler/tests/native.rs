@@ -1,0 +1,79 @@
+use ember_compiler::compile;
+use ember_cpu::{Cpu, EncodedInstruction, Instruction};
+use std::{fs, process::Command};
+
+const SOURCE: &str = "@!include(/math)\nfn main(){ *(4000 as *uint) = id<uint>(factorial(5)); }";
+const MATH: &str =
+    "fn id<T>(n:T):T {n}\nfn factorial(n:uint):uint { if n <= 1 {1} else {n * factorial(n - 1)} }";
+
+#[test]
+fn run_native_image() {
+    let b = compile(SOURCE, |path| (path == "/math").then(|| MATH.into()));
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let p = b.program.unwrap();
+    let analysis = b.analysis.unwrap();
+    assert!(analysis.functions.contains_key("id<uint>"));
+    assert_eq!(
+        ember_asm::assemble(&b.assembly.unwrap()).unwrap().words,
+        p.words
+    );
+    let mut cpu = Cpu::default();
+    assert!(p.stack_enabled && cpu.enable_stack());
+    for (i, word) in p.words.into_iter().enumerate() {
+        cpu.memory.write(i as u32 * 4, word).unwrap()
+    }
+    for _ in 0..1000 {
+        if cpu.halted {
+            break;
+        }
+        let word = cpu.memory.read(cpu.pc).unwrap();
+        cpu = EncodedInstruction::decode(word)
+            .unwrap()
+            .execute(&cpu)
+            .unwrap();
+    }
+    assert!(cpu.halted);
+    assert_eq!(cpu.memory.read(4000).unwrap(), 120);
+}
+
+#[test]
+fn cli_project_artifacts_and_errors() {
+    let path = std::env::temp_dir().join(format!("ember-test-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("math"), MATH).unwrap();
+    fs::write(path.join("demo.ember"), SOURCE).unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_emberc"))
+            .current_dir(&path)
+            .arg("demo.ember")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = invoke(&[]);
+    assert!(
+        output.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let program = fs::read(path.join("demo.bin")).unwrap();
+    let out = invoke(&["--emit", "asm", "-o", "-"]);
+    let p = ember_asm::assemble(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(
+        program,
+        p.words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>()
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&invoke(&["--emit", "json", "-o", "-"]).stdout).unwrap();
+    assert_eq!(json["origins"][0]["file"], "/math");
+    assert_eq!(json["program"]["words"], serde_json::json!(p.words));
+    fs::write(path.join("math"), "\nfn error(){ missing(); }").unwrap();
+    let bad = invoke(&[]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("/math:2:"));
+    assert_eq!(fs::read(path.join("demo.bin")).unwrap(), program);
+    fs::remove_dir_all(&path).unwrap();
+}

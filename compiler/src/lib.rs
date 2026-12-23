@@ -1,0 +1,149 @@
+//! Host-independent Ember compilation. Node IDs index a stable arena shared
+//! by type information, debug data and generated assembly source mappings.
+use ember_asm::Program;
+use ember_cpu::STACK_BOTTOM;
+use indexmap::{IndexMap as Map, IndexSet as Set};
+use serde::Serialize;
+mod check;
+mod generate;
+mod parse;
+mod source;
+mod types;
+pub use check::*;
+pub use parse::upgrade;
+pub use source::{KEYWORDS, Origin, TOKEN_PATTERN, lex, valid_path};
+pub use types::*;
+pub type Id = usize;
+pub type Result<T> = std::result::Result<T, Diagnostic>;
+#[derive(Clone, Copy, Debug, Serialize, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Diagnostic {
+    pub at: Span,
+    pub reason: String,
+    pub file: Option<String>,
+}
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if let Some(path) = &self.file {
+            write!(f, "{path} · ")?;
+        }
+        write!(
+            f,
+            "Line {}, column {} · {}",
+            self.at.line, self.at.col, self.reason
+        )
+    }
+}
+impl std::error::Error for Diagnostic {}
+impl Span {
+    pub fn err(self, msg: impl Into<String>) -> Diagnostic {
+        Diagnostic {
+            at: self,
+            reason: msg.into(),
+            file: None,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Token {
+    #[serde(flatten)]
+    pub span: Span,
+    pub kind: &'static str,
+    pub text: String,
+}
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    #[serde(flatten)]
+    pub span: Span,
+    pub kind: &'static str,
+    pub text: String,
+    pub children: Vec<Id>,
+    pub declared: String,
+    pub annotation: String,
+    pub type_params: Vec<String>,
+    pub type_args: Vec<String>,
+    pub value: String,
+    pub field: Option<Span>,
+    pub form: &'static str,
+}
+impl Node {
+    fn x(&self) -> Id {
+        self.children.first().copied().unwrap_or(0)
+    }
+    fn y(&self) -> Id {
+        self.children.get(1).copied().unwrap_or(0)
+    }
+    fn z(&self) -> Id {
+        self.children.get(2).copied().unwrap_or(0)
+    }
+    fn last(&self) -> Id {
+        *self.children.last().unwrap()
+    }
+    fn num(&self) -> u32 {
+        ember_asm::number(&self.text).unwrap_or(0)
+    }
+}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Build {
+    pub source: String,
+    pub origins: Vec<Origin>,
+    pub included: Set<String>,
+    pub tokens: Vec<Token>,
+    pub nodes: Vec<Node>,
+    pub ast: Option<Id>,
+    pub types: Types,
+    pub analysis: Option<Analysis>,
+    pub assembly: Option<String>,
+    pub lines: Vec<Id>,
+    pub faults: Map<u32, String>,
+    pub heap_faults: Set<u32>,
+    pub program: Option<Program>,
+    pub error: Option<Diagnostic>,
+}
+/// Compile the virtual /main entry. The provider resolves absolute project
+/// paths. On failure, error identifies the original file and successful
+/// earlier stages remain available for editor inspection.
+pub fn compile(source: &str, mut read: impl FnMut(&str) -> Option<String>) -> Build {
+    let mut b = Build {
+        source: source.into(),
+        nodes: vec![Node::default()],
+        ..Default::default()
+    };
+    if let Err(mut e) = pipeline(&mut b, &mut read) {
+        if e.file.is_none() {
+            b.translate(&mut e)
+        }
+        b.error = Some(e);
+    }
+    b
+}
+fn pipeline(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
+    source::expand(b, read)?;
+    lex(&b.source, &mut b.tokens, false)?;
+    let root = parse::parse(b, None)?;
+    b.ast = Some(root);
+    let a = check::analyze(b, root)?;
+    b.analysis = Some(a);
+    let assembly = generate::generate(b)?;
+    let result = ember_asm::assemble(&assembly);
+    b.assembly = Some(assembly);
+    b.program = Some(result.map_err(|msg| {
+        let (line, reason) = msg.split_once(": ").unwrap_or(("", &msg));
+        let id = line
+            .strip_prefix("Line ")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|i| b.lines.get(i - 1))
+            .copied()
+            .unwrap_or(root);
+        b.nodes[id].span.err(reason)
+    })?);
+    Ok(())
+}

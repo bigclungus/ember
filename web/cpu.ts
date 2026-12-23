@@ -1,6 +1,6 @@
 // Physical byte addresses, matching the Rust memory and stack layout.
-export const MEMORY_BYTES = 128 * 1024;
-export const STACK_BOTTOM = MEMORY_BYTES - 4096;
+import { metadata } from './toolchain.js';
+export const { memory: MEMORY_BYTES, stack: STACK_BOTTOM } = metadata;
 
 // Exports from web/src/lib.rs. WebAssembly i32 results are signed JS numbers.
 export interface Cpu {
@@ -42,6 +42,10 @@ const arities: { [K in keyof Cpu]: Parameters<Cpu[K]>['length'] } = {
 
 export async function instantiateCpu(bytes: BufferSource): Promise<Cpu> {
   const { instance } = await WebAssembly.instantiate(bytes);
+  return cpuExports(instance);
+}
+
+export function cpuExports(instance: WebAssembly.Instance): Cpu {
   for (const [name, count] of Object.entries(arities)) {
     const fn = instance.exports[name];
     if (typeof fn !== 'function' || fn.length !== count) {

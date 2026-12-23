@@ -1,0 +1,1061 @@
+use super::*;
+#[derive(Default, Serialize, Debug)]
+pub struct Analysis {
+    pub functions: Map<String, Function>,
+    pub templates: Map<String, Id>,
+    pub records: Map<String, Id>,
+    pub ports: Map<String, Port>,
+    pub globals: Map<String, Id>,
+    pub types: Map<Id, String>,
+    pub bindings: Map<Id, Id>,
+    pub variables: Map<Id, Binding>,
+    pub targets: Map<Id, String>,
+    pub temps: Map<Id, i32>,
+    pub fields: Map<Id, Member>,
+    pub tags: Map<Id, u32>,
+    pub decay: Map<Id, u32>,
+    pub helpers: Set<String>,
+    pub literals: Map<Id, String>,
+    pub panics: Map<Id, String>,
+    pub limit: u32,
+}
+#[derive(Default, Serialize, Debug, Clone)]
+pub struct Function {
+    pub node: Id,
+    pub label: String,
+    pub template: Option<Id>,
+    pub ty: String,
+    pub depth: usize,
+    pub sites: Vec<Id>,
+    pub variables: Vec<Id>,
+    pub slots: u32,
+    pub entry: u32,
+    pub frame: u32,
+    pub exit: u32,
+    pub end: u32,
+}
+#[derive(Serialize, Debug)]
+pub struct Binding {
+    pub node: Id,
+    pub ty: String,
+    pub scope: Id,
+    pub offset: i32,
+    pub from: u32,
+    pub until: u32,
+    pub previous: Option<Id>,
+}
+#[derive(Serialize, Debug)]
+pub struct Port {
+    pub node: Id,
+    pub address: u32,
+    pub width: u32,
+    pub handler: Option<String>,
+}
+struct Checker<'a> {
+    b: &'a mut Build,
+    a: Analysis,
+    env: Vec<Map<String, Id>>,
+    loops: Vec<bool>,
+    static_init: bool,
+    current: String,
+    instances: usize,
+    depth: usize,
+}
+pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
+    let mut c = Checker {
+        b,
+        a: Analysis::default(),
+        env: vec![],
+        loops: vec![],
+        static_init: false,
+        current: String::new(),
+        instances: 0,
+        depth: 0,
+    };
+    c.register_all(root)?;
+    // New specializations are appended to this ordered work list. Register
+    // their signature before checking their body so recursion can reuse it.
+    let mut i = 0;
+    while i < c.a.functions.len() {
+        let (name, f) = c.a.functions.get_index(i).unwrap();
+        c.current = name.clone();
+        let generic = f.template.is_some();
+        let node = f.node;
+        c.check_function(node, root).map_err(|mut e| {
+            if generic {
+                e.reason = format!("In {} · {}", c.current, e.reason)
+            }
+            e
+        })?;
+        i += 1;
+    }
+    Ok(c.a)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Read,
+    Write,
+    Address,
+}
+use Access::*;
+impl Checker<'_> {
+    fn err(&self, id: Id, text: impl Into<String>) -> Diagnostic {
+        self.b.nodes[id].span.err(text)
+    }
+    fn register(&mut self, node: Id, label: String, depth: usize, template: Option<Id>) {
+        let n = &self.b.nodes[node];
+        let args = n
+            .children
+            .iter()
+            .take(n.children.len() - 1)
+            .map(|&p| self.b.nodes[p].declared.clone())
+            .collect();
+        let ty = self.b.types.signature(args, &n.declared);
+        self.a.types.insert(node, ty.clone());
+        self.a.functions.insert(
+            n.text.clone(),
+            Function {
+                node,
+                label,
+                depth,
+                template,
+                ty,
+                ..Default::default()
+            },
+        );
+    }
+    fn register_all(&mut self, root: Id) -> Result<()> {
+        let mut addr = STACK_BOTTOM;
+        let mut names = Set::<String>::from(["ALLOC".into(), "FREE".into(), "NULL".into()]);
+        for id in self.b.nodes[root].children.clone() {
+            let n = self.b.nodes[id].clone();
+            let name = n.text.clone();
+            if matches!(n.kind, "Struct" | "Enum") {
+                self.a.records.insert(name, id);
+                self.a.types.insert(id, n.declared);
+                continue;
+            }
+            if !names.insert(name.to_ascii_uppercase()) {
+                return Err(n.span.err(format!("Duplicate or reserved global {name}")));
+            }
+            match n.kind {
+                "Function" => {
+                    if n.type_params.is_empty() {
+                        self.register(id, format!("fn_{name}"), 0, None)
+                    } else {
+                        self.a.templates.insert(name, id);
+                    }
+                }
+                "Static" => {
+                    if !value(&n.declared) {
+                        return Err(n.span.err("A static needs storage"));
+                    }
+                    self.a.globals.insert(name, id);
+                    self.a.types.insert(id, n.declared);
+                }
+                _ => {
+                    let kind = n.annotation.as_str();
+                    let width = if kind == "textout" {
+                        self.b.nodes[n.x()].num()
+                    } else {
+                        1
+                    };
+                    if width == 0 || width > addr {
+                        return Err(n.span.err("Invalid device width or too little memory"));
+                    }
+                    addr -= width;
+                    let ty = match kind {
+                        "textout" => self.b.types.array("char", width),
+                        "textin" => self.b.types.ptr("char"),
+                        "switch" | "lamp" => self.b.types.ptr("bool"),
+                        _ => return Err(n.span.err(format!("Unknown device {kind}"))),
+                    };
+                    self.b.types.layout(&ty, n.span)?;
+                    self.a.types.insert(id, ty);
+                    self.a.ports.insert(
+                        name,
+                        Port {
+                            node: id,
+                            address: addr,
+                            width,
+                            handler: None,
+                        },
+                    );
+                }
+            }
+        }
+        self.a.limit = addr & !3;
+        self.entry("main", root, true)?;
+        for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
+            let arg = self.b.nodes[self.a.ports[&name].node].x();
+            let x = &self.b.nodes[arg];
+            if x.kind == "Name" && x.text != "_" {
+                self.entry(&x.text, arg, false)?;
+                self.a.ports[&name].handler = Some(x.text.clone());
+            }
+        }
+        Ok(())
+    }
+    fn entry(&self, name: &str, at: Id, main: bool) -> Result<()> {
+        if let Some(&id) = self.a.templates.get(name) {
+            return Err(self.err(id, format!("{name} cannot be a generic entry point")));
+        }
+        let f = self
+            .a
+            .functions
+            .get(name)
+            .ok_or_else(|| self.err(at, format!("Missing function {name}")))?;
+        let n = &self.b.nodes[f.node];
+        if n.children.len() != 1 || !(n.declared == "()" || main && n.declared == "!") {
+            return Err(n
+                .span
+                .err(format!("{name} must have no parameters and return ()")));
+        }
+        Ok(())
+    }
+    fn instantiate(&mut self, id: Id, map: &Map<String, String>) -> Result<Id> {
+        if self.b.nodes.len() > 300000 {
+            return Err(self.err(id, "Generic specialization limit exceeded"));
+        }
+        let mut n = self.b.nodes[id].clone();
+        for c in &mut n.children {
+            *c = self.instantiate(*c, map)?
+        }
+        for t in n
+            .type_args
+            .iter_mut()
+            .chain(std::iter::once(&mut n.declared))
+            .filter(|t| !t.is_empty())
+        {
+            *t = self.b.types.substitute(t, map, n.span)?;
+            self.b.types.layout(t, n.span)?;
+        }
+        if !n.declared.is_empty() {
+            n.annotation = n.declared.clone();
+            match n.kind {
+                "Cast" | "Sizeof" => n.text = n.declared.clone(),
+                "Construct" => {
+                    n.text = n.declared.clone();
+                    if !n.value.is_empty() {
+                        n.text += &format!("::{}", n.value)
+                    }
+                }
+                _ => {}
+            }
+        }
+        n.type_params.clear();
+        self.b.nodes.push(n);
+        Ok(self.b.nodes.len() - 1)
+    }
+    fn specialize(&mut self, id: Id, template: Id) -> Result<String> {
+        let n = self.b.nodes[id].clone();
+        let params = &self.b.nodes[template].type_params;
+        let args = n.type_args;
+        let op = n.text;
+        if args.is_empty() {
+            return Err(n.span.err(format!(
+                "Specify type arguments for {op}<{}>",
+                params.join(", ")
+            )));
+        }
+        if args.len() != params.len() {
+            return Err(n.span.err(format!(
+                "{op} expects {} type arguments, got {}",
+                params.len(),
+                args.len()
+            )));
+        }
+        if args.iter().any(|a| !value(a)) {
+            return Err(n.span.err("Type arguments must have storage"));
+        }
+        let name = format!("{op}<{}>", args.join(", "));
+        if !self.a.functions.contains_key(&name) {
+            let depth = self.a.functions[&self.current].depth;
+            if depth >= 64 || self.instances >= 512 {
+                return Err(n.span.err(format!(
+                    "Generic specialization limit exceeded in {op}. Check for expanding recursion."
+                )));
+            }
+            let map = params.iter().cloned().zip(args).collect();
+            let node = self.instantiate(template, &map)?;
+            self.b.nodes[node].text = name.clone();
+            self.register(
+                node,
+                format!("__mono_{}_{op}", self.instances),
+                depth + 1,
+                Some(template),
+            );
+            self.instances += 1;
+        }
+        let f = &mut self.a.functions[&name];
+        f.sites.push(id);
+        self.a.targets.insert(id, name);
+        Ok(f.ty.clone())
+    }
+    fn check_function(&mut self, id: Id, root: Id) -> Result<()> {
+        let n = self.b.nodes[id].clone();
+        let body = n.last();
+        self.env = vec![Map::new()];
+        if n.text == "main" {
+            self.static_init = true;
+            for g in self.a.globals.values().copied().collect::<Vec<_>>() {
+                let global = self.b.nodes[g].clone();
+                self.require(global.x(), root, &global.declared)?;
+            }
+            self.static_init = false;
+        }
+        let raw = self.b.nodes[body].kind == "AsmBody";
+        for &id in &n.children[..n.children.len() - 1] {
+            let p = self.b.nodes[id].clone();
+            self.declare(id, &p.declared, body, raw.then_some(0))?;
+        }
+        if raw {
+            return Ok(());
+        }
+        self.require(body, body, &n.declared)?;
+        self.allocate(body)
+    }
+    fn allocate(&mut self, id: Id) -> Result<()> {
+        let node = &self.b.nodes[id];
+        if matches!(node.kind, "Array" | "Repeat" | "Construct" | "Tuple")
+            && !self.a.temps.contains_key(&id)
+        {
+            let offset = self.reserve(id, &self.a.types[&id].clone())?;
+            self.a.temps.insert(id, offset);
+        }
+        for child in self.b.nodes[id].children.clone() {
+            self.allocate(child)?
+        }
+        Ok(())
+    }
+    fn reserve(&mut self, id: Id, ty: &str) -> Result<i32> {
+        let f = &mut self.a.functions[&self.current];
+        f.slots += self.b.types[ty].size;
+        if f.slots > 1022 {
+            return Err(self.err(id, "Frame exceeds the 1024-word stack"));
+        }
+        Ok(-(f.slots as i32) * 4)
+    }
+    fn declare(&mut self, id: Id, ty: &str, scope: Id, offset: Option<i32>) -> Result<()> {
+        let n = self.b.nodes[id].clone();
+        let previous = self.env.last().unwrap().get(&n.text).copied();
+        if previous.is_some() && n.kind != "Let" {
+            return Err(n.span.err(format!("Duplicate parameter {}", n.text)));
+        }
+        if !value(ty) {
+            return Err(n.span.err("A variable must hold a value"));
+        }
+        let offset = if let Some(x) = offset {
+            x
+        } else {
+            self.reserve(id, ty)?
+        };
+        self.env.last_mut().unwrap().insert(n.text, id);
+        self.a.variables.insert(
+            id,
+            Binding {
+                node: id,
+                ty: ty.into(),
+                scope,
+                offset,
+                from: 0,
+                until: 0,
+                previous,
+            },
+        );
+        self.a.bindings.insert(id, id);
+        self.a.types.insert(id, ty.into());
+        self.a.functions[&self.current].variables.push(id);
+        Ok(())
+    }
+    fn find(&self, s: &str) -> Option<Id> {
+        self.env
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(s).copied())
+    }
+    fn lvalue(&self, id: Id) -> bool {
+        let n = &self.b.nodes[id];
+        let op = &n.text;
+        match n.kind {
+            "Index" => true,
+            "Field" => self.a.fields.contains_key(&id),
+            "Unary" => op == "*",
+            "Name" => {
+                self.find(op).is_some()
+                    || self.a.globals.contains_key(op)
+                    || self
+                        .a
+                        .ports
+                        .get(op)
+                        .is_some_and(|p| self.b.nodes[p.node].annotation == "textout")
+            }
+            _ => false,
+        }
+    }
+    fn device(&self, mut base: Id, id: Id, access: Access) -> Result<()> {
+        if access == Address {
+            return Ok(());
+        }
+        while matches!(self.b.nodes[base].kind, "Binary" | "Cast") {
+            base = self.b.nodes[base].x()
+        }
+        let n = &self.b.nodes[base];
+        if n.kind == "Name"
+            && !self.a.bindings.contains_key(&base)
+            && let Some(p) = self.a.ports.get(&n.text)
+        {
+            let input = matches!(
+                self.b.nodes[p.node].annotation.as_str(),
+                "switch" | "textin"
+            );
+            if input == (access == Write) {
+                return Err(self.err(
+                    id,
+                    format!(
+                        "{} is {}",
+                        n.text,
+                        if input { "read only" } else { "write only" }
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn expect(&self, id: Id, actual: &str, expected: &str) -> Result<()> {
+        if actual != "!" && actual != expected {
+            return Err(self.err(id, format!("Expected {expected}, got {actual}")));
+        }
+        Ok(())
+    }
+    fn require(&mut self, id: Id, scope: Id, ty: &str) -> Result<()> {
+        let t = self.expr(id, scope, ty)?;
+        self.expect(id, &t, ty)
+    }
+    fn expr(&mut self, id: Id, scope: Id, hint: &str) -> Result<String> {
+        self.check(id, scope, hint, Read)
+    }
+    fn check(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
+        if self.depth > 200 {
+            return Err(self.err(id, "Expression too deep"));
+        }
+        self.depth += 1;
+        let r = self.inner(id, scope, hint, access);
+        self.depth -= 1;
+        r
+    }
+    fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
+        let n = self.b.nodes[id].clone();
+        let op = n.text.as_str();
+        let (x, y, z) = (n.x(), n.y(), n.z());
+        let left = self.b.nodes[x].clone();
+        let hint_ty = self.b.types.0.get(hint).cloned().unwrap_or_default();
+        if self.static_init
+            && !matches!(
+                n.kind,
+                "Construct"
+                    | "Tuple"
+                    | "Array"
+                    | "Repeat"
+                    | "Sizeof"
+                    | "Number"
+                    | "Char"
+                    | "Bool"
+                    | "String"
+                    | "Name"
+                    | "Unary"
+                    | "Cast"
+            )
+        {
+            return Err(n.span.err("A static initializer must be constant"));
+        }
+        let mut result = String::from("()");
+        match n.kind {
+            "Asm" => {
+                let mut seen = Set::new();
+                for &arg in &n.children[..n.children.len() - 1] {
+                    let a = self.b.nodes[arg].clone();
+                    if !seen.insert(a.text.clone()) {
+                        return Err(a
+                            .span
+                            .err(format!("Duplicate asm input register {}", a.text)));
+                    }
+                    let ty = self.expr(a.x(), scope, "")?;
+                    if self.b.types[&ty].size != 1 || self.b.types[&ty].agg() {
+                        return Err(a
+                            .span
+                            .err(format!("An asm input must fit in one register. Got {ty}")));
+                    }
+                    self.a.types.insert(arg, ty);
+                }
+                if !op.is_empty() {
+                    result = "uint".into()
+                }
+            }
+            "Block" => {
+                self.env.push(Map::new());
+                for &child in &n.children {
+                    let t = self.expr(child, id, if child == n.last() { hint } else { "" })?;
+                    if result != "!" {
+                        result = t
+                    }
+                }
+                self.env.pop();
+            }
+            "Sizeof" => result = "uint".into(),
+            "Number" => {
+                result = if hint_ty.numeric() { hint } else { "uint" }.into();
+                if ember_asm::number(op).is_err()
+                    || n.num()
+                        > match result.as_str() {
+                            "byte" => 255,
+                            "int" => 0x7fffffff,
+                            _ => u32::MAX,
+                        }
+                {
+                    return Err(n.span.err(format!("Integer out of range for {result}")));
+                }
+            }
+            "Char" => result = "char".into(),
+            "Bool" => result = "bool".into(),
+            "String" => {
+                result = if hint_ty.is("array") {
+                    if n.value.is_empty() {
+                        return Err(n.span.err("An empty string requires a slice"));
+                    }
+                    self.b.types.array("char", n.value.len() as u32)
+                } else {
+                    self.b.types.slice("char")
+                };
+                if !self.static_init || !hint_ty.is("array") {
+                    self.a
+                        .literals
+                        .insert(id, format!("__str_{}", self.a.literals.len()));
+                }
+            }
+            "Name" => {
+                let binding = self.find(op);
+                result = if let Some(&template) =
+                    self.a.templates.get(op).filter(|_| binding.is_none())
+                {
+                    self.specialize(id, template)?
+                } else if !n.type_args.is_empty() {
+                    return Err(n.span.err(format!("{op} is not a generic function")));
+                } else if let Some(var) = binding {
+                    self.a.bindings.insert(id, var);
+                    self.a.variables[&var].ty.clone()
+                } else if let Some(p) = self.a.ports.get(op) {
+                    let t = self.a.types[&p.node].clone();
+                    if self.b.types[&t].is("array") {
+                        self.device(id, id, access)?
+                    }
+                    t
+                } else if let Some(&g) = self.a.globals.get(op) {
+                    if self.static_init {
+                        return Err(n.span.err("A static cannot read another variable"));
+                    }
+                    self.b.nodes[g].declared.clone()
+                } else if op == "null" {
+                    if hint_ty.is("pointer") {
+                        hint.into()
+                    } else {
+                        self.b.types.ptr("uint")
+                    }
+                } else if let Some(f) = self.a.functions.get(op) {
+                    f.ty.clone()
+                } else if matches!(op, "alloc" | "free") {
+                    self.a.helpers.insert(op.into());
+                    let bytes = self.b.types.slice("byte");
+                    if op == "alloc" {
+                        self.b.types.signature(vec!["uint".into()], &bytes)
+                    } else {
+                        self.b.types.signature(vec![bytes], "()")
+                    }
+                } else {
+                    return Err(n.span.err(format!("Unknown variable {op}")));
+                };
+            }
+            "Let" => {
+                let t = self.expr(x, scope, &n.declared)?;
+                if !n.declared.is_empty() {
+                    self.expect(x, &t, &n.declared)?
+                }
+                self.declare(id, &t, scope, None)?;
+                if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat") {
+                    self.a.temps.insert(x, self.a.variables[&id].offset);
+                }
+                return Ok(result);
+            }
+            "Discard" => {
+                if self.expr(x, scope, "")? == "!" {
+                    result = "!".into()
+                }
+            }
+            "Return" => {
+                let ret = self.b.nodes[self.a.functions[&self.current].node]
+                    .declared
+                    .clone();
+                if ret == "!" {
+                    return Err(n.span.err("A diverging function cannot return"));
+                }
+                let t = if x != 0 {
+                    self.expr(x, scope, &ret)?
+                } else {
+                    "()".into()
+                };
+                self.expect(id, &t, &ret)?;
+                result = "!".into()
+            }
+            "Call" => {
+                let name = left.text.as_str();
+                let unknown = left.kind == "Name"
+                    && self.find(name).is_none()
+                    && !self.a.functions.contains_key(name)
+                    && !self.a.templates.contains_key(name)
+                    && !self.a.globals.contains_key(name)
+                    && !self.a.ports.contains_key(name)
+                    && !matches!(name, "free" | "alloc");
+                if unknown && name == "panic" && left.type_args.is_empty() {
+                    if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
+                        return Err(n
+                            .span
+                            .err("Use panic() or panic(\"message\") with a string literal"));
+                    }
+                    self.a.panics.insert(id, self.b.nodes[y].value.clone());
+                    let mut args = vec![];
+                    if y != 0 {
+                        let s = self.b.types.slice("char");
+                        self.a.types.insert(y, s.clone());
+                        args.push(s)
+                    }
+                    self.a.types.insert(x, self.b.types.signature(args, "!"));
+                    result = "!".into()
+                } else {
+                    if unknown {
+                        return Err(left.span.err(format!("Unknown function {name}")));
+                    }
+                    let callee = self.expr(x, scope, "")?;
+                    let f = self.b.types[&callee].clone();
+                    if !f.is("function") {
+                        return Err(left.span.err("Expected a function"));
+                    }
+                    if f.args.len() + 1 != n.children.len() {
+                        return Err(n
+                            .span
+                            .err(format!("{name} expects {} arguments", f.args.len())));
+                    }
+                    for (&arg, want) in n.children[1..].iter().zip(f.args) {
+                        let actual = self.expr(arg, scope, &want)?;
+                        if !(name == "free"
+                            && !self.a.bindings.contains_key(&x)
+                            && matches!(self.b.types[&actual].kind, "pointer" | "slice"))
+                        {
+                            self.expect(arg, &actual, &want)?
+                        }
+                    }
+                    result = f.result;
+                    if self.b.types[&result].agg() {
+                        let off = self.reserve(id, &result)?;
+                        self.a.temps.insert(id, off);
+                    }
+                }
+            }
+            "If" => {
+                self.require(x, scope, "bool")?;
+                let a = self.expr(y, scope, hint)?;
+                let b = if z != 0 {
+                    self.expr(
+                        z,
+                        scope,
+                        if hint.is_empty() && a != "!" {
+                            &a
+                        } else {
+                            hint
+                        },
+                    )?
+                } else {
+                    "()".into()
+                };
+                result = if a == "!" { b.clone() } else { a };
+                self.expect(if z != 0 { z } else { y }, &b, &result)?;
+            }
+            "Loop" | "While" => {
+                if y != 0 {
+                    self.require(x, scope, "bool")?
+                }
+                self.loops.push(false);
+                self.expr(n.last(), scope, "")?;
+                if !self.loops.pop().unwrap() && y == 0 {
+                    result = "!".into()
+                }
+            }
+            "Break" | "Continue" => {
+                let Some(last) = self.loops.last_mut() else {
+                    return Err(n.span.err(format!("{} outside a loop", n.kind)));
+                };
+                if n.kind == "Break" {
+                    *last = true
+                }
+                result = "!".into()
+            }
+            "Assign" => {
+                if left.kind != "Field" && !self.lvalue(x) {
+                    return Err(left.span.err("Expected a variable, index or dereference"));
+                }
+                let ty = self.check(x, scope, "", Write)?;
+                if left.kind == "Field" && !self.a.fields.contains_key(&x) {
+                    return Err(left.span.err(format!("Field {} is read only", left.text)));
+                }
+                self.require(y, scope, &ty)?;
+            }
+            "Cast" => {
+                result = n.declared.clone();
+                let target = self.b.types[&result].clone();
+                let from = self.check(
+                    x,
+                    scope,
+                    "",
+                    if target.is("pointer") { Address } else { Read },
+                )?;
+                let t = &self.b.types[&from];
+                if !t.cast(&target) {
+                    let advice=match (t.kind,target.kind){
+ _ if from==result=>" Remove the redundant cast.".into(),
+ ("pointer","slice") if self.b.types[&t.element].is("array")&&self.b.types[&t.element].element==target.element=>" An array pointer converts implicitly where this slice is expected. Remove the cast.".into(),
+ ("pointer","slice")=>" A raw pointer has no slice length.".into(),
+ ("array"|"slice","pointer")=>format!(" Use .ptr for a pointer to the first element (*{}).",t.element),
+ ("slice","slice")=>" Convert the elements individually.".into(),
+ ("array","slice") if t.element==target.element=>" Use a range such as array[..] to create a slice.".into(),
+ (_,"pointer") if t.numeric()||t.narrow()=>" Only uint can be used as a numeric address.".into(),
+ ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to uint.".into(),
+ _=>String::new()};
+                    return Err(n
+                        .span
+                        .err(format!("Cannot cast {from} to {result}.{advice}")));
+                }
+                if self.static_init && t.is("array") && left.kind != "Name" {
+                    return Err(n
+                        .span
+                        .err("Give the array storage before taking its address"));
+                }
+            }
+            "Unary" => {
+                if self.static_init && op != "-" {
+                    return Err(n.span.err("Expected a constant"));
+                }
+                if op == "-" && left.kind == "Number" && left.num() == 2147483648 {
+                    self.a.types.insert(x, "uint".into());
+                    result = "int".into()
+                } else {
+                    if op == "*"
+                        && left.kind == "Name"
+                        && self.find(&left.text).is_none()
+                        && self
+                            .a
+                            .ports
+                            .get(&left.text)
+                            .is_some_and(|p| self.b.nodes[p.node].annotation == "textout")
+                    {
+                        return Err(n.span.err(format!(
+                            "{} is a write only array. Use {}[0] to write its first character",
+                            left.text, left.text
+                        )));
+                    }
+                    let t = self.check(
+                        x,
+                        scope,
+                        if op == "-" { "int" } else { "" },
+                        if op == "&" { Address } else { Read },
+                    )?;
+                    result = match op {
+                        "*" => {
+                            if !self.b.types[&t].is("pointer") {
+                                return Err(left.span.err("Expected a pointer"));
+                            }
+                            self.device(x, id, access)?;
+                            self.b.types[&t].element.clone()
+                        }
+                        "&" => {
+                            if left.kind == "Range" {
+                                return Err(n.span.err(
+                                    "A range already produces a slice. Remove the leading &",
+                                ));
+                            }
+                            if !self.lvalue(x) && !matches!(left.kind, "Array" | "Repeat") {
+                                return Err(n.span.err("Expected an addressable value"));
+                            }
+                            self.b.types.ptr(&t)
+                        }
+                        _ => {
+                            self.expect(x, &t, if op == "!" { "bool" } else { "int" })?;
+                            t
+                        }
+                    }
+                }
+            }
+            "Array" | "Repeat" => {
+                let elem = self.expr(x, scope, &hint_ty.element)?;
+                let count = if n.kind == "Repeat" {
+                    n.num()
+                } else {
+                    n.children.len() as u32
+                };
+                if !value(&elem) || count.saturating_mul(self.b.types[&elem].bytes) > STACK_BOTTOM {
+                    return Err(n.span.err("Invalid array size"));
+                }
+                for &child in &n.children[1..] {
+                    self.require(child, scope, &elem)?
+                }
+                result = self.b.types.array(&elem, count)
+            }
+            "Construct" => {
+                result = n.declared.clone();
+                let t = &self.b.types[&result];
+                let shape = t
+                    .shapes
+                    .iter()
+                    .find(|s| !t.is("enum") || s.name == n.value)
+                    .ok_or_else(|| n.span.err(format!("Unknown variant {op}")))?;
+                if shape.form != n.form {
+                    return Err(n
+                        .span
+                        .err(format!("{op} requires {} construction", shape.form)));
+                }
+                if let Some(tag) = shape.tag {
+                    self.a.tags.insert(id, tag);
+                }
+                let mut missing: Map<_, _> = shape
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.clone()))
+                    .collect();
+                for &init in &n.children {
+                    let arg = &self.b.nodes[init];
+                    let f = missing.shift_remove(&arg.text).ok_or_else(|| {
+                        arg.span
+                            .err(format!("Unknown or duplicate field {} on {op}", arg.text))
+                    })?;
+                    self.a.fields.insert(init, f.clone());
+                    self.a.types.insert(init, f.ty.clone());
+                    self.require(arg.x(), scope, &f.ty)?;
+                }
+                if !missing.is_empty() {
+                    return Err(n.span.err(format!(
+                        "Missing fields on {op}: {}",
+                        missing.into_keys().collect::<Vec<_>>().join(", ")
+                    )));
+                }
+            }
+            "Tuple" => {
+                let mut items = vec![];
+                for (i, &v) in n.children.iter().enumerate() {
+                    let t = self.expr(v, scope, hint_ty.args.get(i).map_or("", String::as_str))?;
+                    if !value(&t) {
+                        return Err(n.span.err("Expected a value in each tuple position"));
+                    }
+                    items.push(t);
+                }
+                result = self.b.types.tuple(items)
+            }
+            "Switch" => {
+                let subject = self.expr(x, scope, "")?;
+                let t = self.b.types[&subject].clone();
+                if !t.is("enum") {
+                    return Err(left.span.err(format!("Expected an enum, got {subject}")));
+                }
+                let base = if t.base.is_empty() { &subject } else { &t.base };
+                let mut remaining: Map<_, _> = t
+                    .shapes
+                    .into_iter()
+                    .map(|s| (format!("{base}::{}", s.name), s))
+                    .collect();
+                let off = self.reserve(id, &subject)?;
+                self.a.temps.insert(id, off);
+                result = "!".into();
+                for &aid in &n.children[1..] {
+                    let arm = self.b.nodes[aid].clone();
+                    if remaining.is_empty() {
+                        return Err(arm.span.err(format!("Unreachable switch arm {}", arm.text)));
+                    }
+                    let (ty, offset) = if arm.text == "_" {
+                        remaining.clear();
+                        (subject.clone(), off)
+                    } else {
+                        let mut s = remaining.shift_remove(&arm.text).ok_or_else(|| {
+                            arm.span.err(format!(
+                                "Unknown or duplicate variant {} for {subject}",
+                                arm.text
+                            ))
+                        })?;
+                        self.a.tags.insert(aid, s.tag.take().unwrap());
+                        let name = format!("{subject}::{}", s.name);
+                        if !self.b.types.0.contains_key(&name) {
+                            self.b.types.named(&name, "struct");
+                            self.b.types.0[&name].shapes.push(s);
+                            self.b.types.layout(&name, arm.span)?;
+                        }
+                        (name, off + 4)
+                    };
+                    self.env.push(Map::new());
+                    self.declare(arm.x(), &ty, aid, Some(offset))?;
+                    let actual = self.expr(
+                        arm.y(),
+                        aid,
+                        if hint.is_empty() && result != "!" {
+                            &result
+                        } else {
+                            hint
+                        },
+                    )?;
+                    self.a.types.insert(aid, actual.clone());
+                    if result == "!" {
+                        result = actual
+                    } else {
+                        self.expect(arm.y(), &actual, &result)?
+                    }
+                    self.env.pop();
+                }
+                if !remaining.is_empty() {
+                    return Err(n.span.err(format!(
+                        "Missing switch arms: {}",
+                        remaining.into_keys().collect::<Vec<_>>().join(", ")
+                    )));
+                }
+            }
+            "Field" => {
+                let name = self.check(x, scope, "", Address)?;
+                let t = &self.b.types[&name];
+                if let Some(f) = t
+                    .shapes
+                    .first()
+                    .filter(|_| !t.is("enum"))
+                    .and_then(|s| s.fields.iter().find(|f| f.name == op))
+                {
+                    result = f.ty.clone();
+                    self.a.fields.insert(id, f.clone());
+                } else if matches!(t.kind, "slice" | "array") && matches!(op, "size" | "ptr") {
+                    result = if op == "size" {
+                        "uint".into()
+                    } else {
+                        self.b.types.ptr(&t.element.clone())
+                    }
+                } else {
+                    let subject = if left.kind == "Name" {
+                        format!("Value `{}`", left.text)
+                    } else {
+                        "Value".into()
+                    };
+                    let advice = match t.kind {
+                        "slice" | "array" => " Available fields: `size`, `ptr`.".into(),
+                        "enum" => " Use switch to narrow the variant.".into(),
+                        _ if t.shapes.first().is_some_and(|s| !s.fields.is_empty()) => format!(
+                            " Available fields: {}.",
+                            t.shapes[0]
+                                .fields
+                                .iter()
+                                .map(|f| f.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        _ => String::new(),
+                    };
+                    return Err(n.field.unwrap().err(format!(
+                        "{subject} of type `{name}` has no field named `{op}`.{advice}"
+                    )));
+                }
+            }
+            "Index" | "Range" => {
+                let name = self.check(x, scope, "", Address)?;
+                let t = self.b.types[&name].clone();
+                if n.kind == "Index" {
+                    self.device(x, id, access)?
+                } else if t.is("pointer") {
+                    return Err(left.span.err("Cannot slice a raw pointer without a size"));
+                }
+                if !matches!(t.kind, "array" | "slice" | "pointer") {
+                    return Err(left.span.err("Expected an array, slice or pointer"));
+                }
+                self.require(y, scope, "uint")?;
+                if z != 0 {
+                    self.require(z, scope, "uint")?
+                }
+                let num = |i: Id| (self.b.nodes[i].kind == "Number").then(|| self.b.nodes[i].num());
+                if let Some(lo) = num(y)
+                    && (t.is("array") && (lo > t.length || lo == t.length && n.kind == "Index")
+                        || num(z).is_some_and(|hi| lo > hi))
+                {
+                    return Err(self.err(y, "Index or range out of bounds"));
+                }
+                if t.is("array") && num(z).is_some_and(|hi| hi > t.length) {
+                    return Err(self.err(z, "Range out of bounds"));
+                }
+                result = if n.kind == "Index" {
+                    t.element
+                } else {
+                    self.b.types.slice(&t.element)
+                }
+            }
+            "Binary" => {
+                let shift = matches!(op, "<<" | ">>");
+                let add = matches!(op, "+" | "-");
+                let right_first =
+                    left.kind == "Number" && self.b.nodes[y].kind != "Number" && !shift
+                        || left.kind == "Name" && left.text == "null";
+                let h = if hint_ty.numeric() { hint } else { "" };
+                let (a, b) = if right_first {
+                    let b = self.expr(y, scope, h)?;
+                    (self.expr(x, scope, &b)?, b)
+                } else {
+                    let a = self.expr(x, scope, h)?;
+                    let b = self.expr(
+                        y,
+                        scope,
+                        if shift || add && self.b.types[&a].is("pointer") {
+                            "uint"
+                        } else {
+                            &a
+                        },
+                    )?;
+                    (a, b)
+                };
+                let t = &self.b.types[&a];
+                if matches!(op, "&&" | "||") {
+                    self.expect(x, &a, "bool")?;
+                    self.expect(y, &b, "bool")?;
+                    result = "bool".into()
+                } else if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
+                    if t.size != 1
+                        || t.agg()
+                        || matches!(t.kind, "function" | "bool") && !matches!(op, "==" | "!=")
+                    {
+                        return Err(left.span.err(format!("Cannot compare {a}")));
+                    }
+                    self.expect(y, &b, &a)?;
+                    result = "bool".into()
+                } else if add && t.is("pointer") {
+                    self.expect(y, &b, "uint")?;
+                    result = a
+                } else {
+                    if !t.numeric() {
+                        return Err(left.span.err("Expected an integer"));
+                    }
+                    self.expect(y, &b, if shift { "uint" } else { &a })?;
+                    result = a
+                }
+            }
+            "Unit" => {}
+            _ => return Err(n.span.err(format!("Unexpected expression {}", n.kind))),
+        }
+        self.b.types.layout(&result, n.span)?;
+        let t = &self.b.types[&result];
+        if t.is("pointer") && hint_ty.is("slice") {
+            let inner = &self.b.types[&t.element];
+            if inner.is("array") && hint_ty.element == inner.element {
+                self.a.decay.insert(id, inner.length);
+                result = hint.into()
+            }
+        }
+        self.a.types.insert(id, result.clone());
+        Ok(result)
+    }
+}

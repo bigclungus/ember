@@ -7,7 +7,7 @@ import { assemble } from './assembler.js';
 const bytes = await readFile(new URL('./ember_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
 function load(source: string) {
-  const program = assemble(source, cpu.encode);
+  const program = assemble(source);
   cpu.reset();
   if (program.stackEnabled) assert.equal(cpu.enable_stack(), 1);
   for (const word of program.words) assert.equal(cpu.append(word), 1);

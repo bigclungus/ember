@@ -1,34 +1,4 @@
-// Compiler-provided EmberASM procedures, linked only when needed.
-// The high bit of a signed dividend determines the sign of the remainder.
-export const signedDivide = `__div:
-push d
-push e
-mov c, a
-shr c, 31
-mov d, 0
-sub d, c
-mov c, b
-shr c, 31
-mov e, 0
-sub e, c
-xor a, d
-sub a, d
-xor b, e
-sub b, e
-xor e, d
-div a, b
-xor a, e
-sub a, e
-pop e
-pop d
-ret`;
-
-// Implicit first-fit heap. Header word 0 includes the header in its size,
-// Save the requested count before rounding. Return A = address, B = count.
-// The compiler emits the failure exits for __zero, __oom and __bad_free.
-// Header word 1 is the allocation flag. Mutations are atomic with respect to IRQs.
-export function allocator(limit: number) {
-  return `__alloc:
+__alloc:
 push s
 disableint
 push d
@@ -122,5 +92,4 @@ __done:
 pop e
 pop d
 pop s
-ret`;
-}
+ret

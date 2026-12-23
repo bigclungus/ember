@@ -7,7 +7,7 @@ import { assemble, disassemble } from './assembler.js';
 const bytes = await readFile(new URL('./ember_cpu_web.wasm', import.meta.url));
 const cpu = await instantiateCpu(bytes);
 function load(source: string) {
-  const { words } = assemble(source, cpu.encode);
+  const { words } = assemble(source);
   cpu.reset();
   for (const word of words) assert.equal(cpu.append(word), 1);
 }
@@ -17,14 +17,14 @@ test('new instructions assemble and encode every register pair, reject invalid s
   for (const [name, opcode] of Object.entries({MUL:22, DIV:23, SHL:24, SHR:25, ROL:26, ROR:27})) {
     for (const [i, dst] of ['A','B','C','S','PC','SP','D','E','F'].entries()) {
       for (const [j, src] of ['A','B','C','S','PC','SP','D','E','F'].entries()) {
-        const word = assemble(`${name.toLowerCase()} ${dst}, ${src}`, cpu.encode).words[0];
+        const word = assemble(`${name.toLowerCase()} ${dst}, ${src}`).words[0];
         assert.equal(word & 255, opcode);
         assert.equal(word, cpu.encode(opcode, i, j) >>> 0);
         assert.equal(cpu.valid_instruction(word), 1);
         assert.equal(cpu.valid_instruction(word | (1 << 16)), 0);
       }
     }
-    for (const syntax of [name, `${name} A`, `${name} A, 1048576`, `${name} A, B, C`]) assert.throws(() => assemble(syntax, cpu.encode), /Line 1/);
+    for (const syntax of [name, `${name} A`, `${name} A, 1048576`, `${name} A, B, C`]) assert.throws(() => assemble(syntax), /Line 1/);
   }
 });
 
@@ -68,8 +68,8 @@ test('every operand form round trips through the WASM decoder and the inspector'
     forms.push(`${op} F, 1048575`, `${op} F, E`);
   }
   for (const op of ['JMP','JO','JE','JNE','JLT','JGT','JLE','JGE','CALL']) forms.push(`${op} 131068`);
-  const { words } = assemble(forms.join('\n'), cpu.encode);
-  assert.deepEqual(words.map(w => disassemble(w, cpu.valid_instruction)), forms);
+  const { words } = assemble(forms.join('\n'));
+  assert.deepEqual(words.map(w => disassemble(w)), forms);
   for (const offset of [32768, -32769]) assert.equal(cpu.encode(6, 0, 1, offset), 0);
   assert.equal(cpu.encode(4, 0, 1, 1), 0);
   assert.equal(cpu.encode(2, 0, 1048576), 0);
@@ -130,9 +130,9 @@ mov [%last], f
 mov d, [131068]
 halt
 table_1: @asm:data 42, 0`;
-  const { words } = assemble(source, cpu.encode);
+  const { words } = assemble(source);
   assert.equal(words.length, 9);
-  assert.deepEqual(words.slice(0, 6).map(word => disassemble(word, cpu.valid_instruction)),
+  assert.deepEqual(words.slice(0, 6).map(word => disassemble(word)),
     ['MOV B, 28', 'MOV A, [28]', 'MOV [32], A', 'MOV F, [32]', 'MOV [131068], F', 'MOV D, [131068]']);
   load(source);
   for (let i = 0; i < 6; i++) assert.equal(cpu.step(), 1);
@@ -147,7 +147,7 @@ table_1: @asm:data 42, 0`;
 test('direct MOV checks operands and bounds before encoding', () => {
   for (const form of ['mov a, []', 'mov [131072], a', 'mov a, [-1]', 'mov a, [missing]',
     'mov a, [100', 'mov [3], 4', 'mov [1], [2]', 'mov a, [1 + b]', 'mov a, [0x1ffff + 1]']) {
-    assert.throws(() => assemble(form, cpu.encode), /Line 1/, form);
+    assert.throws(() => assemble(form), /Line 1/, form);
   }
   for (const opcode of [36, 37, 40, 41]) {
     assert.equal(cpu.encode(opcode, 0, 131072), 0);
@@ -176,8 +176,8 @@ data: @asm:byte 0x11
   assert.equal(cpu.take_write(),34);
   assert.equal(cpu.take_write(),-1);
   for(const source of ['@asm:byte 256','@asm:byte 1\nnop','#3\n@asm:data 1','jmp 3'])
-    assert.throws(()=>assemble(source,cpu.encode),/Line/);
-  assert.deepEqual(assemble('@asm:byte "abc", 0',cpu.encode).words,[0x636261]);
+    assert.throws(()=>assemble(source),/Line/);
+  assert.deepEqual(assemble('@asm:byte "abc", 0').words,[0x636261]);
 });
 
 test('misaligned word accesses and fetches trap without committing', () => {

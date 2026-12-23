@@ -2,6 +2,22 @@
 
 [Open Ember](https://apps.clung.us/ember/) to write a program, inspect its compilation to EmberASM, and step through it on EmberCPU. The 32-bit processor is written in Rust and has six general-purpose registers, a status register, a program counter, a stack pointer and unified byte-addressed memory.
 
+## Compile from a terminal
+
+Install the native compiler from this checkout with stable Rust and Cargo.
+
+```sh
+cargo install --locked --path compiler
+emberc ~/dev/main.ember
+emberc --check ~/dev/main.ember
+emberc --emit asm -o - ~/dev/main.ember
+emberc --emit json -o build.json ~/dev/main.ember
+```
+
+For local development you can also run `cargo run --locked -p ember-compiler --bin emberc -- main.ember`. The compiler needs only Rust. The default output is a little-endian program image next to the source, such as `~/dev/main.bin`. This raw image contains code and data. Use JSON to retain device declarations, stack configuration, symbols, debug mappings and the compiler stages. Use `--check` to validate without writing a file. Compilation errors include the filename, line and column and return a nonzero exit status.
+
+The entry file is the virtual `/main`. With the example above, `@!include(/lib/math)` reads `~/dev/lib/math`, even inside another included file. Include paths are exact and project-relative. Symlinks that resolve outside the project are rejected. See the [compiler architecture](docs/compiler-architecture.md).
+
 ## EmberASM example
 
 ```asm
@@ -276,9 +292,8 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Planned work
 
-- Move the toolchain into shared Rust libraries for the browser and a native `emberc`. See the [compiler architecture and migration checks](docs/compiler-architecture.md).
 - Explore shared program and library storage with uploads restricted to authorized GitHub identities.
-- Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
+- Prototype a language server and execution outside the browser.
 - Add associated functions and explore generic constraints.
 - Backlog items include modules, visibility rules and imports.
 
@@ -409,11 +424,10 @@ The build compiles the TypeScript modules, tests and HTTP server into
 in `dist/`. Serve `dist/` over HTTP to try the page locally, for example
 with `python3 -m http.server --directory dist 8000`. Rebuild after edits.
 
-Run both Rust test suites and the browser logic tests with
+Run all native tests and the browser tests with
 
 ```sh
-cargo test --locked
-cargo test --locked --manifest-path web/Cargo.toml
+cargo test --locked --workspace
 pnpm test
 ```
 
@@ -421,4 +435,4 @@ pnpm test
 the same modules and WASM used by the page. On the Clungus host, publish
 a successful build with `clungus-app publish ember dist`.
 
-The Rust crates are `ember-cpu` and `ember-cpu-web`. The latter builds `ember_cpu_web.wasm`. The old address uses a separate redirect in `deploy/legacy`, published with `clungus-app publish toy-cpu deploy/legacy` after verifying Ember. Ordinary releases only need to publish `ember`.
+The browser adapter `ember-cpu-web` builds `ember_cpu_web.wasm`. The old address uses a separate redirect in `deploy/legacy`, published with `clungus-app publish toy-cpu deploy/legacy` after verifying Ember. Ordinary releases only need to publish `ember`.

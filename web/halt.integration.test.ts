@@ -13,9 +13,9 @@ halt
 MOV A, 99
 handler: MOV B, 7
 IRET`;
-  const program = assemble(source, cpu.encode);
+  const program = assemble(source);
   assert.deepEqual(program.words.slice(0, 3), [28, 31, 2 | (99 << 12)]);
-  assert.throws(() => assemble('HALT A', cpu.encode), /takes no operands/);
+  assert.throws(() => assemble('HALT A'), /takes no operands/);
   assert.equal(cpu.encode(31, 1, 0), 0);
   assert.equal(cpu.valid_instruction(31), 1);
   assert.equal(cpu.valid_instruction(31 | (1 << 8)), 0);

@@ -1,10 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assemble, type LineAddresses } from './assembler.js';
-import type { Cpu } from './cpu.js';
-const encode: Cpu['encode'] = (op, dst, operand, offset = 0) =>
-  (op | (dst << 8) | (operand << ([9,10,11,15,20,32,33,34,35].includes(op) ? 8 : 12)) | (offset << 16)) >>> 0;
-const parse = (source: string, addresses: LineAddresses = []) => assemble(source, encode, addresses).words;
+const parse = (source: string, addresses: LineAddresses = []) => assemble(source, addresses).words;
 
 test('numeric literals and address forms, with bounds', () => {
   assert.deepEqual(parse('#0B1000\n@asm:data 0XfF\nmov a, 0b0011\njmp 0x10'), [0, 0, 255, 2 | (3 << 12), 9 | (16 << 8)]);
@@ -53,15 +50,15 @@ test('NUL and newline escapes work in data, immediates and jump targets', () => 
 
 test('device definitions, forward aliases, cycles, collisions and limits', () => {
   const program = '@io:lamp Lamp_1, home\n@io:switch button, 0x7fff\nMOV a, lAMp_1\n@asm:address 50\nhome:';
-  const result = assemble(program, encode);
+  const result = assemble(program);
   assert.deepEqual(result.words, [2 | (50 << 12)]);
   assert.deepEqual(result.devices, [{kind:'lamp', name:'Lamp_1', address:50}, {kind:'switch', name:'button', address:32767}]);
   for (const s of [
     '@io:lamp x, x', '@io:lamp x, y\n@io:switch y, x', '@io:lamp x, missing',
     '@io:lamp x, 4\n@io:switch y, 4', '@io:lamp x, 0\nnop', '@io:lamp x, 2\n@asm:data "abc"',
     '@io:lamp x, 3\nX: nop', 'nop\n@io:switch x, 5', '@io:lamp x, #5', '@io:lamp 1x, 5', '@io:lamp x, 131072'
-  ]) assert.throws(() => assemble(s, encode), /Line/);
-  assert.doesNotThrow(() => assemble('@io:lamp x, 3\n#4\nnop', encode));
+  ]) assert.throws(() => assemble(s), /Line/);
+  assert.doesNotThrow(() => assemble('@io:lamp x, 3\n#4\nnop'));
 });
 
 test('multiword end of memory and address gutter', () => {
@@ -72,14 +69,14 @@ test('multiword end of memory and address gutter', () => {
 });
 
 test('stack placement, collisions and operand forms', () => {
-  const result = assemble('@io:lamp light, 126975\n@conf:stack\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072', encode);
+  const result = assemble('@io:lamp light, 126975\n@conf:stack\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072');
   assert.equal(result.stackEnabled, true);
   assert.equal(result.words.length, 5);
   assert.deepEqual(result.devices, [{kind:'lamp', name:'light', address:126975}]);
-  assert.equal(assemble('nop', encode).stackEnabled, false);
-  for (const source of ['@conf:stack 1', '@conf:stack\n@conf:stack', 'x:\n@conf:stack', '@asm:address 0\n@conf:stack', '@conf:stack\n@io:lamp x, 1', '@io:lamp x, 126976\n@conf:stack', '@conf:stack\n#126976\nnop', '@conf:stack\n#126972\n@asm:data 1,2', '@conf:stack\n#126976\nx:', 'push', 'pop a,b', 'ret a', 'call 131072']) assert.throws(() => assemble(source, encode), /Line/);
-  assert.equal(assemble('@conf:stack\n#126972\nnop', encode).words.length, 31744);
-  assert.equal(assemble('#131068\nnop', encode).words.length, 32768);
+  assert.equal(assemble('nop').stackEnabled, false);
+  for (const source of ['@conf:stack 1', '@conf:stack\n@conf:stack', 'x:\n@conf:stack', '@asm:address 0\n@conf:stack', '@conf:stack\n@io:lamp x, 1', '@io:lamp x, 126976\n@conf:stack', '@conf:stack\n#126976\nnop', '@conf:stack\n#126972\n@asm:data 1,2', '@conf:stack\n#126976\nx:', 'push', 'pop a,b', 'ret a', 'call 131072']) assert.throws(() => assemble(source), /Line/);
+  assert.equal(assemble('@conf:stack\n#126972\nnop').words.length, 31744);
+  assert.equal(assemble('#131068\nnop').words.length, 32768);
 });
 
 test('nested textual defines respect quotes, comments, bare labels, commas and use sites', () => {
@@ -93,7 +90,7 @@ base: @asm:data %pair, base, "%port", '%', ';' ; %missing
 @asm:push %regs
 @asm:pop b, a`;
   const addresses: LineAddresses = [];
-  const result = assemble(src, encode, addresses);
+  const result = assemble(src, addresses);
   assert.deepEqual(result.devices, [{kind:'textout', name:'screen', address:4001, width:3}]);
   assert.deepEqual(result.words.slice(0, 10), [4001,4000,0,37,112,111,114,116,37,59]);
   assert.deepEqual(result.words.slice(10), parse('push a\npush b\npop b\npop a'));
@@ -115,7 +112,7 @@ first: @asm:push a, d, f
 after: jmp first + 12
 @asm:address after + 12
 @asm:data first + 0x10 - 0b10`;
-  const p = assemble(src, encode);
+  const p = assemble(src);
   assert.equal(p.devices[0].address, 50);
   assert.deepEqual(p.words.slice(6), [41,10,44,44,9 | (12 << 8),0,0,14]);
   assert.deepEqual(parse('#4 + 8\nnop'), [0,0,0,1]);

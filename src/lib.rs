@@ -325,3 +325,19 @@ mod tests {
         assert_eq!(Nop.execute(&cpu).unwrap().pc, 0);
     }
 }
+// Reject out-of-range fields before packing. The same decoder used by step()
+// validates register numbers, allowed opcodes and reserved bits.
+pub fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Word {
+    if op > 255 || dst > 15 || (!matches!(op, 6 | 7 | 38 | 39) && offset != 0) { return 0; }
+    let word = match op {
+        9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_BYTES as Word => op | operand << 8,
+        36 | 37 | 40 | 41 if operand < MEMORY_BYTES as Word => op | dst << 8 | operand << 12,
+        2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
+        3..=8 | 12..=14 | 22..=27 | 38 | 39 if operand < 16 && i16::try_from(offset).is_ok() =>
+            op | dst << 8 | operand << 12 | (offset as Word) << 16,
+        18 | 19 if operand == 0 => op | dst << 8,
+        1 | 21 | 28..=31 if dst == 0 && operand == 0 => op,
+        _ => return 0,
+    };
+    if EncodedInstruction::decode(word).is_ok() { word } else { 0 }
+}

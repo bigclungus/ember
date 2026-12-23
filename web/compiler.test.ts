@@ -7,7 +7,7 @@ import { compile, stopReason, sourceSpan } from './compiler.js';
 
 const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
 function load(source: string, files?: Map<string,string>) {
-  const result = compile(source, cpu.encode, files);
+  const result = compile(source, files);
   assert.ok(result.program, result.error?.message);
   const p = result.program;
   assert.equal(p.words.length, Math.ceil(result.locations.length / 4));
@@ -103,7 +103,7 @@ test('errors retain earlier stages and never return runnable output', () => {
     ['io key: switch = switch(bad); fn bad(x:uint) {} fn main(){}', /no parameters/],
     ['io out: textout = textout(126976); fn main(){}', /overlap|collid/i],
   ] as const) {
-    const build = compile(source, cpu.encode);
+    const build = compile(source);
     assert.equal(build.program,undefined);
     assert.ok(build.tokens.length);
     assert.match(build.error!.message,pattern);
@@ -115,7 +115,7 @@ test('function declarations use colon, saved drafts migrate without changing sig
   const next = 'fn pass(f: (int) -> int): (int) -> int { f } // fn f() -> int';
   assert.equal(upgradeDeclarations(old),next);
   assert.equal(upgradeDeclarations(next),next);
-  assert.match(compile('fn main() -> () {}',cpu.encode).error!.message,/return type/);
+  assert.match(compile('fn main() -> () {}').error!.message,/return type/);
 });
 
 test('signed arithmetic, comparison, shifts and canonical casts', () => {
@@ -215,10 +215,10 @@ test('bad frees and dynamic bounds stop on the compiler fault, not the program e
 test('array lengths, invalid literals, missing returns and callback types are checked', () => {
   for(const stmt of ['let v: bool = 1;', 'let v: int = 2147483648;', "let c = 'é';", "let c = 'ab';",
     'let a: [uint; 2] = [1,2,3];', 'let a = [1,2]; a[2] = 9;', 'let f: (int) -> int = main;', 'if 1 {}']){
-    assert.ok(compile('fn main(){ '+stmt+' }',cpu.encode).error,stmt);
+    assert.ok(compile('fn main(){ '+stmt+' }').error,stmt);
   }
-  assert.ok(compile('fn bad(): ! {} fn main() {}',cpu.encode).error);
-  assert.ok(compile('fn wait(): ! {loop {}} fn main(){ wait() }',cpu.encode).program);
+  assert.ok(compile('fn bad(): ! {} fn main() {}').error);
+  assert.ok(compile('fn wait(): ! {loop {}} fn main(){ wait() }').program);
 });
 
 test('arrays crossing all argument registers are contiguous, passed by value, and can be returned indirectly', () => {
@@ -279,7 +279,7 @@ test('little-endian byte packing, sizeof, truncation and scaled pointers', () =>
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[0x44332211,23,34,1]);
-  assert.match(compile('fn main(){ let x: byte = 256; }',cpu.encode).error!.message,/out of range/);
+  assert.match(compile('fn main(){ let x: byte = 256; }').error!.message,/out of range/);
 });
 
 test('a pointer cast does not realign an unaligned heap address', () => {
@@ -411,22 +411,22 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
     ['pop a',/Cannot pop/],['push a',/Unbalanced/],['back: push a\n    jmp back',/stack depths/],
     ['je done\n    push b\n    done:',/Unbalanced|stack depths/]
   ] as const) {
-    const b=compile('fn main() {\n  asm {\n    '+body+'\n  }\n}',cpu.encode);
+    const b=compile('fn main() {\n  asm {\n    '+body+'\n  }\n}');
     assert.equal(b.program,undefined,body);
     assert.match(b.error!.message,pattern,body);
     if(!body.includes('\n')) assert.equal(b.error!.at.line,3,body);
     assert.doesNotMatch(b.error!.message,/· Line \d+:/);
   }
   for (const bad of ['asm(a=1,A=2) {}','asm(sp=0) {}','asm -> f {}','asm(a="string") {}']) {
-    assert.ok(compile('fn main() { '+bad+' }',cpu.encode).error,bad);
+    assert.ok(compile('fn main() { '+bad+' }').error,bad);
   }
-  assert.match(compile('asm fn main(){ nop }',cpu.encode).error!.message,/fall through/);
-  assert.match(compile('asm fn main(): ! { ret }',cpu.encode).error!.message,/not allowed/);
+  assert.match(compile('asm fn main(){ nop }').error!.message,/fall through/);
+  assert.match(compile('asm fn main(): ! { ret }').error!.message,/not allowed/);
 });
 
 test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
-  assert.match(compile('fn main(){let s="abc" as &[uint];}',cpu.encode).error!.message,/&\[char\].*&\[uint\].*individually/);
-  assert.match(compile('fn main(){let s=alloc(3).ptr as &[byte];}',cpu.encode).error!.message,/no slice length/);
+  assert.match(compile('fn main(){let s="abc" as &[uint];}').error!.message,/&\[char\].*&\[uint\].*individually/);
+  assert.match(compile('fn main(){let s=alloc(3).ptr as &[byte];}').error!.message,/no slice length/);
   load(`fn main() {
     let src = "abc";
     let dest = alloc(src.size).ptr;
@@ -537,7 +537,7 @@ test('panic diverges, validates messages and allows a user implementation',()=>{
   for(let i=0;i<100;i++) if(cpu.step()!==1) break;
   assert.equal(stopReason(b,cpu),'Panic: stopped at line 1');
   for(const args of ['123','"one","two"','true'])
-    assert.match(compile('fn main(){ panic('+args+'); }',cpu.encode).error!.message,/string literal/);
+    assert.match(compile('fn main(){ panic('+args+'); }').error!.message,/string literal/);
   const custom=load(`asm fn panic(): ! {
     mov a, 777
     halt
@@ -594,7 +594,7 @@ test('raw indexing scales by the pointee size and skips slice bounds checks',()=
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012,4016].map(a=>cpu.memory_read(a)),[1,4,25,8,42]);
-  assert.match(compile('fn main(){ let p = 4000 as *uint; let s = p[..]; }',cpu.encode).error!.message,/raw pointer/);
+  assert.match(compile('fn main(){ let p = 4000 as *uint; let s = p[..]; }').error!.message,/raw pointer/);
 });
 
 test('textout is a fixed write-only array that can be passed as a slice or raw address',()=>{
@@ -622,8 +622,8 @@ test('textout is a fixed write-only array that can be passed as a slice or raw a
   assert.equal(String.fromCharCode(...[0,1,2,3,4,9].map(i=>cpu.text_byte(port.address+i,0))),'abcde!');
   const prefix='io display: textout = textout(10); fn main(){ ';
   for(const stmt of ['let c = display[0];','let copy = display;'])
-    assert.match(compile(prefix+stmt+' }',cpu.encode).error!.message,/write only/);
-  assert.match(compile(prefix+"display[10] = 'a'; }",cpu.encode).error!.message,/bounds/);
+    assert.match(compile(prefix+stmt+' }').error!.message,/write only/);
+  assert.match(compile(prefix+"display[10] = 'a'; }").error!.message,/bounds/);
   load(prefix+'let p = display.ptr; let x = p[0]; }');
   let status=1;
   for(let i=0;i<100 && status===1;i++) status=cpu.step();
@@ -632,14 +632,14 @@ test('textout is a fixed write-only array that can be passed as a slice or raw a
 
 test('field names parse generically and diagnostic spans point at the missing member',()=>{
   const source='fn main(){ let src = "abc"; let n = src.missing; }';
-  const b=compile(source,cpu.encode);
+  const b=compile(source);
   assert.ok(b.ast);
   assert.equal(b.error!.at.start,source.indexOf('missing'));
   assert.equal(b.error!.at.end,b.error!.at.start+7);
   assert.match(b.error!.message,/Value `src` of type `&\[char\]` has no field named `missing`.*size.*ptr/);
-  assert.match(compile('fn main(){ let n=1; let x=n.ptr; }',cpu.encode).error!.message,/type `uint` has no field/);
-  assert.match(compile('fn main(){ let p = 10 as *char; let n=p.size; }',cpu.encode).error!.message,/type `\*char` has no field/);
-  assert.match(compile('fn main(){ let a = [1,2]; let s: &[byte] = &a; }',cpu.encode).error!.message,/Expected &\[byte\]/);
+  assert.match(compile('fn main(){ let n=1; let x=n.ptr; }').error!.message,/type `uint` has no field/);
+  assert.match(compile('fn main(){ let p = 10 as *char; let n=p.size; }').error!.message,/type `\*char` has no field/);
+  assert.match(compile('fn main(){ let a = [1,2]; let s: &[byte] = &a; }').error!.message,/Expected &\[byte\]/);
 });
 
 test('draft migration distinguishes slice types from array pointers, literals, comments and assembly',()=>{
@@ -659,7 +659,7 @@ fn main() {
   assert.equal(migrated,legacy.replace('s: *[char]','s: &[char]').replace('s.len','s.size')
     .replace('v: *[char] = &a','v: &[char] = a').replace('(*ptr).len','(*ptr).size'));
   assert.equal(upgradeDeclarations(migrated),migrated);
-  assert.match(compile(legacy,cpu.encode).error!.message,/Slice types use &\[T\]/);
+  assert.match(compile(legacy).error!.message,/Slice types use &\[T\]/);
   load(migrated);
   run();
   assert.equal(cpu.memory_read(4000),5);
@@ -700,7 +700,7 @@ test('as checks each direct conversion against the directional cast matrix',()=>
   };
   for (const [from,targets] of Object.entries(allowed)) {
     for (const to of [...Object.keys(allowed),'&[byte]','()','!']) {
-      const b=compile('fn probe(v: '+from+') { v as '+to+'; } fn main() {}',cpu.encode);
+      const b=compile('fn probe(v: '+from+') { v as '+to+'; } fn main() {}');
       const context=from+' as '+to;
       if (targets.includes(to)) {
         assert.ok(b.program,context+' '+b.error?.message);
@@ -740,7 +740,7 @@ test('invalid casts fail before codegen in local and static initializers',()=>{
     'fn main(){ let x = () as uint; }',
     'fn main(){ let x = panic() as uint; }'
   ]) {
-    const b=compile(source,cpu.encode);
+    const b=compile(source);
     assert.match(b.error!.message,/Cannot cast/);
     assert.equal(b.assembly,undefined);
   }
@@ -762,12 +762,12 @@ test('nested includes compile in order, with original offsets and one global nam
     assert.equal(text.slice(span.start,span.end),text.slice(text.indexOf('fn '+name)).trimEnd());
     assert.equal(sourceSpan(b,b.locations[fn.entry]).file,file);
   }
-  assert.equal(compile('fn main(){ let s = "@!include(/missing)"; }',cpu.encode).error,undefined);
+  assert.equal(compile('fn main(){ let s = "@!include(/missing)"; }').error,undefined);
 });
 test('include expansion reports the offending file, path, cycle or repeated definition',()=>{
   const files = new Map([['/a','\n@!include(/b)'],['/b','@!include(/main)']]);
   const main = '@!include(/a)\nfn main(){}';
-  const error = () => compile(main,cpu.encode,files).error!.message;
+  const error = () => compile(main,files).error!.message;
   assert.match(error(),/\/b · Line 1.*cycle.*\/main → \/a → \/b → \/main/);
   files.delete('/b');
   assert.match(error(),/\/a · Line 2.*File not found: \/b/);
@@ -778,17 +778,17 @@ test('include expansion reports the offending file, path, cycle or repeated defi
   files.set('/a','@!include(/b) extra');
   assert.match(error(),/on its own line/);
   files.set('/a','fn test() {}');
-  assert.match(compile('@!include(/a)\n'+main,cpu.encode,files).error!.message,/Duplicate.*test/);
+  assert.match(compile('@!include(/a)\n'+main,files).error!.message,/Duplicate.*test/);
   for (let i=0;i<20;i++) files.set('/'+i,('@!include(/'+(i+1)+')\n').repeat(2));
   files.set('/20','');
-  assert.match(compile('@!include(/0)',cpu.encode,files).error!.message,/expansion limit/);
+  assert.match(compile('@!include(/0)',files).error!.message,/expansion limit/);
 });
 test('compiler diagnostics and runtime failures point into the included file',()=>{
   const main = '@!include(/lib)\nfn main(){ fail(); }';
   const files = new Map([['/lib','fn fail(){\n  ?\n}']]);
   for (const expr of ['?', 'let = 3;', 'foo();']) {
     files.set('/lib','fn fail(){\n  '+expr+'\n}');
-    const err = compile(main,cpu.encode,files).error!;
+    const err = compile(main,files).error!;
     assert.match(err.message,/^\/lib · Line 2/);
     assert.equal(err.at.start,files.get('/lib')!.indexOf(expr)+ (expr==='let = 3;' ? 4 : 0));
   }
@@ -810,7 +810,7 @@ test('repeated statement includes share scope and keep distinct breakpoint lines
   const fn = sourceSpan(b,b.analysis!.functions.get('main')!.node);
   assert.equal(fn.file,'/main');
   assert.equal(source.slice(fn.start,fn.end),source);
-  const bad = compile(source.replace('4000','?'),cpu.encode,new Map([['/inc','x = x + 1;\n']]));
+  const bad = compile(source.replace('4000','?'),new Map([['/inc','x = x + 1;\n']]));
   assert.equal(bad.error?.at.start,source.indexOf('4000'));
   assert.match(bad.error!.message,/^\/main · Line 5/);
 });
@@ -868,7 +868,7 @@ test('concrete types propagate through arrays, slices, pointers, casts, signatur
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[1,15,104,42]);
 });
 test('generic diagnostics preserve file locations and reject unbounded expansion',()=>{
-  const invalid = compile('@!include(/lib)\nfn main() { max<bool>(true,false); }',cpu.encode,new Map([['/lib',maxSource]]));
+  const invalid = compile('@!include(/lib)\nfn main() { max<bool>(true,false); }',new Map([['/lib',maxSource]]));
   assert.match(invalid.error!.message,/\/lib · Line 1.*max<bool>.*Cannot compare bool/);
   for (const [src,pattern] of [
     ['fn main<T>(){}',/generic entry point/],
@@ -884,7 +884,7 @@ test('generic diagnostics preserve file locations and reject unbounded expansion
     ['fn f<T>(){ f<(T,T) -> T>(); } fn main(){ f<uint>(); }',/grows too large/],
     ['fn f<T>(){ sizeof([T; 100000]); } fn main(){ f<uint>(); }',/does not fit/],
     ['fn f<T>(){} fn main(){ let x: T = 0; }',/Expected a type/]
-  ] as const) assert.match(compile(src,cpu.encode).error!.message,pattern,src);
+  ] as const) assert.match(compile(src).error!.message,pattern,src);
 });
 test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
   load(`fn main(){ let a = 1; let b = 3; let p = &b;
@@ -985,7 +985,7 @@ test('a let initializer sees the old local and shadowing retains distinct storag
   const vars = b.analysis!.main.variables.filter(v=>v.node.text==='a');
   assert.equal(vars[0].until,vars[1].from);
   assert.equal(vars[1].until,vars[3].from);
-  assert.match(compile('fn f(x:uint,x:uint){} fn main(){}',cpu.encode).error!.message,/Duplicate parameter/);
+  assert.match(compile('fn f(x:uint,x:uint){} fn main(){}').error!.message,/Duplicate parameter/);
 });
 test('invalid layouts, fields and switch arms fail before assembly',()=>{
   for (const [source,pattern] of [
@@ -1002,7 +1002,7 @@ test('invalid layouts, fields and switch arms fail before assembly',()=>{
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.b, _ -> 0 }; }',/no field/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> true, _ -> 0 }; }',/Expected bool/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { _ -> 0, Choice::a -> 1 }; }',/Unreachable/]
-  ] as const) assert.match(compile(source,cpu.encode).error!.message,pattern,source);
+  ] as const) assert.match(compile(source).error!.message,pattern,source);
 });
 
 test('generic records share layouts across nested applications, functions, pointers and switches',()=>{
@@ -1034,5 +1034,5 @@ test('generic records share layouts across nested applications, functions, point
     ['struct X<T>{ a:T } fn main(){ X<uint>{a:true}; }',/Expected uint/],
     ['struct X<T>{ a:X<T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
     ['struct X<T>{ a:X<*T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
-  ] as const) assert.match(compile(source,cpu.encode).error!.message,pattern);
+  ] as const) assert.match(compile(source).error!.message,pattern);
 });
