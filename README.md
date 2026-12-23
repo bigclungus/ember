@@ -276,6 +276,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Planned work
 
+- Move the toolchain into shared Rust libraries for the browser and a native `emberc`. See the [compiler architecture and migration checks](docs/compiler-architecture.md).
 - Explore shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser. The compiler takes source text and a CPU encoder without DOM dependencies.
 - Add associated functions and explore generic constraints.
