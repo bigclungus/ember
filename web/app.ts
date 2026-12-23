@@ -39,25 +39,44 @@ const editorStyle = editorShell.style;
 const gutter = $('gutter');
 const highlights = $('highlights');
 
+const lineNumbers = field('line-numbers', 'input');
+const instructionNumbers = field('instruction-numbers', 'input');
+const gutterKey = 'toy-cpu.gutter';
+try {
+  if (window.localStorage.getItem(gutterKey) === 'instructions') instructionNumbers.checked = true;
+} catch { /* Use the default when storage is unavailable. */ }
+
 function updateLines() {
   const current = loaded && cpu ? cpu.pc() >>> 0 : null;
   const rows = editor.value.split(/\r?\n/);
-  const width = lineAddresses.reduce((max, range) => !range ? max : Math.max(max, range.start === range.end ? String(range.start).length : `${range.start}–${range.end}`.length), 5);
-  editorStyle.setProperty('--gutter-width', `calc(${width}ch + 0.5rem)`);
+  const showAddresses = instructionNumbers.checked;
+  let width = 5;
   gutter.replaceChildren();
   highlights.replaceChildren();
   for (let i = 0; i < rows.length; i++) {
     const range = lineAddresses[i];
     const active = current !== null && range !== undefined && current >= range.start && current <= range.end;
     const number = document.createElement('div');
-    number.textContent = range === undefined ? '' : range.start === range.end ? `${range.start}` : `${range.start}–${range.end}`;
+    if (!showAddresses) number.textContent = String(i + 1);
+    else if (range) number.textContent = range.start === range.end ? String(range.start) : `${range.start}–${range.end}`;
+    width = Math.max(width, number.textContent.length);
     number.className = active ? 'active' : '';
     gutter.append(number);
     const highlight = document.createElement('div');
     highlight.className = active ? 'active' : '';
     highlights.append(highlight);
   }
+  editorStyle.setProperty('--gutter-width', `calc(${width}ch + 0.5rem)`);
   syncScroll();
+}
+
+for (const option of [lineNumbers, instructionNumbers]) {
+  option.addEventListener('change', () => {
+    updateLines();
+    try {
+      window.localStorage.setItem(gutterKey, instructionNumbers.checked ? 'instructions' : 'lines');
+    } catch { /* Switching still works for this page. */ }
+  });
 }
 
 function syncScroll() {
@@ -190,10 +209,9 @@ function buildDevices() {
 
 function loadProgram() {
   try {
-    const addresses: LineAddresses = [];
-    const assembled = assemble(editor.value, cpu.encode, addresses);
+    lineAddresses = [];
+    const assembled = assemble(editor.value, cpu.encode, lineAddresses);
     const { words } = assembled;
-    lineAddresses = addresses;
     cpu.reset();
     if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
     for (const word of words) {

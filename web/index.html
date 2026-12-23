@@ -4,11 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261223-registers">
+  <link rel="stylesheet" href="style.css?v=20261223-gutter">
 </head>
 <body>
   <main>
-    <header class="page-header"><h1>Toy CPU</h1><a href="https://github.com/bigclungus/toy-cpu">Source code on GitHub</a></header>
+    <header class="page-header">
+      <h1>Toy CPU</h1>
+      <div class="gutter-mode" role="group" aria-label="Gutter numbering">
+        <span>Gutter</span>
+        <label title="Source line numbers, starting at 1">
+          <input type="radio" name="gutter-mode" id="line-numbers" checked>Lines
+        </label>
+        <label title="Word addresses matching the PC, starting at 0">
+          <input type="radio" name="gutter-mode" id="instruction-numbers">Instructions
+        </label>
+      </div>
+      <a href="https://github.com/bigclungus/toy-cpu">Source code on GitHub</a>
+    </header>
     <div class="layout">
       <section aria-label="Program">
         <div class="editor-shell">
@@ -151,6 +163,6 @@ halt</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261223-operands"></script>
+  <script type="module" src="app.js?v=20261223-gutter"></script>
 </body>
 </html>

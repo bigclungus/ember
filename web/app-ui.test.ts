@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 // Exercise the actual page handlers against a minimal DOM and the real WASM.
 type PageEvent = Pick<Event, 'type' | 'preventDefault'> & { key?: string };
 const tags: Record<string, string> = {
+  'line-numbers': 'input', 'instruction-numbers': 'input',
   program: 'textarea', address: 'input', 'program-slot': 'select',
   'save-slot': 'button', 'load-slot': 'button', load: 'button', step: 'button', run: 'button', stop: 'button',
 };
@@ -154,6 +155,8 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
   get('program').value = '@conf:stack\nmov f, 123\n@asm:push d, e, f\nmov e, [sp + 1]\n@asm:pop f, e, d';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
+  get('instruction-numbers').checked = true;
+  get('instruction-numbers').dispatchEvent(new Event('change'));
   get('address').value = '4';
   for (let i = 1; i <= 3; i++) {
     get('step').click();
@@ -166,4 +169,38 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
   }
   get('step').click();
   assert.equal(get('gutter').children[3].className, 'active');
+});
+
+test('gutter switches between source lines and addresses without resetting the CPU', async () => {
+  values.clear();
+  let { get } = await page();
+  const labels = () => get('gutter').children.map(row => row.textContent);
+  get('program').value = '; header\n\nstart:\nmov a, 7\nhalt\n#100\n@asm:data "hey"\n';
+  get('program').dispatchEvent(new Event('input'));
+  get('load').click();
+  get('step').click();
+  assert.deepEqual(labels(), ['1','2','3','4','5','6','7','8']);
+  const message = get('status').textContent;
+  get('instruction-numbers').checked = true;
+  get('instruction-numbers').dispatchEvent(new Event('change'));
+  assert.deepEqual(labels(), ['','','','0','1','','100–102','']);
+  assert.equal(get('gutter').children[4].className, 'active');
+  assert.equal(get('status').textContent, message);
+  assert.equal(get('pc').textContent, '1');
+  assert.equal(get('a').textContent, '7');
+  get('step').click();
+  assert.match(get('status').textContent, /halted/);
+  ({ get } = await page());
+  assert.equal(get('instruction-numbers').checked, true);
+  assert.equal(labels()[3], '0');
+  get('instruction-numbers').checked = false;
+  get('line-numbers').checked = true;
+  get('line-numbers').dispatchEvent(new Event('change'));
+  assert.equal(labels()[3], '4');
+  assert.equal(get('gutter').children[3].className, 'active');
+  get('program').value = 'nop\n; comment\ninvalid';
+  get('program').dispatchEvent(new Event('input'));
+  get('load').click();
+  assert.match(get('status').textContent, /Line 3/);
+  assert.deepEqual(labels(), ['1','2','3']);
 });
