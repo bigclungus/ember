@@ -103,3 +103,24 @@ fn typed_methods_and_cleanup() {
         "defer should release the block"
     );
 }
+
+#[test]
+fn shared_dependency_is_read_once_per_build() {
+    let main =
+        "@!include(/std/string)\n@!include(/std/mem)\nfn main(){ *(4000 as *uint) = string(); }";
+    for value in [11, 42] {
+        let mut reads = Vec::new();
+        let build = compile(main, |path| {
+            reads.push(path.to_owned());
+            match path {
+                "/std/string" => Some("@!include(/std/mem)\nfn string():uint { mem() }".into()),
+                "/std/mem" => Some(format!("fn mem():uint {{ {value} }}")),
+                _ => None,
+            }
+        });
+        assert!(build.error.is_none(), "{:?}", build.error);
+        assert_eq!(reads, ["/std/string", "/std/mem"]);
+        let cpu = execute(build.program.unwrap());
+        assert_eq!(cpu.memory.read(4000).unwrap(), value);
+    }
+}

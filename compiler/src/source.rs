@@ -130,7 +130,6 @@ struct Expansion {
     stack: Vec<String>,
     rows: Vec<String>,
     offset: usize,
-    visits: usize,
     size: usize,
     origins: Vec<Origin>,
 }
@@ -175,14 +174,20 @@ impl Expansion {
                         self.stack.join(" → ")
                     )));
                 }
-                let body = read(name).ok_or_else(|| err(format!("File not found: {name}")))?;
-                self.visits += 1;
-                self.size += body.encode_utf16().count();
-                if self.stack.len() >= 64 || self.visits > 1024 || self.size > 1_000_000 {
-                    return Err(err("Include expansion limit exceeded".into()));
+                // Active paths are cycles. A completed dependency contributes
+                // no rows, but its directive still advances the source offset.
+                if !included.contains(name) {
+                    if self.stack.len() >= 64 || included.len() >= 1024 {
+                        return Err(err("Include expansion limit exceeded".into()));
+                    }
+                    let body = read(name).ok_or_else(|| err(format!("File not found: {name}")))?;
+                    self.size += body.encode_utf16().count();
+                    if self.size > 1_000_000 {
+                        return Err(err("Include expansion limit exceeded".into()));
+                    }
+                    included.insert(name.into());
+                    self.visit(name, &body, read, included)?;
                 }
-                included.insert(name.into());
-                self.visit(name, &body, read, included)?;
             } else {
                 self.rows.push(text.into());
                 self.origins.push(Origin {
@@ -203,7 +208,7 @@ pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> R
     if b.source.contains("@!include") {
         let mut e = Expansion::default();
         e.visit("/main", &b.source, read, &mut b.included)?;
-        if e.visits > 0 {
+        if !b.included.is_empty() {
             b.source = e.rows.join("\n");
             b.origins = e.origins;
         }

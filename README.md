@@ -71,10 +71,10 @@ Then put the following in `/main`.
 fn main() { let answer = double(21); }
 ```
 
-- Each directive takes its own line. Ember expands it in place before parsing, including nested directives. Every occurrence expands again, so including the same definition twice produces a duplicate name error. IO still precedes functions in the expanded program.
+- Each directive takes its own line. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. This also applies to statement snippets. Different files still share one namespace. IO still precedes functions in the expanded program.
 - Paths are absolute, case sensitive and local to this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Paths never read from the host filesystem or network.
 - The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
-- Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 total includes and 1,000,000 UTF-16 code units of included source.
+- Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.
 
 ### Ember example
 

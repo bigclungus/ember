@@ -778,9 +778,13 @@ test('include expansion reports the offending file, path, cycle or repeated defi
   files.set('/a','@!include(/b) extra');
   assert.match(error(),/on its own line/);
   files.set('/a','fn test() {}');
-  assert.match(compile('@!include(/a)\n'+main,files).error!.message,/Duplicate.*test/);
-  for (let i=0;i<20;i++) files.set('/'+i,('@!include(/'+(i+1)+')\n').repeat(2));
-  files.set('/20','');
+  files.set('/b','fn test() {}');
+  assert.match(compile('@!include(/b)\n'+main,files).error!.message,/Duplicate.*test/);
+  files.set('/a','@!include(/b)');
+  files.set('/b','@!include(/a)');
+  assert.match(error(),/cycle.*\/main → \/a → \/b → \/a/);
+  for (let i=0;i<64;i++) files.set('/'+i,'@!include(/'+(i+1)+')');
+  files.set('/64','');
   assert.match(compile('@!include(/0)',files).error!.message,/expansion limit/);
 });
 test('compiler diagnostics and runtime failures point into the included file',()=>{
@@ -799,13 +803,13 @@ test('compiler diagnostics and runtime failures point into the included file',()
   assert.match(stopReason(b,cpu)!,/oops.*at \/lib line 2$/);
 });
 
-test('repeated statement includes share scope and keep distinct breakpoint lines',()=>{
+test('repeated statement includes run once and preserve breakpoint and diagnostic offsets',()=>{
   const source = 'fn main(){\r\n  let x = 0;\r\n  @!include(/inc)\r\n  @!include(/inc)\r\n  *(4000 as *uint) = x;\r\n}';
   const b = load(source,new Map([['/inc','x = x + 1;']]));
   run();
-  assert.equal(cpu.memory_read(4000),2);
+  assert.equal(cpu.memory_read(4000),1);
   const included = b.locations.filter(at=>sourceSpan(b,at).file === '/inc');
-  assert.equal(new Set(included.map(at=>at.line)).size,2);
+  assert.equal(new Set(included.map(at=>at.line)).size,1);
   assert.ok(included.every(at=>sourceSpan(b,at).line === 1));
   const fn = sourceSpan(b,b.analysis!.functions.get('main')!.node);
   assert.equal(fn.file,'/main');
@@ -1173,4 +1177,26 @@ test('pointer receivers and Self keep their declared type in nested method calls
     }`);
   run();
   assert.equal(cpu.memory_read(4000),8);
+});
+
+test('shared dependencies expand once in either order with original source locations',()=>{
+  const files = new Map([
+    ['/std/mem','fn mem(): uint { 21 }'],
+    ['/std/string','@!include(/std/mem)\nfn string(): uint { mem() }'],
+  ]);
+  for (const paths of [['/std/mem','/std/string'],['/std/string','/std/mem']]) {
+    const main = paths.map(p=>'@!include('+p+')\n').join('')+'fn main(){ *(4000 as *uint) = string() + mem(); }';
+    const b = load(main,files);
+    run();
+    assert.equal(cpu.memory_read(4000),42);
+    assert.deepEqual([...b.included],paths);
+    for (const [name,file,line] of [['mem','/std/mem',1],['string','/std/string',2],['main','/main',3]] as const) {
+      const fn = b.analysis!.functions.get(name)!;
+      const span = sourceSpan(b,fn.node);
+      assert.equal(span.file,file);
+      assert.equal(span.line,line);
+      assert.equal(span.start,(files.get(file) ?? main).indexOf('fn '+name));
+      assert.equal(sourceSpan(b,b.locations[fn.entry]).file,file);
+    }
+  }
 });

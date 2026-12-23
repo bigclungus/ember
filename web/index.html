@@ -61,7 +61,7 @@ fn main(): () {
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
             <summary>Ember quick reference</summary>
-            <p>Run and Debug always start at <code>/main</code>. Create a file with <b>New file</b>, then put <code>@!include(/lib/math)</code> on its own line where you want its contents. Each include expands in place, including nested ones. Paths are case sensitive and local to this browser. Renaming a file leaves existing include directives for you to update.</p>
+            <p>Run and Debug always start at <code>/main</code>. Create a file with <b>New file</b>, then put <code>@!include(/lib/math)</code> on its own line where you want its contents. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Paths are case sensitive and local to this browser. Renaming a file leaves existing include directives for you to update.</p>
             <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, byte, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);
