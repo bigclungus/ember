@@ -66,7 +66,8 @@ export function analyze(root: Tree) {
       if (width < 1 || width > address) fail(node,'Invalid device width or too little memory');
       address -= width;
       ports.set(name,{node,address,width});
-      types.set(node,pointer(node.annotation!.startsWith('text') ? CHAR : BOOL));
+      types.set(node,node.annotation === 'textout' ? array(CHAR,width) :
+        pointer(node.annotation === 'textin' ? CHAR : BOOL));
     }
   }
   function entry(name: string, at: Tree) {
@@ -110,9 +111,19 @@ export function analyze(root: Tree) {
     }
     function lvalue(n: Tree) {
       return n.kind === 'Index' || (n.kind === 'Unary' && n.text === '*') ||
-        (n.kind === 'Name' && (find(n) || globals.has(n.text)));
+        (n.kind === 'Name' && (find(n) || globals.has(n.text) || ports.get(n.text)?.node.annotation === 'textout'));
     }
-    function check(node: Tree, scope: Tree, hint?: Ty, write = false): Ty {
+    type Access = 'read' | 'write' | 'address';
+    function checkDevice(base: Tree, node: Tree, access: Access) {
+      if (access === 'address') return;
+      while (base.kind === 'Binary' || base.kind === 'Cast') base = base.children[0];
+      if (base.kind !== 'Name' || bindings.has(base)) return;
+      const device = ports.get(base.text);
+      if (!device) return;
+      const input = ['switch','textin'].includes(device.node.annotation!);
+      if (input === (access === 'write')) fail(node,base.text + ' is ' + (input ? 'read only' : 'write only'));
+    }
+    function check(node: Tree, scope: Tree, hint?: Ty, access: Access = 'read'): Ty {
       const [x,y,z] = node.children, op = node.text;
       const expr = (v: Tree, want?: Ty) => check(v,scope,want);
       const requireType = (v: Tree,t: Ty) => expect(v,expr(v,t),t);
@@ -158,7 +169,10 @@ export function analyze(root: Tree) {
         case 'Name': {
           const binding = find(node);
           if (binding) { bindings.set(node,binding); result = binding.type; }
-          else if (ports.has(op)) result = types.get(ports.get(op)!.node)!;
+          else if (ports.has(op)) {
+            result = types.get(ports.get(op)!.node)!;
+            if (result.array) checkDevice(node,node,access);
+          }
           else if (globals.has(op)) {
             if (staticInit) fail(node,'A static cannot read another variable');
             result = globals.get(op)!.declared!;
@@ -226,21 +240,28 @@ export function analyze(root: Tree) {
           result = NEVER;
           break;
         case 'Assign': {
+          if (x.kind === 'Field') {
+            expr(x);
+            fail(x,'Field '+x.text+' is read only');
+          }
           if (!lvalue(x)) fail(x,'Expected a variable, index or dereference');
-          const target = check(x,scope,undefined,true);
+          const target = check(x,scope,undefined,'write');
           requireType(y,target);
           break;
         }
         case 'Cast': {
-          const t = expr(x);
           result = node.declared!;
+          const t = check(x,scope,undefined,result.pointer ? 'address' : 'read');
+          if ((t.array || t.slice) && result.pointer) {
+            if (staticInit && t.array && x.kind !== 'Name') fail(node,'Give the array storage before taking its address');
+            break;
+          }
           if (t.slice && result.slice) {
             if (t.stride !== result.stride || t.element!.packed !== result.element!.packed)
               fail(node,'Cannot cast ' + t + ' to ' + result + '. Slice elements need the same size and alignment');
             break;
           }
           if (t.slice || result.slice) {
-            if (t.slice && result.pointer) fail(node,'Use .ptr to access the slice address before casting to ' + result);
             if (t.pointer && result.slice) fail(node,'Cannot cast ' + t + ' to ' + result + '. A pointer has no slice length');
             fail(node,'Cannot cast ' + t + ' to ' + result + '. A slice carries both an address and a length. Cast individual elements instead');
           }
@@ -253,21 +274,17 @@ export function analyze(root: Tree) {
           if (op === '-' && x.kind === 'Number' && Number(x.text) === 2147483648) {
             types.set(x,UINT); result = INT; break;
           }
-          const t = expr(x,op === '-' ? INT : undefined);
+          if (op === '*' && x.kind === 'Name' && !find(x) && ports.get(x.text)?.node.annotation === 'textout')
+            fail(node,x.text+' is a write only array. Use '+x.text+'[0] to write its first character');
+          const t = op === '&' ? check(x,scope,undefined,'address') : expr(x,op === '-' ? INT : undefined);
           if (op === '*') {
             if (!t.pointer) fail(x,'Expected a pointer');
-            let base = x;
-            while (base.kind === 'Binary' || base.kind === 'Cast') base = base.children[0];
-            const device = base.kind === 'Name' && !bindings.has(base) && ports.get(base.text);
-            if (device && write === ['switch','textin'].includes(device.node.annotation!))
-              fail(node,base.text + ' is ' + (write ? 'read only' : 'write only'));
+            checkDevice(x,node,access);
             result = t.element!;
           } else if (op === '&') {
-            if (x.kind === 'Range') result = t;
-            else {
-              if (!lvalue(x) && x.kind !== 'Array' && x.kind !== 'Repeat') fail(node,'Expected an addressable value');
-              result = pointer(t);
-            }
+            if (x.kind === 'Range') fail(node,'A range already produces a slice. Remove the leading &');
+            if (!lvalue(x) && x.kind !== 'Array' && x.kind !== 'Repeat') fail(node,'Expected an addressable value');
+            result = pointer(t);
           } else if (op === '!') { expect(x,t,BOOL); result = BOOL; }
           else { expect(x,t,INT); result = INT; }
           break;
@@ -280,23 +297,29 @@ export function analyze(root: Tree) {
           result = array(elem,count);
           break;
         }
-        case 'Ptr': {
-          const t = expr(x);
-          if (!t.slice) fail(x,'Expected a slice for .ptr');
-          result = pointer(t.element!);
-          break;
+        case 'Field': {
+          const t = check(x,scope,undefined,'address');
+          if ((t.slice || t.array) && (op === 'size' || op === 'ptr')) {
+            result = op === 'size' ? UINT : pointer(t.element!);
+            break;
+          }
+          const subject = x.kind === 'Name' ? 'Value `'+x.text+'`' : 'Value';
+          const fields = t.slice || t.array ? ' Available fields: `size`, `ptr`.' : '';
+          throw new Diagnostic(node.field!,subject+' of type `'+t+'` has no field named `'+op+'`.'+fields);
         }
-        case 'Len': case 'Index': case 'Range': {
-          const t = expr(x);
-          if (!t.array && !t.slice) fail(x,'Expected an array or slice');
-          if (y) requireType(y,UINT);
+        case 'Index': case 'Range': {
+          const t = check(x,scope,undefined,'address');
+          if (node.kind === 'Index') checkDevice(x,node,access);
+          if (t.pointer && node.kind === 'Range') fail(x,'Cannot slice a raw pointer without a size');
+          if (!t.array && !t.slice && !t.pointer) fail(x,'Expected an array, slice or pointer');
+          requireType(y,UINT);
           if (z) requireType(z,UINT);
           const lo = y?.kind === 'Number' ? Number(y.text) : undefined;
           const hi = z?.kind === 'Number' ? Number(z.text) : undefined;
           if (lo !== undefined && ((t.array && (lo > t.length! || (lo === t.length && node.kind === 'Index'))) ||
               (hi !== undefined && lo > hi))) fail(y,'Index or range out of bounds');
           if (hi !== undefined && t.array && hi > t.length!) fail(z,'Range out of bounds');
-          result = node.kind === 'Len' ? UINT : node.kind === 'Index' ? t.element! : slice(t.element!);
+          result = node.kind === 'Index' ? t.element! : slice(t.element!);
           break;
         }
         case 'Binary': {

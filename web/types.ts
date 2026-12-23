@@ -19,7 +19,7 @@ export const BYTE = new Ty('byte'), UINT = new Ty('uint'), INT = new Ty('int'), 
 export const UNIT = new Ty('()', 'unit', 0), NEVER = new Ty('!', 'never', 0);
 export const primitives = new Map([UINT,BYTE,INT,BOOL,CHAR].map(t => [t.name,t]));
 export function pointer(t: Ty) { return new Ty('*' + t,'pointer',1,t); }
-export function slice(t: Ty) { return new Ty('*[' + t + ']','slice',2,t); }
+export function slice(t: Ty) { return new Ty('&[' + t + ']','slice',2,t); }
 export function array(t: Ty, count: number) {
   return new Ty('[' + t + '; ' + count + ']','array',Math.ceil(t.bytes*count/4),t,count);
 }

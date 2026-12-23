@@ -289,9 +289,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function inspectValue(t: Ty, address: number): string {
     const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address)>>>0;
     if (t.callable) return [...snapshot!.analysis!.functions.values()].find(fn=>fn.entry===word)?.node.text ?? 'fn @ '+word;
-    if (t.slice) return '@'+word+' · len '+(cpu.memory_read(address+4)>>>0);
+    if (t.slice) return '@'+word+' · size '+(cpu.memory_read(address+4)>>>0);
     if (t.array) {
-      if (t.element!.array || t.element!.size !== 1) return '@'+address+' · len '+t.length;
+      if (t.element!.array || t.element!.size !== 1) return '@'+address+' · size '+t.length;
       const items = Array.from({length:Math.min(t.length!,6)},(_,i)=>displayWord(t.element!,t.element!.narrow ? cpu.memory_byte(address+i) : cpu.memory_read(address+i*t.stride)));
       return '['+items.join(', ')+(t.length!>6 ? ', …' : '')+']';
     }

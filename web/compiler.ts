@@ -265,6 +265,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
       case 'Bool': return [n.text === 'true' ? '1':'0'];
       case 'Cast': case 'Unary': {
         if (type(n).slice) return constant(x);
+        if (type(n).pointer && (type(x).slice || type(x).array)) return [constant(x)[0]];
         const value = Number(constant(x)[0]);
         if (!Number.isFinite(value)) throw new Diagnostic(n,'Expected a numeric constant');
         return [String(n.kind === 'Unary' ? -value>>>0 : type(n) === BOOL ? Number(!!value) : type(n) === CHAR ? value & 127 : type(n) === BYTE ? value & 255 : value)];
@@ -304,7 +305,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
   function read(n: Tree) {
     const t = type(n);
     if (t.array) return;
-    if (t.slice) emit(n,'mov b, [a + 4]');
+    if (t.slice && !info.decay.has(n)) emit(n,'mov b, [a + 4]');
     emit(n,t.narrow ? 'mov a, byte [a]' : 'mov a, [a]');
     if (t !== BYTE) normalize(n,t);
   }
@@ -325,14 +326,14 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
     if (n.kind === 'Name') {
       const v = info.bindings.get(n);
       if (v) local(n,v.offset);
-      else emit(n,'mov a, __var_'+n.text);
+      else emit(n,'mov a, '+(portNames.get(n.text) ?? '__var_'+n.text));
     } else if (n.kind === 'Unary') visit(base);
     else if (n.kind === 'Index' || n.kind === 'Range') {
       const t = type(base);
       visit(base);
       if (t.array) emit(n,'mov b, '+t.length);
       push(n);
-      push(n,'b');
+      if (!t.pointer) push(n,'b');
       visit(lo);
       if (n.kind === 'Range') {
         push(n);
@@ -344,7 +345,7 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
         emit(n,'cmp c, a');
         check(n,'jle');
         emit(n,'mov b, a','sub b, c','mov a, c');
-      } else {
+      } else if (!t.pointer) {
         pop(n,'b');
         emit(n,'cmp a, b');
         check(n,'jlt');
@@ -426,10 +427,9 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>, hea
         break;
       case 'Index': address(n); read(n); break;
       case 'Range': address(n); break;
-      case 'Ptr': visit(x); break; // Slice address already in A.
-      case 'Len':
-        visit(x);
-        out('mov a, '+(type(x).array ? type(x).length : 'b'));
+      case 'Field':
+        visit(x); // Both arrays and slices already have their first address in A.
+        if (op === 'size') out('mov a, '+(type(x).array ? type(x).length : 'b'));
         break;
       case 'Repeat': case 'Array': {
         const offset = info.temps.get(n)!;

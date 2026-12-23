@@ -54,3 +54,9 @@ test('embedded asm switches highlighters even on a shared line',()=>{
   assert.ok(runs[0].some(t=>t.text==='let'&&t.color==='keyword'));
   assert.ok(runs[2].some(t=>t.text==='ret'&&t.color==='instruction'));
 });
+
+test('slice types and fields highlight in Ember source',()=>{
+  const parts=colors('let s: &[char] = a[..]; s.ptr[s.size - 1]', 'source');
+  assert.ok(parts.some(([s,c])=>s==='&' && c==='operator'));
+  assert.deepEqual(parts.filter(([s])=>s==='ptr'||s==='size'),[['ptr','symbol'],['size','symbol']]);
+});

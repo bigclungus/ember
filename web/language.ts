@@ -5,7 +5,7 @@ export interface Span { start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
-  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'Ptr' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
+  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Field' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
   kind: Kind;
   text: string;
@@ -13,6 +13,7 @@ export interface Tree extends Span {
   annotation?: string;
   declared?: Ty;
   value?: string;
+  field?: Span;
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, message: string) {
@@ -67,7 +68,7 @@ const precedence = new Map([
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],
 ].flatMap((ops, n) => ops.map(op => [op, n + 1] as const)));
 
-export function parse(tokens: Token[]): Tree {
+export function parse(tokens: Token[], migrate?: (token: Token, replacement: string) => void): Tree {
   let i = 0;
   const peek = () => tokens[i];
   const is = (s: string) => peek().text === s;
@@ -94,11 +95,20 @@ export function parse(tokens: Token[]): Tree {
       if (args.length) fail('->');
       return UNIT;
     }
-    const indirect = eat('*');
-    if (eat('[')) {
+    const at = peek();
+    const view = eat('&'), indirect = !view && eat('*');
+    if (view || is('[')) {
+      need('[');
       const elem = type();
       if (!elem.size) fail('an element type with storage');
-      if (indirect && eat(']')) return slice(elem);
+      if (view || (indirect && is(']'))) {
+        if (indirect) {
+          if (!migrate) throw new Diagnostic(at,'Slice types use &[T]. Use *[T; N] for a pointer to a fixed array');
+          migrate(at,'&');
+        }
+        need(']');
+        return slice(elem);
+      }
       need(';');
       const length = count();
       if (elem.bytes * length > STACK_BOTTOM) fail('an array that fits in memory');
@@ -165,14 +175,17 @@ export function parse(tokens: Token[]): Tree {
     const start = peek();
     if (['*','&','!','-'].includes(start.text)) {
       i++;
-      return node(start,'Unary',start.text,[prefix()]);
+      const operand = prefix();
+      if (start.text === '&' && operand.kind === 'Range') migrate?.(start,'');
+      return node(start,'Unary',start.text,[operand]);
     }
     let value = atom();
     while (true) {
       if (is('(')) value = node(value,'Call','',[value,...list(() => expression())]);
       else if (eat('.')) {
-        if (eat('ptr')) value = node(value,'Ptr','',[value]);
-        else { if (!eat('len')) fail('len or ptr'); value = node(value,'Len','',[value]); }
+        const field = peek(), id = name();
+        if (id === 'len') migrate?.(field,'size');
+        value = {...node(value,'Field',id,[value]),field};
       }
       else if (eat('[')) {
         const low = is('..') ? node(peek(),'Number','0') : expression();
@@ -329,7 +342,7 @@ export function parse(tokens: Token[]): Tree {
   return node(start, 'Program', '', decls);
 }
 
-// Only rewrite the return separator following a declaration's parameter list.
+// First migrate old return separators following declaration parameter lists.
 // Leave comments, literals and arrows inside function types untouched.
 export function upgradeDeclarations(source: string) {
   const tokens: Token[] = [];
@@ -345,5 +358,12 @@ export function upgradeDeclarations(source: string) {
     if (tokens[j]?.text === '->') edits.push(tokens[j]);
   }
   for (const tok of edits.reverse()) source = source.slice(0,tok.start).trimEnd()+':'+source.slice(tok.end);
+  // Only migrate tokens parsed in type and field positions. In particular,
+  // keep pointer-to-array types, literals, EmberASM and multiplication intact.
+  const changes: [Token,string][] = [];
+  try { parse(lex(source),(token,text)=>changes.push([token,text])); }
+  catch { return source; } // Never partially migrate an incomplete draft.
+  changes.sort(([a],[b])=>b.start-a.start);
+  for (const [token,text] of changes) source = source.slice(0,token.start)+text+source.slice(token.end);
   return source;
 }
