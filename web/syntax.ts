@@ -1,4 +1,4 @@
-import { keywords, sourceToken } from './language.js';
+import { keywords, sourceToken, lex } from './language.js';
 import { ops, registers } from './assembler.js';
 
 type Mode = 'source' | 'assembly';
@@ -54,9 +54,35 @@ export function colorLine(line: string, mode: Mode): Run[] {
   return runs;
 }
 
-function paint(line: string, mode: Mode) {
+// A line can contain Ember, one or more asm bodies, then more Ember.
+type Range = [number,number];
+export function assemblyRanges(source: string) {
+  const ranges = new Map<number,Range[]>();
+  if (!source.includes('asm')) return ranges;
+  for (const token of lex(source,[],true)) {
+    if (token.kind !== 'assembly') continue;
+    const row = token.line-1, start = token.col-1;
+    const parts = ranges.get(row) ?? [];
+    parts.push([start,start+token.text.length]);
+    ranges.set(row,parts);
+  }
+  return ranges;
+}
+
+export function colorMixed(line: string, mode: Mode, ranges?: Range[]) {
+  if (!ranges) return colorLine(line,mode);
+  let pos = 0;
+  const runs: Run[] = [];
+  for (const [start,end] of ranges) {
+    runs.push(...colorLine(line.slice(pos,start),'source'),...colorLine(line.slice(start,end),'assembly'));
+    pos = end;
+  }
+  return runs.concat(colorLine(line.slice(pos),'source'));
+}
+
+function paint(line: string, mode: Mode, ranges?: Range[]) {
   const row = document.createElement('span');
-  for (const {text,color} of colorLine(line,mode)) {
+  for (const {text,color} of colorMixed(line,mode,ranges)) {
     if (!color) { row.append(text); continue; }
     const token = document.createElement('span');
     token.className = 'tok-' + color;
@@ -80,18 +106,22 @@ export function highlightEditor(editor: HTMLTextAreaElement, mode: Mode) {
     ink.style.transform = 'translate(' + -editor.scrollLeft + 'px,' + -editor.scrollTop + 'px)';
   }
   let previous: string[] = [];
+  let priorRanges = new Map<number,Range[]>();
   function update() {
     const next = editor.value.split(/(?<=\n)/);
+    const ranges = mode === 'source' ? assemblyRanges(editor.value) : new Map<number,Range[]>();
+    const same = (a: number,b: number) => previous[a] === next[b] && String(priorRanges.get(a)) === String(ranges.get(b));
     let start = 0, oldEnd = previous.length, end = next.length;
-    while (start < oldEnd && previous[start] === next[start]) start++;
-    while (oldEnd > start && end > start && previous[oldEnd-1] === next[end-1]) {
+    while (start < oldEnd && same(start,start)) start++;
+    while (oldEnd > start && end > start && same(oldEnd-1,end-1)) {
       oldEnd--; end--;
     }
     const fragment = document.createDocumentFragment();
-    for (let i=start; i<end; i++) fragment.append(paint(next[i],mode));
+    for (let i=start; i<end; i++) fragment.append(paint(next[i],mode,ranges.get(i)));
     for (let i=oldEnd-1; i>=start; i--) ink.children[i].remove();
     ink.insertBefore(fragment,ink.children[start] ?? null);
     previous = next;
+    priorRanges = ranges;
     scroll();
   }
   update();

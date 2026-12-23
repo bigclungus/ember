@@ -78,6 +78,19 @@ fn main(): () {
 }</pre>
             <p><code>sizeof(T)</code> counts bytes. A byte, bool or char takes one, an int, uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>byte</code> wraps from 255 to 0.</p>
             <p><code>alloc(n)</code> returns a four-byte aligned <code>*byte</code> or null. Free the original address once. Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
+            <h3>Embedded EmberASM</h3>
+            <pre>fn rotate(x: uint, n: uint): uint {
+  asm(a = x, b = n) -&gt; a {
+    rol a, b
+  }
+}
+
+asm fn rotate_raw(x: uint, n: uint): uint {
+  rol a, b
+  ret
+}</pre>
+            <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>uint</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
+            <p>Write one instruction per line. Use <code>;</code> for comments and local labels for jumps. Only <code>@asm:push</code> and <code>@asm:pop</code> directives are allowed. Raw <code>asm fn</code> bodies receive the first three argument words in A, B and C, then at <code>[sp + 4]</code> and above. Preserve D, E, F and SP yourself and return scalars in A with <code>ret</code>.</p>
           </details>
         </div>
         <div id="asm-work">

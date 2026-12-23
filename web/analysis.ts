@@ -119,6 +119,18 @@ export function analyze(root: Tree) {
       if (staticInit && !['Array','Repeat','Sizeof','Number','Char','Bool','String','Name','Unary','Cast'].includes(node.kind))
         fail(node,'A static initializer must be constant');
       switch (node.kind) {
+        case 'Asm': {
+          const seen = new Set<string>();
+          for (const input of node.children.slice(0,-1)) {
+            if (seen.has(input.text)) fail(input,'Duplicate asm input register ' + input.text);
+            seen.add(input.text);
+            const t = expr(input.children[0]);
+            if (t.size !== 1 || t.array) fail(input,'An asm input must fit in one register. Got ' + t);
+            types.set(input,t);
+          }
+          result = op ? UINT : UNIT;
+          break;
+        }
         case 'Block': {
           env.push(new Map());
           for (const child of node.children) {
@@ -211,6 +223,10 @@ export function analyze(root: Tree) {
         case 'Cast': {
           const t = expr(x);
           result = node.declared!;
+          if (t.slice || result.slice) {
+            if (t.pointer && result.slice) fail(node,'Cannot cast ' + t + ' to ' + result + '. A pointer has no slice length');
+            fail(node,'Cannot cast ' + t + ' to ' + result + '. A slice carries both an address and a length. Cast individual elements instead');
+          }
           if (t.size !== 1 || result.size !== 1 || t.array || result.array || t.callable || result.callable)
             fail(node,'Expected a scalar or pointer cast');
           break;
@@ -295,7 +311,19 @@ export function analyze(root: Tree) {
       for (const g of globals.values()) expect(g,check(g.children[0],root,g.declared),g.declared!);
       staticInit = false;
     }
-    for (const p of fn.node.children.slice(0,-1)) declare(p,p.declared!,body);
+    const params = fn.node.children.slice(0,-1);
+    if (body.kind === 'AsmBody') {
+      // Raw functions receive ABI arguments directly. They have no Ember frame.
+      const names = new Set<string>();
+      for (const p of params) {
+        if (!p.declared!.size) fail(p,'A parameter must hold a value');
+        if (names.has(p.text)) fail(p,'Duplicate parameter ' + p.text);
+        names.add(p.text);
+        types.set(p,p.declared!);
+      }
+      return;
+    }
+    for (const p of params) declare(p,p.declared!,body);
     expect(body,check(body,body,fn.node.declared),fn.node.declared!);
     function allocate(n: Tree) {
       if ((n.kind === 'Array' || n.kind === 'Repeat') && !temps.has(n)) temps.set(n,reserve(types.get(n)!,n));

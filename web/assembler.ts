@@ -34,7 +34,7 @@ export const ops: Readonly<Record<string, number>> = {
 const names = new Map(Object.entries(ops).map(([name, code]) => [code, name]));
 export const registers: readonly string[] = ['A', 'B', 'C', 'S', 'PC', 'SP', 'D', 'E', 'F'];
 const noArgs = new Set(['NOP', 'HALT', 'RET', 'ENABLEINT', 'DISABLEINT', 'IRET']);
-const branches = new Set(['JMP', 'JE', 'JNE', 'JO', 'JLT', 'JGT', 'JLE', 'JGE', 'CALL']);
+export const branches = new Set(['JMP', 'JE', 'JNE', 'JO', 'JLT', 'JGT', 'JLE', 'JGE', 'CALL']);
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 
 export function disassemble(word: number, valid: Cpu['valid_instruction']): string {
@@ -118,7 +118,7 @@ function bounded(n: number, min: number, max: number): number {
 }
 
 // Commas and semicolons inside either quote are literal. Quotes are not escapable.
-function tokenize(raw: string) {
+export function tokenize(raw: string) {
   let quote = '', end = raw.length;
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i];
@@ -129,7 +129,7 @@ function tokenize(raw: string) {
   if (quote) throw new Error('unterminated literal');
   return raw.slice(0, end).trim();
 }
-function argumentsOf(text: string) {
+export function argumentsOf(text: string) {
   if (!text) return [];
   const args = [];
   let quote = '', start = 0;

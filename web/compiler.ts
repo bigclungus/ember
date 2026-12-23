@@ -1,8 +1,8 @@
-import { INT, BYTE, BOOL, CHAR, type Ty } from './types.js';
+import { NEVER, INT, BYTE, BOOL, CHAR, type Ty } from './types.js';
 import { allocator, signedDivide } from './runtime.js';
 import { lex, parse, Diagnostic, type Tree, type Token, type Span } from './language.js';
 import { analyze, type Analysis, type Binding } from './analysis.js';
-import { assemble, type Program, type LineAddresses } from './assembler.js';
+import { assemble, ops, registers, branches, tokenize, argumentsOf, type Program, type LineAddresses } from './assembler.js';
 import type { Cpu } from './cpu.js';
 
 export interface Build {
@@ -33,7 +33,7 @@ export function compile(source: string, encode: Cpu['encode']): Build {
     const message = e instanceof Error ? e.message : String(e);
     const line = Number(/^Line (\d+)/.exec(message)?.[1]) - 1;
     build.error = e instanceof Diagnostic ? e : new Diagnostic(build.lines[line] ?? build.ast ??
-      {start:0, end:0, line:1, col:1}, message);
+      {start:0, end:0, line:1, col:1}, build.lines[line] ? message.replace(/^Line \d+: /,'') : message);
   }
   return build;
 }
@@ -41,6 +41,90 @@ export function compile(source: string, encode: Cpu['encode']): Build {
 const arithmetic = new Map(Object.entries({'+':'add','-':'sub','*':'mul','/':'div','&':'and','|':'or','^':'xor','<<':'shl','>>':'shr'}));
 const compare = new Map(Object.entries({'==':'je','!=':'jne','<':'jlt','>':'jgt','<=':'jle','>=':'jge'}));
 export function location(v: Binding) { return '[f ' + (v.offset < 0 ? '- ' : '+ ') + Math.abs(v.offset) + ']'; }
+
+// Parse only the structure needed for isolation and control flow. The ordinary
+// assembler still resolves operands and encodes the final instruction stream.
+function embedded(body: Tree, label: () => string, raw: boolean, diverges = false) {
+  const labels = new Map<string,{name:string; index:number}>();
+  const rows: {at:Tree; text:string}[] = [];
+  const instructions: {at:Tree; op:string; args:string[]}[] = [];
+  const written = new Set<string>();
+  function instruction(at: Tree, op: string, args: string[]) {
+    if (!Object.hasOwn(ops,op)) throw new Diagnostic(at,'Unknown instruction ' + op);
+    if (op === 'IRET' || (!raw && (op === 'RET' || op === 'CALL')) || (diverges && op === 'RET'))
+      throw new Diagnostic(at,op + ' is not allowed in this asm body');
+    const dst = args[0]?.toUpperCase();
+    if (dst && !branches.has(op) && op !== 'PUSH' && op !== 'CMP') {
+      if (dst === 'PC' || (!raw && (dst === 'SP' || dst === 'F')))
+        throw new Diagnostic(at,'Cannot write ' + dst + ' in this asm body');
+      written.add(dst.toLowerCase());
+    }
+    instructions.push({at,op,args});
+    rows.push({at,text:op.toLowerCase() + (args.length ? ' '+args.join(', ') : '')});
+  }
+  for (const at of body.children) {
+    try {
+      let line = tokenize(at.text);
+      const def = /^([a-z_]\w*):/i.exec(line);
+      if (def) {
+        const key = def[1].toUpperCase();
+        if (key === 'BYTE' || registers.includes(key) || labels.has(key)) throw new Diagnostic(at,'Duplicate or reserved asm label ' + key);
+        const name = label();
+        labels.set(key,{name,index:instructions.length});
+        rows.push({at,text:name+':'});
+        line = line.slice(def[0].length).trim();
+      }
+      if (!line) continue;
+      const match = /^(@asm:push|@asm:pop|[a-z]+)(?:\s+(.*))?$/i.exec(line);
+      if (!match) throw new Diagnostic(at,'Expected an instruction, local label, @asm:push or @asm:pop');
+      const op = match[1].toUpperCase(), args = argumentsOf(match[2] ?? '');
+      if (op.startsWith('@')) {
+        if (!args.length) throw new Diagnostic(at,op+' needs at least one register');
+        for (const reg of args) instruction(at,op.slice(5),[reg]);
+      } else instruction(at,op,args);
+    } catch (error) {
+      if (error instanceof Diagnostic) throw error;
+      throw new Diagnostic(at,(error as Error).message);
+    }
+  }
+  for (const {at,op,args} of instructions) {
+    if (branches.has(op) && (args.length !== 1 || !labels.has(args[0].toUpperCase())))
+      throw new Diagnostic(at,op + ' requires a label in the same asm body');
+  }
+
+  // Every reachable join in inline asm needs a single stack depth. This also
+  // checks back edges and branches to a label just after the last instruction.
+  const pending = [{index:0, depth:0, at:body}];
+  const depths = new Map<number,number>();
+  while (pending.length) {
+    const {index,depth,at} = pending.pop()!;
+    if (index === instructions.length) {
+      if (raw) throw new Diagnostic(at,'asm fn can fall through. End the function with ret, halt or a loop');
+      if (depth) throw new Diagnostic(at,'Unbalanced push/pop at asm exit');
+      continue;
+    }
+    if (depths.has(index)) {
+      if (depths.get(index) !== depth) throw new Diagnostic(at,'Different stack depths at asm branch');
+      continue;
+    }
+    depths.set(index,depth);
+    const ins = instructions[index];
+    if (ins.op === 'RET' || ins.op === 'HALT') continue;
+    const next = raw ? 0 : depth + (ins.op === 'PUSH' ? 1 : ins.op === 'POP' ? -1 : 0);
+    if (next < 0) throw new Diagnostic(ins.at,'Cannot pop outside this asm block');
+    if (branches.has(ins.op)) pending.push({index:labels.get(ins.args[0].toUpperCase())!.index,depth:next,at:ins.at});
+    if (ins.op !== 'JMP') pending.push({index:index+1,depth:next,at:ins.at});
+  }
+  // Rename operands only. Literals, mnemonics and hex digits must survive.
+  for (const row of rows) {
+    const split = row.text.indexOf(' ');
+    if (split < 0) continue;
+    const args = row.text.slice(split+1).replace(/'[^']*'|"[^"]*"|\b[a-z_]\w*\b/gi,
+      token => labels.get(token.toUpperCase())?.name ?? token);
+    row.text = row.text.slice(0,split+1)+args;
+  }
+  return {rows,written};
+}
 
 // Code precedes static data. A holds scalar results and array addresses.
 // Slices use A:B. For array returns the caller supplies a destination in E.
@@ -82,6 +166,14 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
     variables = fn.variables;
     exit = label();
     fn.entry = pc;
+    const body = node.children.at(-1)!;
+    if (body.kind === 'AsmBody') {
+      emit(node,fn.label + ':');
+      const asm = embedded(body,label,true,node.declared === NEVER);
+      for (const row of asm.rows) emit(row.at,row.text);
+      fn.frame = fn.exit = fn.end = pc;
+      continue;
+    }
     emit(node,fn.label + ':','push f','mov f, sp');
     fn.frame = pc;
     // Spill each argument in ascending address order, even across the
@@ -249,7 +341,9 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
       const t = type(arg);
       emit(n,'mov c, sp');
       if (i) emit(n,'add c, '+i*4);
-      store(n,t);
+      // Raw asm functions see the complete ABI slot, including the high bits.
+      if (t.narrow) emit(n,'mov [c], a');
+      else store(n,t);
       i += t.size;
     }
     if (!direct) emit(n,'mov d, [sp + '+(count+Number(returning))*4+']');
@@ -265,6 +359,20 @@ function generate(info: Analysis, lines: Span[], faults: Map<number,string>) {
     const binding = info.bindings.get(n), t = type(n);
     const out = (...instructions: string[]) => emit(n,...instructions);
     switch (n.kind) {
+      case 'Asm': {
+        const inputs = n.children.slice(0,-1);
+        const asm = embedded(n.children.at(-1)!,label,false);
+        const saved = ['d','e'].filter(r=>asm.written.has(r) || inputs.some(arg=>arg.text === r));
+        for (const reg of saved) push(n,reg);
+        // Stage values left to right before assigning any registers. Later
+        // expressions can call functions or contain nested asm.
+        for (const arg of inputs) { visit(arg.children[0]); push(arg); }
+        for (const arg of inputs.reverse()) pop(arg,arg.text);
+        for (const row of asm.rows) emit(row.at,row.text);
+        if (op && op !== 'a') out('mov a, '+op);
+        for (const reg of saved.reverse()) pop(n,reg);
+        break;
+      }
       case 'Block':
         n.children.forEach(visit);
         for (const v of variables) if (v.scope === n) v.until = pc;

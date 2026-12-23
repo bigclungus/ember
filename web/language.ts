@@ -5,7 +5,7 @@ export interface Span { start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string }
 export type Kind = 'Program' | 'IO' | 'Function' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
-  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof';
+  'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Len' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
   kind: Kind;
   text: string;
@@ -23,14 +23,32 @@ export class Diagnostic extends Error {
 // Editors can scan past unfinished tokens. Compilation still matches at the cursor.
 export const sourceToken = /\s+|\/\/[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
 
-export function lex(source: string, tokens: Token[] = []) {
+// Inside an asm body EmberASM owns the text up to an unquoted closing brace.
+// Semicolon comments and quoted characters can contain braces.
+export function lex(source: string, tokens: Token[] = [], tolerant = false) {
+  const raw = /(?:;[^\n]*|'[^'\n]*'?|"[^"\n]*"?|[^;}'"\n]+)+|\n/y;
+  const headers: number[] = [];
+  let depth = 0, assembly = false;
   const pattern = new RegExp(sourceToken, 'y');
   let start = 0, line = 1, col = 1;
   while (start < source.length) {
-    const text = pattern.exec(source)?.[0];
+    const inBody = assembly && source[start] !== '}';
+    const scanner = inBody ? raw : pattern;
+    scanner.lastIndex = start;
+    const text = scanner.exec(source)?.[0] ?? (tolerant ? source[start] : '');
     if (!text) throw new Diagnostic({start, end: start + 1, line, col}, 'Unexpected character ' + source[start]);
     const end = start + text.length;
-    if (!/^\s|^\/\//.test(text)) {
+    if (inBody) {
+      if (text.trim()) tokens.push({kind:'assembly',text,start,end,line,col});
+    } else if (!/^\s|^\/\//.test(text)) {
+      if (text === 'asm') headers.push(depth);
+      if (text === '{' && headers.at(-1) === depth) {
+        headers.pop();
+        assembly = true;
+      }
+      if (text === '}') assembly = false;
+      if (text === '(' || text === '[' || text === '{') depth++;
+      if (text === ')' || text === ']' || text === '}') depth--;
       const kind = text.startsWith('"') ? 'string' : text.startsWith("'") ? 'character' : /^\d/.test(text) ? 'number' : /^[a-zA-Z_]/.test(text)
         ? keywords.has(text) ? 'keyword' : 'identifier' : 'operator';
       tokens.push({kind, text, start, end, line, col});
@@ -43,7 +61,7 @@ export function lex(source: string, tokens: Token[] = []) {
   tokens.push({kind:'end', text:'', start, end:start, line, col});
   return tokens;
 }
-export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _'.split(' '));
+export const keywords: ReadonlySet<string> = new Set('asm fn let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _'.split(' '));
 const precedence = new Map([
   ['='], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==','!='], ['<','<=','>','>='],
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],
@@ -136,7 +154,7 @@ export function parse(tokens: Token[]): Tree {
         const expr = ['while','loop','if','{'].includes(at.text) ? prefix() : expression();
         if (eat(';')) items.push(node(at, 'Discard', '', [expr]));
         else if (is('}')) items.push(expr);
-        else if (['Block','If','Loop','While'].includes(expr.kind)) items.push(node(at, 'Discard', '', [expr]));
+        else if (['Block','If','Loop','While','Asm'].includes(expr.kind)) items.push(node(at, 'Discard', '', [expr]));
         else fail('; or }');
       }
     }
@@ -166,8 +184,34 @@ export function parse(tokens: Token[]): Tree {
       } else return value;
     }
   }
+  function asmBody() {
+    const start = peek(), rows: Tree[] = [];
+    need('{');
+    while (peek().kind === 'assembly') {
+      const line = tokens[i++];
+      const indent = line.text.length - line.text.trimStart().length;
+      rows.push(node({...line,start:line.start+indent,col:line.col+indent},'AsmLine',line.text.trim()));
+    }
+    need('}');
+    return node(start,'AsmBody','',rows);
+  }
+  function asmRegister() {
+    const reg = peek().text.toLowerCase();
+    if (!/^[a-e]$/.test(reg)) fail('a register A through E');
+    i++;
+    return reg;
+  }
   function atom(): Tree {
     const at = peek();
+    if (eat('asm')) {
+      const inputs = is('(') ? list(() => {
+        const at = peek(), reg = asmRegister();
+        need('=');
+        return node(at,'AsmInput',reg,[expression()]);
+      }) : [];
+      const output = eat('->') ? asmRegister() : '';
+      return node(at,'Asm',output,[...inputs,asmBody()]);
+    }
     if (is('{')) return block();
     if (eat('if')) {
       const args = [expression(), block()];
@@ -226,6 +270,7 @@ export function parse(tokens: Token[]): Tree {
   function expression(min = 1): Tree {
     let lhs = prefix();
     while (true) {
+      if (lhs.kind === 'Asm' && !lhs.text) return lhs;
       const op = peek().text, level = precedence.get(op) ?? 0;
       if (level < min) return lhs;
       i++;
@@ -266,6 +311,7 @@ export function parse(tokens: Token[]): Tree {
       decls.push(node(at,'Static',id,[init],declared));
       continue;
     }
+    const assembly = eat('asm');
     need('fn');
     const id = name();
     const params = list(() => {
@@ -275,7 +321,7 @@ export function parse(tokens: Token[]): Tree {
     });
     if (is('->')) fail(': before a function return type');
     const result = eat(':') ? type() : UNIT;
-    decls.push(node(at, 'Function', id, [...params, block()], result));
+    decls.push(node(at, 'Function', id, [...params, assembly ? asmBody() : block()], result));
   }
   return node(start, 'Program', '', decls);
 }

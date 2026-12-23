@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { colorLine } from './syntax.js';
+import { colorLine, assemblyRanges, colorMixed } from './syntax.js';
 import { lex } from './language.js';
 import { ops, registers } from './assembler.js';
 
@@ -42,4 +42,15 @@ test('literal semicolons and percent signs are not comments or macro references'
     ['@asm:data','directive'],['"hi;%name"','string'],['%count','constant'],["';'",'string'],['"incomplete','string'],
   ]);
   assert.deepEqual(colors('#1000','assembly'),[['#','directive'],['1000','number']]);
+});
+
+test('embedded asm switches highlighters even on a shared line',()=>{
+  const text = "fn main(){ asm { mov a, '}' } let x = 1; }\nasm fn f(){\n ret ; }\n}";
+  const ranges = assemblyRanges(text);
+  const lines = text.split('\n');
+  const runs=lines.map((line,i)=>colorMixed(line,'source',ranges.get(i)));
+  assert.equal(runs.map(row=>row.map(r=>r.text).join('')).join('\n'),text);
+  assert.ok(runs[0].some(t=>t.text==='mov'&&t.color==='instruction'));
+  assert.ok(runs[0].some(t=>t.text==='let'&&t.color==='keyword'));
+  assert.ok(runs[2].some(t=>t.text==='ret'&&t.color==='instruction'));
 });

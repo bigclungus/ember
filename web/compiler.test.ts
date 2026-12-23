@@ -320,3 +320,145 @@ test('packed nested arrays, byte arguments, slice length and aligned heap blocks
   assert.equal(cpu.memory_read(b.program!.symbols.get('__VAR_FLAGS')!),0x10001);
   assert.equal(cpu.memory_read(4000),16);
 });
+
+test('inline asm expressions, ordered inputs, nested evaluations and statement blocks', () => {
+  const build = load(`static order: uint = 0;
+fn tick(n: uint): uint { order = order * 10 + n; n }
+fn rotate_left(value: uint, count: uint): uint {
+  asm(a = value, b = count) -> a {
+    rol a, b
+  }
+}
+fn write_byte(ptr: *byte, value: byte) {
+  asm(a = ptr, b = value) {
+    mov byte [a], b
+  }
+}
+fn main() {
+  asm { disableint }
+  *(4000 as *uint) = rotate_left(0x80000001,1);
+  let r = asm(e = tick(1), a = tick(2), b = asm(a = tick(3)) -> a { add a, 2 }) -> e {
+    add e, a
+    add e, b
+  };
+  *(4004 as *uint) = r;
+  *(4008 as *uint) = order;
+  write_byte(4013 as *byte, 0xff);
+}`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[3,8,123,0xff00]);
+  assert.equal(cpu.register_e(),0);
+  const pc = build.assembly!.split('\n').findIndex(row=>row.trim()==='rol a, b');
+  assert.equal(build.locations[build.addresses[pc]!.start].line,5);
+  assert.ok(build.tokens.some(t=>t.kind==='assembly' && t.text.includes('rol a, b')));
+});
+
+test('raw asm functions use the actual ABI without frame setup, including fourth argument and indirect calls', () => {
+  const b = load(`asm fn rotate_left(value: uint, count: uint): uint {
+  rol a, b
+  ret
+}
+asm fn fourth(a:uint,b:uint,c:uint,d:uint): uint {
+  mov a, [sp + 4]
+  ret
+}
+fn main() {
+  let f = rotate_left;
+  *(4000 as *uint) = f(7,3);
+  *(4004 as *uint) = fourth(0,0,0,99);
+}`);
+  assert.match(b.assembly!,/fn_rotate_left:\n  rol a, b\n  ret/);
+  const fn = b.analysis!.functions.get('fourth')!;
+  assert.equal(fn.end-fn.entry,8);
+  assert.equal(b.locations[fn.entry].line,6);
+  run();
+  assert.equal(cpu.memory_read(4000),56);
+  assert.equal(cpu.memory_read(4004),99);
+});
+
+test('local labels, multi-register pushes, literal braces, addresses and register preservation', () => {
+  const b=load(`fn main() {
+    let n = 4;
+    let x = asm(d=n) -> d {
+      @asm:push a, b
+      loop: sub d, 1 ; a comment with } and a stray quote '
+      cmp d, 1
+      jgt LOOP
+      @asm:pop b, a
+    };
+    let y = asm(a=0) -> a {
+      loop: add a, 1
+      cmp a, 3
+      jlt loop
+    };
+    *(4000 as *uint) = x + y + n;
+    *(4004 as *uint) = asm -> a { mov a, '}' };
+    *(4008 as *uint) = asm -> a { mov a, ';' };
+  }`);
+  run();
+  assert.equal(cpu.register_d(),0);
+  assert.deepEqual([4000,4004,4008].map(a=>cpu.memory_read(a)),[8,125,59]);
+  assert.ok(!b.program!.symbols.has('LOOP'));
+});
+
+test('asm source diagnostics reject invalid operands, escaping branches and unbalanced stacks',()=>{
+  for(const [body,pattern] of [
+    ['mov a, invalid_name',/unknown label/i],['mov a, [b + 50000]',/between/],
+    ['jmp fn_main',/same asm/],['jmp 0',/same asm/],['iret',/not allowed/],['ret',/not allowed/],
+    ['@conf:stack',/instruction/],['@io:lamp lamp, 123',/instruction/],['@asm:data 42',/instruction/],
+    ['mov pc, 42',/Cannot write/],['add sp, 4',/Cannot write/],['pop f',/Cannot write/],
+    ['pop a',/Cannot pop/],['push a',/Unbalanced/],['back: push a\n    jmp back',/stack depths/],
+    ['je done\n    push b\n    done:',/Unbalanced|stack depths/]
+  ] as const) {
+    const b=compile('fn main() {\n  asm {\n    '+body+'\n  }\n}',cpu.encode);
+    assert.equal(b.program,undefined,body);
+    assert.match(b.error!.message,pattern,body);
+    if(!body.includes('\n')) assert.equal(b.error!.at.line,3,body);
+    assert.doesNotMatch(b.error!.message,/· Line \d+:/);
+  }
+  for (const bad of ['asm(a=1,A=2) {}','asm(sp=0) {}','asm -> f {}','asm(a="string") {}']) {
+    assert.ok(compile('fn main() { '+bad+' }',cpu.encode).error,bad);
+  }
+  assert.match(compile('asm fn main(){ nop }',cpu.encode).error!.message,/fall through/);
+  assert.match(compile('asm fn main(): ! { ret }',cpu.encode).error!.message,/not allowed/);
+});
+
+test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
+  assert.match(compile('fn main(){let s="abc" as *[byte];}',cpu.encode).error!.message,/\*\[char\].*\*\[byte\].*length/);
+  assert.match(compile('fn main(){let s=alloc(3) as *[byte];}',cpu.encode).error!.message,/no slice length/);
+  load(`fn main() {
+    let src = "abc";
+    let dest = alloc(src.len);
+    memcp(src, dest, src.len);
+    *(4000 as *uint) = (*dest as uint) | ((*(dest+1) as uint) << 8) | ((*(dest+2) as uint) << 16);
+    free(dest);
+  }
+  fn memcp(src: *[char], dest: *byte, size: uint) {
+    let idx = 0;
+    while idx < size {
+      *(dest + idx) = src[idx] as byte;
+      idx = idx + 1;
+    }
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),0x636261);
+});
+
+test('raw functions see zero-extended narrow arguments and work as an entry point', () => {
+  load(`asm fn extend(n: byte): uint { ret }
+  fn main() {
+    let junk = 0xffffffff;
+    *(4000 as *uint) = extend(17);
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),17);
+  load(`asm fn main() {
+    call local
+    mov [4000], a
+    ret
+  local: mov a, 42
+    ret
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});

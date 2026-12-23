@@ -101,7 +101,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         row(stage,g,'static',name + ': ' + g.declared + ' · ' + b.program?.symbols.get('__VAR_' + name.toUpperCase()));
       }
       for (const [name,fn] of b.analysis.functions) {
-        row(stage,fn.node,'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-4));
+        row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-4));
         for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + v.scope.line + ' · PC [' + v.from + ', ' + v.until + ')');
       }
       stage.append(create('h3','Expressions'));
@@ -320,6 +320,8 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
     const rows: string[] = [];
     if (functions) {
+      const raw = functions.find(fn=>fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody');
+      if (raw) rows.push(raw.node.text+'()    asm fn · arguments in registers / stack');
       while (f >= STACK_BOTTOM && f <= MEMORY_BYTES - 8) {
         const fn = functions.find(fn => fn.frame <= pc && pc < fn.exit);
         if (!fn) break;

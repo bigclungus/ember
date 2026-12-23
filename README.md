@@ -109,9 +109,43 @@ fn main(): () {
 
 The compiler links the allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
 
+### Embedded EmberASM
+
+```ember
+fn rotate_left(value: uint, count: uint): uint {
+    asm(a = value, b = count) -> a {
+        rol a, b
+    }
+}
+
+fn write_byte(ptr: *byte, value: byte) {
+    asm(a = ptr, b = value) {
+        mov byte [a], b
+    }
+}
+
+asm fn rotate_raw(value: uint, count: uint): uint {
+    rol a, b
+    ret
+}
+
+fn main() {
+    asm { disableint }
+    let bits = rotate_left(1, 4);
+    *(4000 as *uint) = rotate_raw(bits, 2);
+    write_byte(4001 as *byte, 0xff);
+}
+```
+
+Inline inputs are single-word scalars or pointers. Ember evaluates them left to right, then loads the specified registers A through E. Use each input register once. The optional `-> reg` reads a register as a `uint`. Use `as` to convert it. Without an output the block produces `()`. A, B, C and status flags can change. The compiler saves D and E when the block uses them as inputs or destinations.
+
+Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Declare I/O in Ember. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
+
+An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
+
 ### Calling convention
 
-The first three argument words travel in A, B and C. The fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
 
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** runs until the source line changes, a breakpoint or stop occurs, or the CPU has executed 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
