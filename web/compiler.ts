@@ -10,6 +10,7 @@ export const ENTRY = '/main';
 
 interface Origin { file: string; line: number; delta: number; end: number }
 export interface Build {
+  missing?: string;
   source: string;
   origins: Origin[];
   included: Set<string>;
@@ -66,14 +67,17 @@ interface WireNode extends Omit<Tree,'children'|'declared'|'typeArgs'|'typeParam
   children:number[]; declared:string; typeArgs:string[]; typeParams:string[];
 }
 interface WireBuild {
+  missing?: string;
   source:string; origins:Origin[]; included:string[]; tokens:Token[];
   ast:number|null; nodes:WireNode[]; types:Record<string,WireType>; analysis:WireAnalysis|null;
   lines:number[]; faults:Record<string,string>; heapFaults:number[];
   assembly:string|null; program:Image|null; error:{at:Span;reason:string;file:string|null}|null;
 }
 
-export function compile(source: string, files: ReadonlyMap<string,string> = new Map()): Build {
-  const b = request<WireBuild>(Op.Compile,JSON.stringify([source,Object.fromEntries(files)]));
+export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string): Build {
+  const input = [source,Object.fromEntries(files)];
+  const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input))
+    : request<WireBuild>(Op.Inspect,JSON.stringify([...input,expression]));
   const types = inspectorTypes(b.types);
   const args = (a:string[]) => a.length ? a.map(k=>types.get(k)!) : undefined;
   const nodes: Tree[] = b.nodes.map(n=>({...n,children:[],declared:types.get(n.declared),
@@ -86,7 +90,7 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
     if (range) for(let pc=range.start;pc<=range.end;pc++) locations[pc]=lines[i];
   });
   const error = b.error && new Diagnostic({...b.error.at,file:b.error.file ?? undefined},b.error.reason);
-  return {source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
+  return {missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),

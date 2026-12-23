@@ -1,7 +1,7 @@
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
-pub const TOKEN_PATTERN: &str = r#"@!include\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
+pub const TOKEN_PATTERN: &str = r#"@!(?:include|repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
 pub const KEYWORDS: &str = "impl defer asm fn struct enum let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
@@ -52,6 +52,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                 }
                 match text.as_bytes()[0] {
                     b'@' if text.starts_with("@!include") => "include",
+                    b'@' if text.starts_with("@!repo") => "repo",
                     b'"' => "string",
                     b'\'' => "character",
                     b'0'..=b'9' => "number",
@@ -175,8 +176,33 @@ impl FileScope {
     }
 }
 
+// GitHub's web and clone URLs identify the same repository. Canonicalize
+// before alias checks so two spellings cannot bypass an include guard.
+fn repository(url: &str) -> Option<String> {
+    let (host, path) = url.split_once("://")?.1.split_once('/')?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if !valid_path(&format!("/{path}")) {
+        return None;
+    }
+    if host.eq_ignore_ascii_case("github.com") {
+        let (org, name) = path.split_once('/')?;
+        if name.contains('/') || org.contains(['.', '_']) {
+            return None;
+        }
+        let full = path.to_ascii_lowercase();
+        return Some(format!(
+            "https://github.com/{}.git",
+            full.strip_suffix(".git").unwrap_or(&full)
+        ));
+    }
+    path.ends_with(".git")
+        .then(|| url.trim_end_matches('/').into())
+}
+
 #[derive(Default)]
 struct Expansion {
+    // Each repository owns an alias table. The empty key is the editor project.
+    repos: Map<String, Map<String, String>>,
     scope: FileScope,
     stack: Vec<String>,
     rows: Vec<String>,
@@ -195,6 +221,10 @@ impl Expansion {
         static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^\s*@!include\s*\(([^()]*)\)\s*;?\s*(?://.*)?\s*$").unwrap()
         });
+        static REPO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^\s*@!repo\s*\(\s*([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*(https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9./_-]+)\s*\)\s*;?\s*(?://.*)?\s*$").unwrap()
+        });
+        let owner = path.split_once('#').map_or("", |p| p.0);
         self.stack.push(path.into());
         let mut tokens = vec![];
         lex(src, &mut tokens, true)?;
@@ -202,7 +232,9 @@ impl Expansion {
         let mut start = 0;
         for (i, text) in src.split('\n').enumerate() {
             let len = text.encode_utf16().count();
-            while let Some(t) = tokens.next_if(|t| t.span.line == i + 1 && t.kind != "include") {
+            while let Some(t) =
+                tokens.next_if(|t| t.span.line == i + 1 && !matches!(t.kind, "include" | "repo"))
+            {
                 self.scope.observe(t);
             }
             if let Some(t) = tokens.next_if(|t| t.span.line == i + 1) {
@@ -212,19 +244,71 @@ impl Expansion {
                     file: Some(path.into()),
                 };
                 if !self.scope.at_boundary() {
-                    return Err(err(
-                        "@!include is only allowed at the top level of a file".into()
-                    ));
+                    return Err(err(format!(
+                        "@!{} is only allowed at the top level of a file",
+                        t.kind
+                    )));
+                }
+                if t.kind == "repo" {
+                    let m = REPO.captures(text).ok_or_else(|| {
+                        err("Expected @!repo(alias, https://host/path.git) on its own line".into())
+                    })?;
+                    let repo = repository(&m[2]).ok_or_else(|| {
+                        err(
+                            "Expected a repository URL like https://github.com/owner/repo.git"
+                                .into(),
+                        )
+                    })?;
+                    let aliases = self.repos.entry(owner.into()).or_default();
+                    if let Some(prev) = aliases.get(&m[1])
+                        && prev != &repo
+                    {
+                        return Err(err(format!(
+                            "Repository alias {} already refers to {prev}",
+                            &m[1]
+                        )));
+                    }
+                    aliases.insert(m[1].into(), repo);
+                    start += len + 1;
+                    continue;
                 }
                 let m = INCLUDE.captures(text).ok_or_else(|| {
                     err("Expected @!include(/path/to/file) on its own line".into())
                 })?;
-                let name = m[1].trim();
-                if !valid_path(name) {
-                    return Err(err(
-                        "Expected an absolute project path such as /lib/math".into()
-                    ));
+                let spec = m[1].trim();
+                let invalid = || err("Expected an absolute project path or alias/path".into());
+                let slash = spec.find('/').ok_or_else(invalid)?;
+                let (alias, file) = spec.split_at(slash);
+                if !valid_path(file) {
+                    return Err(invalid());
                 }
+                let url = if alias.is_empty() {
+                    owner
+                } else {
+                    self.repos
+                        .get(owner)
+                        .and_then(|a| a.get(alias))
+                        .ok_or_else(|| {
+                            err(format!(
+                                "Unknown repository alias {alias}. Declare it with @!repo first"
+                            ))
+                        })?
+                };
+                // The source provider sees opaque keys. Aliases of the same
+                // repository share cycle checks, include guards and origins.
+                let key = if url.is_empty() {
+                    file.into()
+                } else {
+                    // Remote package names omit the optional extension and
+                    // the directory entry filename.
+                    let stem = file.strip_suffix(".ember").unwrap_or(file);
+                    let package = stem
+                        .strip_suffix("/index")
+                        .filter(|s| !s.is_empty() && file.ends_with(".ember"))
+                        .unwrap_or(stem);
+                    format!("{url}#{package}")
+                };
+                let name = key.as_str();
                 if self.stack.iter().any(|v| v == name) {
                     return Err(err(format!(
                         "Include cycle: {} → {name}",
@@ -262,10 +346,21 @@ impl Expansion {
     }
 }
 pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
-    if b.source.contains("@!include") {
+    if b.source.contains("@!include") || b.source.contains("@!repo") {
         let mut e = Expansion::default();
-        e.visit("/main", &b.source, read, &mut b.included)?;
-        if !b.included.is_empty() {
+        e.visit(
+            "/main",
+            &b.source,
+            &mut |key| {
+                let source = read(key);
+                if source.is_none() && key.contains('#') {
+                    b.missing = Some(key.to_owned());
+                }
+                source
+            },
+            &mut b.included,
+        )?;
+        if !b.included.is_empty() || !e.repos.is_empty() {
             b.source = e.rows.join("\n");
             b.origins = e.origins;
         }

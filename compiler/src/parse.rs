@@ -12,7 +12,11 @@ struct Parser<'a> {
     depth: usize,
     condition: bool,
 }
-pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<Id> {
+pub fn parse(
+    b: &mut Build,
+    edits: Option<&mut Vec<(Span, String)>>,
+    expression: Option<&str>,
+) -> Result<Id> {
     let tokens = b.tokens.clone();
     let mut records = Set::new();
     for pair in tokens.windows(2) {
@@ -43,7 +47,7 @@ pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<I
         depth: 0,
         condition: false,
     };
-    p.program()
+    p.program(expression)
 }
 impl Parser<'_> {
     fn peek(&self) -> &Token {
@@ -390,7 +394,32 @@ impl Parser<'_> {
         self.b.nodes[n].type_params = self.params.clone();
         Ok(self.declare(n, ret))
     }
-    fn program(&mut self) -> Result<Id> {
+    // Parse against the same record and type tables, but in a separate
+    // token stream so input cannot close a wrapper or add declarations.
+    fn probe(&mut self, expression: &str) -> Result<Id> {
+        let lines = self.b.source.split('\n').count();
+        self.tokens.clear();
+        self.i = 0;
+        lex(expression, &mut self.tokens, false).map_err(|mut e| {
+            e.file = Some(PROBE.into());
+            e
+        })?;
+        for tok in &mut self.tokens {
+            tok.span.line += lines;
+        }
+        let at = self.at();
+        let expr = self.expr(1)?;
+        self.eat(";");
+        if self.peek().kind != "end" {
+            return Err(self.expected("a single expression"));
+        }
+        let result = self.node(at, "Let", PROBE, vec![expr]);
+        let body = self.node(at, "Block", "", vec![result]);
+        let entry = self.node(at, "Function", PROBE, vec![body]);
+        Ok(self.declare(entry, "()".into()))
+    }
+
+    fn program(&mut self, expression: Option<&str>) -> Result<Id> {
         let start = self.at();
         let mut decls = vec![];
         while self.text() == "io" {
@@ -505,6 +534,9 @@ impl Parser<'_> {
             }
             self.owner = None;
             self.params.clear();
+        }
+        if let Some(expression) = expression {
+            decls.push(self.probe(expression)?);
         }
         for (name, at) in &self.layouts {
             let ty = &self.b.types[name];
@@ -1087,7 +1119,7 @@ pub fn upgrade(source: &str) -> String {
     let s = replace(source, edits);
     let mut b = Build::default();
     let mut changes = vec![];
-    if lex(&s, &mut b.tokens, false).is_ok() && parse(&mut b, Some(&mut changes)).is_ok() {
+    if lex(&s, &mut b.tokens, false).is_ok() && parse(&mut b, Some(&mut changes), None).is_ok() {
         replace(&s, changes)
     } else {
         s

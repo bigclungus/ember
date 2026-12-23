@@ -21,7 +21,7 @@ async function instantiate() {
     throw error;
   }
 }
-export const { instance } = await instantiate();
+export const { instance, module: cpuModule } = await instantiate();
 const wasm = instance.exports as WebAssembly.Exports & {
   memory: WebAssembly.Memory;
   request_input(size: number): number;
@@ -29,7 +29,7 @@ const wasm = instance.exports as WebAssembly.Exports & {
   response_size(): number;
 };
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath }
+export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath, Inspect }
 
 export function request<T>(op: Op, text = '', arg = 0): T {
   const bytes = encoder.encode(text);

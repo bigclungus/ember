@@ -96,6 +96,9 @@ pub struct Build {
     pub source: String,
     pub origins: Vec<Origin>,
     pub included: Set<String>,
+    /// Repository-qualified key for a host to resolve before retrying compilation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
     pub tokens: Vec<Token>,
     pub nodes: Vec<Node>,
     pub ast: Option<Id>,
@@ -111,13 +114,41 @@ pub struct Build {
 /// Compile the virtual /main entry. The provider resolves absolute project
 /// paths. On failure, error identifies the original file and successful
 /// earlier stages remain available for editor inspection.
-pub fn compile(source: &str, mut read: impl FnMut(&str) -> Option<String>) -> Build {
+pub fn compile(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
+    build(source, read, None)
+}
+
+const PROBE: &str = "<value>";
+
+/// Compile a single expression in the project's declaration environment.
+/// Its result is a typed local in a separate entry frame, available at
+/// Binding::from before that frame is torn down.
+pub fn compile_value(
+    source: &str,
+    read: impl FnMut(&str) -> Option<String>,
+    expression: &str,
+) -> Build {
+    build(source, read, Some(expression))
+}
+
+fn build(
+    source: &str,
+    mut read: impl FnMut(&str) -> Option<String>,
+    expression: Option<&str>,
+) -> Build {
     let mut b = Build {
         source: source.into(),
         nodes: vec![Node::default()],
         ..Default::default()
     };
-    if let Err(mut e) = pipeline(&mut b, &mut read) {
+    if let Err(mut e) = pipeline(&mut b, &mut read, expression) {
+        if expression.is_some() && e.file.is_none() {
+            let lines = b.source.split('\n').count();
+            if e.at.line > lines {
+                e.file = Some(PROBE.into());
+                e.at.line -= lines;
+            }
+        }
         if e.file.is_none() {
             b.translate(&mut e)
         }
@@ -125,10 +156,14 @@ pub fn compile(source: &str, mut read: impl FnMut(&str) -> Option<String>) -> Bu
     }
     b
 }
-fn pipeline(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
+fn pipeline(
+    b: &mut Build,
+    read: &mut impl FnMut(&str) -> Option<String>,
+    expression: Option<&str>,
+) -> Result<()> {
     source::expand(b, read)?;
     lex(&b.source, &mut b.tokens, false)?;
-    let root = parse::parse(b, None)?;
+    let root = parse::parse(b, None, expression)?;
     b.ast = Some(root);
     let a = check::analyze(b, root)?;
     b.analysis = Some(a);

@@ -1,0 +1,101 @@
+// Browser-only transport. The Rust resolver chooses one canonical file key
+// at a time. Never follow a repository-supplied download URL or send a draft.
+type Pin = {commit:string; tree:string};
+type BlobInfo = {mode:string; type:string; size:number; sha:string; path:string};
+const sha = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s);
+const github = /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_-][a-z0-9_.-]*)\.git$/;
+
+export function readPins(raw:string | null): Map<string,Pin> {
+  const pins = new Map<string,Pin>();
+  try {
+    for (const [url,pin] of JSON.parse(raw ?? '[]')) {
+      if (github.test(url) && sha(pin?.commit) && sha(pin?.tree)) pins.set(url,pin);
+    }
+  } catch { /* Discard malformed local preferences. */ }
+  return pins;
+}
+
+async function request<T>(repo:string, path:string, fresh=false): Promise<T> {
+  const endpoint = 'https://api.github.com/repos/' + repo + '/' + path;
+  let r: Response;
+  try {
+    r = await fetch(endpoint,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',
+      cache:fresh ? 'no-store' : 'force-cache', signal:AbortSignal.timeout(15000)});
+  } catch {
+    throw Error('Cannot reach GitHub for '+repo+'. Check your connection and the repository URL.');
+  }
+  if (r.status===403 || r.status===429) {
+    const reset = Number(r.headers.get('x-ratelimit-reset'));
+    const when = reset > Date.now()/1000 ? ' Retry after '+new Date(reset*1000).toLocaleTimeString()+'.' : ' Try again later.';
+    throw Error('GitHub denied or rate-limited requests for '+repo+'.'+when);
+  }
+  if (r.status===404) throw Error('GitHub could not find '+repo+' or its revision. Check the spelling and public access.');
+  if (!r.ok) throw Error('GitHub returned HTTP '+r.status+' for '+repo+'.');
+  return r.json();
+}
+
+async function latest(repo:string): Promise<Pin> {
+  const [head] = await request<{sha:string;commit:{tree:{sha:string}}}[]>(repo,'commits?per_page=1',true);
+  if (!sha(head?.sha) || !sha(head.commit?.tree?.sha)) throw Error('Missing default branch commit for '+repo);
+  return {commit:head.sha, tree:head.commit.tree.sha};
+}
+
+async function index(repo:string, pin:Pin) {
+  const data = await request<{tree:BlobInfo[];truncated:boolean;sha:string}>(repo,'git/trees/'+pin.tree+'?recursive=1');
+  if (data.truncated) throw Error('GitHub returned an incomplete tree for '+repo+'. Use a smaller library repository.');
+  if (data.sha!==pin.tree || !Array.isArray(data.tree)) throw Error('Invalid GitHub tree for '+repo);
+  return new Map(data.tree.filter(item=>item.path.endsWith('.ember')).map(item=>[item.path,item]));
+}
+
+async function source(repo:string, entry:BlobInfo) {
+  if (entry.type!=='blob' || !['100644','100755'].includes(entry.mode) || !sha(entry.sha))
+    throw Error(entry.path+' must be a regular file.');
+  if (!Number.isSafeInteger(entry.size) || entry.size<0 || entry.size>1_000_000)
+    throw Error(entry.path+' exceeds the library file size limit.');
+  const blob = await request<{sha:string;encoding:string;content:string}>(repo,'git/blobs/'+entry.sha);
+  if (blob.sha!==entry.sha || blob.encoding!=='base64') throw Error('Invalid GitHub blob for '+entry.path);
+  const bytes = atob(blob.content);
+  if (bytes.length!==entry.size) throw Error('Incomplete GitHub file '+entry.path);
+  try {
+    return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes,c=>c.charCodeAt(0)));
+  } catch { throw Error(entry.path+' must contain UTF-8 text.'); }
+}
+
+export class Libraries {
+  readonly files = new Map<string,string>();
+  private readonly trees = new Map<string,Promise<Map<string,BlobInfo>>>();
+  private readonly pending = new Map<string,Promise<void>>();
+  constructor(readonly pins = new Map<string,Pin>()) {}
+
+  load(key:string) {
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const task = this.resolve(key).finally(()=>this.pending.delete(key));
+    this.pending.set(key,task);
+    return task;
+  }
+
+  private async tree(url:string, repo:string) {
+    const pin = this.pins.get(url) ?? await latest(repo);
+    const tree = await index(repo,pin);
+    this.pins.set(url,pin);
+    return tree;
+  }
+
+  private async resolve(key:string) {
+    if (this.files.has(key)) return;
+    const [url,path] = key.split('#');
+    const repo = github.exec(url)?.[1];
+    if (!repo) throw Error('Only public GitHub repositories are supported. Use https://github.com/owner/repo.git');
+    if (!this.trees.has(url)) {
+      this.trees.set(url,this.tree(url,repo).catch(error=>{ this.trees.delete(url); throw error; }));
+    }
+    const tree = await this.trees.get(url)!;
+    const name = path.slice(1);
+    const file = tree.get(name+'.ember'), directory = tree.get(name+'/index.ember');
+    if (file && directory) throw Error('Ambiguous package in '+repo+': '+file.path+' and '+directory.path);
+    const item = file ?? directory;
+    if (!item) throw Error('Missing in '+repo+': expected '+name+'.ember or '+name+'/index.ember.');
+    this.files.set(key,await source(repo,item));
+  }
+}

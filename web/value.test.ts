@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { evaluate, describe } from './value.js';
+import { cpuExports } from './cpu.js';
+import { instance } from './toolchain.js';
+
+test('inspect a constructor from a dependency, including its pointer and slice layout',()=>{
+  const lib = 'https://github.com/owner/lib.git';
+  const main = '@!repo(dep, '+lib+')\n@!include(dep/std/string)\nfn main(){loop {}}';
+  const files = new Map([[lib+'#/std/string', `struct String { chars:&[char], ptr:*char, len:uint }
+    fn String.new(s:&[char]): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
+  const v = evaluate(main,files,'String::new("abcd")');
+  const fields = describe(v,v.type,v.address).shape!.fields;
+  assert.equal(v.type.bytes,16);
+  assert.deepEqual(fields.map(f=>[f.name,f.offset]),[['chars',0],['ptr',8],['len',12]]);
+  const [s,p,n] = fields.map(f=>describe(v,f.type,v.address+f.offset));
+  assert.equal(n.text,'4');
+  assert.equal(s.size,4);
+  assert.equal(s.base,p.target);
+  assert.match(s.text!,/"abcd"/);
+  assert.equal(describe(v,fields[1].type.element!,p.target!).text,"'a' (97)");
+});
+
+test('value CPU has its own memory and fresh initialized statics, even without main',()=>{
+  const program='static count: uint = 40; fn next(): uint { count=count+1; *(24000 as *uint)=count; count }';
+  const live = cpuExports(instance);
+  const before = [live.pc(),live.register_sp(),live.memory_read(24000)];
+  for (let i=0;i<2;i++) {
+    const v = evaluate(program,new Map(),'next()');
+    assert.equal(v.cpu.memory_read(v.address),41);
+    assert.equal(v.cpu.memory_read(24000),41);
+    assert.deepEqual([live.pc(),live.register_sp(),live.memory_read(24000)],before);
+  }
+});
+
+test('inspect nested generic structs, enum variants, invalid pointers and arrays',()=>{
+  const main='enum Maybe { None, Some(uint) } struct Box<T> { item:T }';
+  const v = evaluate(main,new Map(),'Box<Maybe> { item: Maybe::Some(19) }');
+  const item = v.type.shapes[0].fields[0];
+  const shape = describe(v,item.type,v.address+item.offset).shape!;
+  assert.equal(shape.name,'Some');
+  const field = shape.fields[0];
+  assert.equal(describe(v,field.type,v.address+field.offset).text,'19');
+  assert.match(describe(v,field.type,101).error!,/Unaligned/);
+  assert.match(describe(v,field.type,131072).error!,/Outside/);
+  const a = evaluate('',new Map(),"['a', 'b']");
+  assert.match(describe(a,a.type,a.address).text!,/"ab"/);
+});
+
+test('inspection checks a single expression and stops on runtime errors and loops',()=>{
+  const main='fn forever(): uint { loop {} } fn fail(): uint { panic("oops") }';
+  for (const [expr, expected] of [
+    ['1; 2', /single expression/], ['unknown', /<value>.*Line 1.*Unknown variable/],
+    ['1 / 0',/Division by zero/], ['forever()',/100,000 instructions/], ['fail()',/oops/],
+    ['()',/returns a value/]
+  ] as const) assert.throws(()=>evaluate(main,new Map(),expr),expected);
+});

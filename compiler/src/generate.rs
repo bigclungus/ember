@@ -125,12 +125,18 @@ impl Generator<'_> {
             self.emit(node, format!("@io:{kind} {symbol}, {addr}{extra}"));
             self.ports.insert(name, symbol);
         }
-        let main = self.a.functions["main"].node;
+        let entry = self.a.entry_name();
+        let main = self.a.functions[entry].node;
         self.emit(main, "@conf:stack");
         if !wrappers.is_empty() {
             self.emit(main, "enableint")
         }
-        emit!(self, main, "call fn_main", "halt");
+        emit!(
+            self,
+            main,
+            format!("call {}", self.a.functions[entry].label),
+            "halt"
+        );
         for (target, label) in wrappers {
             let id = self.a.functions[&target].node;
             emit!(

@@ -1,3 +1,5 @@
+import { Libraries, readPins } from './github.js';
+import { valueView } from './value.js';
 import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
@@ -38,6 +40,60 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   let main = source.value, active = ENTRY, dirty = false;
   let filesSaved = true;
   const files = new Map<string,string>();
+  let libs = new Libraries(readPins(read('libraryPins')));
+  const libraryBar = get('library-bar'), libraryInfo = get('library-info'), upgrade = button('update-libraries');
+  const project = (set=libs) => set.files.size ? new Map([...files,...set.files]) : files;
+  const values = valueView(()=>{
+    if (dirty) update();
+    return {main,files:project(),loading:!!current.missing};
+  });
+  let failure = '', libraryMessage = '', refreshing = false;
+  const keyUrl = (key:string) => key.split('#')[0];
+  const shortPath = (key:string) => key.replace('https://github.com/','').replace('.git#','');
+  function persistPins() {
+    if (!save('libraryPins',JSON.stringify([...libs.pins]))) libraryMessage = 'Could not save library revisions.';
+  }
+  async function fetchFile(build: Build) {
+    try {
+      await libs.load(build.missing!);
+      if (current !== build || dirty) return;
+      persistPins();
+      update();
+    } catch (error) {
+      if (current !== build || dirty) return;
+      failure = error instanceof Error ? error.message : String(error);
+      showStatus();
+    }
+  }
+  // Stage reachable dependencies together. A failed update or a newer
+  // edit leaves the last working versions and the current draft untouched.
+  upgrade.onclick = async () => {
+    if (dirty) update();
+    const before = current;
+    const candidate = new Libraries();
+    refreshing = true;
+    showStatus();
+    try {
+      let next = compile(main,files);
+      while (next.missing) {
+        await candidate.load(next.missing);
+        if (dirty || current !== before) return;
+        next = compile(main,project(candidate));
+      }
+      if (next.error) throw next.error;
+      const changed = [...candidate.pins].some(([url,pin])=>libs.pins.get(url)?.commit !== pin.commit);
+      if (libs.files.has(active)) openFile(ENTRY);
+      libs = candidate;
+      libraryMessage = changed ? 'Libraries updated.' : 'Already up to date.';
+      persistPins();
+      update();
+    } catch (error) {
+      if (current===before && !dirty) libraryMessage = 'Update failed. '+(error instanceof Error ? error.message : String(error));
+    } finally {
+      refreshing = false;
+      if (!dirty) showStatus();
+    }
+  };
   try {
     const entries = JSON.parse(read('files') ?? '[]');
     for (const [path,text] of entries) {
@@ -60,20 +116,31 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   const repaint = highlightEditor(source,'source');
   highlightEditor(asm,'assembly');
   function showFiles() {
-    picker.replaceChildren(...[ENTRY,...[...files.keys()].sort()].map(file=>create('option',file)));
+    const remotes = [...libs.files.keys()].filter(k=>k===active || current?.included.has(k)).sort();
+    picker.replaceChildren(...[ENTRY,...[...files.keys()].sort(),...remotes].map(file=>{
+      const option = create('option',shortPath(file));
+      option.value = file;
+      return option;
+    }));
     picker.value = active;
-    button('rename-file').hidden = button('delete-file').hidden = active === ENTRY;
+    source.readOnly = libs.files.has(active);
+    button('rename-file').hidden = button('delete-file').hidden = active === ENTRY || source.readOnly;
     get('file-bar').hidden = false;
     form.hidden = true;
     hint.hidden = active === ENTRY;
+    if (source.readOnly) {
+      const commit = libs.pins.get(keyUrl(active))!.commit;
+      hint.textContent = 'Read only · '+shortPath(active)+' · commit '+commit.slice(0,12);
+      return;
+    }
     hint.replaceChildren('Entry file is /main · Include with ',create('code','@!include('+active+')'));
   }
   function openFile(file: string) {
     if (file !== active) {
-      if (active === ENTRY || files.has(active))
+      if (active === ENTRY || files.has(active) || libs.files.has(active))
         positions.set(active,{start:source.selectionStart,end:source.selectionEnd,top:source.scrollTop,left:source.scrollLeft});
       active = file;
-      source.value = file === ENTRY ? main : files.get(file)!;
+      source.value = file === ENTRY ? main : libs.files.get(file) ?? files.get(file)!;
       const pos = positions.get(file);
       source.setSelectionRange(pos?.start ?? 0,pos?.end ?? 0);
       source.scrollTop = pos?.top ?? 0;
@@ -106,6 +173,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   path.onkeydown = e => { if (e.key === 'Escape') showFiles(); };
   function changeFiles(next: string) {
     filesSaved = save('files',JSON.stringify([...files]));
+    libraryMessage = '';
     dirty = true;
     openFile(next);
     update();
@@ -124,7 +192,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     changeFiles(file);
   };
   button('delete-file').onclick = () => {
-    if (active === ENTRY || !confirm('Delete '+active+' and its contents?')) return;
+    if (active === ENTRY || source.readOnly || !confirm('Delete '+active+' and its contents?')) return;
     files.delete(active);
     positions.delete(active);
     changeFiles(ENTRY);
@@ -196,6 +264,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     highlight();
     stage.replaceChildren();
     for (const tab of stages) tab.setAttribute('aria-pressed',String(activeStage === tab.textContent));
+    get('value-view').hidden = activeStage !== 'Value';
+    stage.hidden = activeStage === 'Value';
+    if (stage.hidden) return;
     if (activeStage === 'Tokens') {
       for (const token of b.tokens) if (token.kind !== 'end') {
         const at = sourceSpan(b,token);
@@ -277,19 +348,36 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function update() {
     clearTimeout(timer);
     dirty = false;
-    current = compile(main,files);
+    current = compile(main,project());
+    failure = '';
+    values.clear();
+    if (form.hidden && (libs.files.size || picker.children.length > files.size+1)) showFiles();
+    if (current.missing) void fetchFile(current);
     showStatus();
     showStage();
     scroll();
   }
   function showStatus() {
     const {error, program} = current;
+    const urls = new Set([...current.included].filter(path=>path.includes('#')).map(keyUrl));
+    const waiting = current.missing && !failure;
+    libraryBar.hidden = !current.missing && !urls.size;
+    upgrade.disabled = refreshing || !!waiting;
+    libraryInfo.textContent = refreshing ? 'Checking GitHub…' : libraryMessage ||
+      (urls.size ? [...urls].map(url=>shortPath(url).replace(/\.git$/,'')+' @ '+libs.pins.get(url)?.commit.slice(0,8)).join(' · ') : 'GitHub libraries');
     notice.replaceChildren();
-    notice.classList.toggle('error',!!error);
-    if (error) {
-      const link = create('button',error.message);
+    notice.classList.toggle('error',!!error && !waiting);
+    if (waiting) {
+      notice.textContent = 'Loading '+shortPath(current.missing!)+'…';
+    } else if (error) {
+      const link = create('button',failure || error.message);
       link.onclick = () => select(error.at);
       notice.append(link);
+      if (failure) {
+        const retry = create('button','Retry','retry');
+        retry.onclick = () => { libraryMessage=''; update(); };
+        notice.append(' · ',retry);
+      }
     } else {
       const count = current.analysis!.functions.size;
       notice.textContent = 'Compiled · ' + program!.words.length + ' words · ' + count + (count === 1 ? ' function' : ' functions');
@@ -303,6 +391,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     scroll();
   }
   source.oninput = () => {
+    if (source.readOnly) return;
+    values.clear();
+    libraryMessage = '';
     dirty = true;
     if (active === ENTRY) {
       main = source.value;
@@ -320,7 +411,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     timer = setTimeout(update,160);
   };
   source.onkeydown = e => {
-    if (e.key !== 'Tab' || e.shiftKey) return;
+    if (source.readOnly || e.key !== 'Tab' || e.shiftKey) return;
     e.preventDefault();
     source.setRangeText('  ',source.selectionStart,source.selectionEnd,'end');
     source.dispatchEvent(new Event('input'));

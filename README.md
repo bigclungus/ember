@@ -72,9 +72,28 @@ fn main() { let answer = double(21); }
 ```
 
 - File directives such as `@!include` belong on their own line at the top level, before or between complete declarations. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. Includes inside a function, type definition or `impl` block are errors, even for a path that has already been included. Different files still share one namespace. IO still precedes functions in the expanded program.
-- Paths are absolute, case sensitive and local to this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Paths never read from the host filesystem or network.
+- Local paths are absolute, case sensitive and saved in this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Local paths do not access the host filesystem or network.
 - The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
 - Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.
+
+### GitHub libraries
+
+```ember
+@!repo(lib, https://github.com/owner/ember-libs.git)
+@!include(lib/std/string)
+```
+
+Use a public GitHub repository and replace the example owner and repository. Declare each alias before its first use. Repeating an alias for the same repository is fine. Rebinding it to another repository fails. The browser fetches the default branch commit and tree from GitHub, then requests only the source blobs reached by includes. It sends no project text, cookies or credentials. GitHub can see which public repositories and blobs the browser requests. Only run code you trust.
+
+- Choose either `std/string.ember` or `std/string/index.ember` for this package. Providing both is ambiguous. In either file, `@!include(/std/mem)` starts at that repository's root. Each repository owns its own alias table and can use more repositories. Aliases sharing a repo and path also share the include guard. All declarations still share a namespace.
+- Open imported files in the picker to see read-only source and commit information. Revisions are pinned locally per repository in this browser. **Update libraries** tries the latest revisions together and saves them only if the updated project builds. **Retry** repeats a failed lookup. An internet connection may be needed after reloading. Public API rate limits apply.
+- The Rust compiler resolves names through the host's source provider. The native CLI only supplies local files. The browser provides GitHub access directly, without an application proxy.
+
+### Value inspector
+
+In **Code → Value**, enter an expression such as `String::new("abcd")` if the project defines that constructor. Press **Inspect** or Enter. The inspector uses project declarations and initialized statics on a fresh CPU. It skips `main`, so local variables in that function and live debugger state are unavailable. The expression must produce a value within 100,000 instructions.
+
+Expand fields to follow pointers or view array and slice elements. Addresses are decimal byte addresses in the isolated CPU. Offsets are relative to the containing object or the start of the element data. Bytes are shown in memory order, up to 16 per row. The inspector flags cycles, invalid tags and out-of-range addresses. A valid address does not establish ownership or pointer lifetime.
 
 ### Ember example
 
@@ -322,9 +341,10 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Planned work
 
-- Explore shared program and library storage with uploads restricted to authorized GitHub identities.
+- Explore additional Git hosts and offline library storage.
 - Prototype a language server and execution outside the browser.
 - Explore generic constraints.
+- Allow type arguments to be omitted when the compiler can infer them.
 - Backlog items include modules, visibility rules and imports.
 - Backlog: `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 

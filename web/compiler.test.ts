@@ -1373,3 +1373,35 @@ test('lambda diagnostics and scope boundaries', () => {
     assert.match(r.error?.message ?? '',reason,body);
   }
 });
+
+test('repo aliases follow the declaring repository, local roots and canonical include guards',()=>{
+  const a='https://example.org/first.git', b='https://example.net/second.git';
+  const files = new Map([
+    ['/mem','fn local():uint { 100 }'],
+    [a+'#/mem','fn first():uint { 20 }'],
+    [b+'#/mem','fn second():uint { 3 }'],
+    [a+'#/api','@!repo(lib, '+b+')\n@!include(/mem)\n@!include(lib/mem)']
+  ]);
+  const body = '@!include(/mem)\n@!repo(lib, '+a+')\n@!repo(lib, '+a+')\n@!repo(alias, '+a+')\n@!include(lib/api)\n@!include(alias/mem)\nfn main(){ *(24000 as *uint)=local()+first()+second(); }';
+  const result = load(body,files);
+  run();
+  assert.equal(cpu.memory_read(24000),123);
+  assert.deepEqual([...result.included],['/mem',a+'#/api',a+'#/mem',b+'#/mem']);
+  assert.equal(compile(body).missing,undefined);
+  assert.equal(compile(body,new Map([['/mem','']])).missing,a+'#/api');
+  files.set(b+'#/mem','@!repo(back, '+a+')\n@!include(back/api)');
+  assert.match(compile(body,files).error!.message,/Include cycle/);
+  files.set(b+'#/mem','fn second():uint { missing }');
+  assert.equal(compile(body,files).error!.at.file,b+'#/mem');
+});
+
+test('repo declarations are top level and reject redefinitions and traversal',()=>{
+  const first='@!repo(lib, https://example.org/first.git)\n';
+  const main='fn main(){}';
+  assert.ok(compile(first+first+main).program);
+  assert.match(compile(first+'@!repo(lib, https://example.org/other.git)\n'+main).error!.message,/alias lib already/);
+  assert.match(compile('fn main(){\n'+first+'}').error!.message,/top level/);
+  assert.match(compile('@!include(lib/mem)\n'+main).error!.message,/Unknown repository alias/);
+  assert.match(compile(first+'@!include(lib/../mem)\n'+main).error!.message,/absolute project path/);
+  assert.ok(compile('// '+first+'fn main(){let s="@!repo(lib, https://example.org/a.git)";}').program);
+});

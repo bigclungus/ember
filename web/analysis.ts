@@ -69,7 +69,7 @@ export function analysis(a: WireAnalysis, nodes: Tree[], types: Map<string,Ty>):
     functions.set(name,{...f,node:nodes[f.node],template:f.template ? nodes[f.template] : undefined,
       type:types.get(f.ty)!,sites:f.sites.map(i=>nodes[i]),variables:f.variables.map(i=>variables.get(i)!)});
   }
-  return {functions,main:functions.get('main')!,helpers:new Set(a.helpers),
+  return {functions,main:functions.get('<value>') ?? functions.get('main')!,helpers:new Set(a.helpers),
     records:trees(a.records),templates:trees(a.templates),globals:trees(a.globals),
     bindings:new Map(Object.entries(a.bindings).map(([id,v])=>[nodes[+id],variables.get(v)!])),
     types:new Map(Object.entries(a.types).map(([id,t])=>[nodes[+id],types.get(t)!])),

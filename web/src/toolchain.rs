@@ -47,6 +47,15 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
         }
         5 => json(ember_compiler::upgrade(source)),
         6 => json(ember_compiler::valid_path(source)),
+        7 => {
+            let (entry, files, expr): (String, BTreeMap<String, String>, String) =
+                serde_json::from_str(source)?;
+            json(ember_compiler::compile_value(
+                &entry,
+                |path| files.get(path).cloned(),
+                &expr,
+            ))
+        }
         _ => json(()),
     }
 }

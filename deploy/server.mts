@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/github.js': ['github.js', 'text/javascript; charset=utf-8'],
+  '/value.js': ['value.js', 'text/javascript; charset=utf-8'],
   '/types.js': ['types.js', 'text/javascript; charset=utf-8'],
   '/toolchain.js': ['toolchain.js', 'text/javascript; charset=utf-8'],
   '/analysis.js': ['analysis.js', 'text/javascript; charset=utf-8'],

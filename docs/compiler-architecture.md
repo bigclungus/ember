@@ -14,6 +14,10 @@ The native compiler and the browser use the same Rust crates. The native tools b
 
 The compiler accepts the text of the virtual `/main` entry and a source provider. A browser supplies a virtual project, while a CLI supplies files from a project directory. Include paths like `/lib/math` stay project-relative on both hosts. The library owns inclusion order, cycle detection, limits and source attribution. File directives are legal only at top-level declaration boundaries. The compiler checks placement before reading or skipping an include. A path on the active stack reports a cycle. A completed path is skipped without another read or expansion. The include set belongs to one build.
 
+The Rust resolver expands repository aliases into keys of the form `https://github.com/owner/repo.git#/path`. A missing external key is returned in `Build.missing` so the host can supply a source and retry. The web adapter requests public GitHub data directly, saves the revision for each dependency and mounts remote sources separately from local drafts. Neither the compiler nor the application server performs network lookups.
+
+`compile_value` parses a separate expression token stream with the project's types in scope. It generates a private entry function whose result binding records the frame offset, type and first live PC. The Value panel instantiates a separate WebAssembly CPU and pauses there to inspect the result before frame teardown.
+
 A build retains the completed stages, even when a later stage fails. Expose tokens, AST, type and binding information, specialized functions, assembly, program words, device declarations, symbols, source mappings and diagnostics. Use stable IDs for relationships between objects. Preserve original file locations and distinguish specializations. Spans use half-open UTF-16 offsets and one-based lines and columns on both hosts. Each expanded line has an origin when includes are present.
 
 ## Implementation and verification

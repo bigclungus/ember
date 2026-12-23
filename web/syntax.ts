@@ -12,7 +12,7 @@ const assembly = /;[^\n]*|"[^"\n]*"?|'[^'\n]*'?|@[a-z]+(?::[a-z]*)?|%[a-z_]\w*|[
 const devices = new Set(['lamp','switch','textin','textout']);
 
 function sourceColor(text: string, line: string, end: number): Color | undefined {
-  if (text.startsWith('@!include')) return 'directive';
+  if (text.startsWith('@!include') || text.startsWith('@!repo')) return 'directive';
   if (text.startsWith('//')) return 'comment';
   if (/^\d/.test(text) || text === 'true' || text === 'false') return 'number';
   if (text[0] === '"' || text[0] === "'") return 'string';

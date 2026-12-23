@@ -39,6 +39,10 @@
             <button id="save-path" class="accent">Create</button>
             <button type="button" id="cancel-path">Cancel</button>
           </form>
+          <div id="library-bar" class="toolbar files" hidden>
+            <span id="library-info" role="status"></span>
+            <button id="update-libraries">Update libraries</button>
+          </div>
           <div id="file-hint" hidden></div>
           <div class="source-shell">
             <div class="source-gutter"><div id="numbers"></div></div>
@@ -61,7 +65,11 @@ fn main(): () {
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
             <summary>Ember quick reference</summary>
-            <p>Run and Debug always start at <code>/main</code>. Create a file with <b>New file</b>, then put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Paths are case sensitive and local to this browser. Renaming a file leaves existing include directives for you to update.</p>
+            <p>Run and Debug always start at <code>/main</code>. Create a file with <b>New file</b>, then put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
+            <h3>Public GitHub libraries</h3>
+            <pre>@!repo(lib, https://github.com/owner/repo.git)
+@!include(lib/std/string)</pre>
+            <p>Declare an alias before use. The example loads <code>std/string.ember</code> or <code>std/string/index.ember</code>. Within a library, <code>/</code> starts at that repository’s root. Open loaded files in the picker to see their pinned commit. Use <b>Update libraries</b> to refresh from GitHub. Only include code you trust.</p>
             <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, byte, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);
@@ -262,7 +270,19 @@ halt</textarea>
       <aside id="side-pane" aria-label="Tools">
         <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
           <div class="stage-tabs" aria-label="Compiler stage">
-            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Mono</button><button>EmberASM</button><button>Machine</button>
+            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Mono</button><button>EmberASM</button><button>Machine</button><button>Value</button>
+          </div>
+          <div id="value-view" hidden>
+            <form id="value-form">
+              <label for="value-expr">Inspect an Ember expression</label>
+              <div class="toolbar files">
+                <input id="value-expr" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder='String::new("abcd")' required>
+                <button class="accent" type="submit">Inspect</button>
+              </div>
+            </form>
+            <div class="tip">Runs on a separate CPU with your project declarations. Skips <code>main()</code> and leaves the debugger untouched.</div>
+            <div id="value-status" class="notice" role="status"></div>
+            <div id="value-tree"></div>
           </div>
           <div id="stage"></div>
         </div>

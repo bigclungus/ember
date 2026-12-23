@@ -20,6 +20,15 @@ pub struct Analysis {
     pub panics: Map<Id, String>,
     pub limit: u32,
 }
+impl Analysis {
+    pub fn entry_name(&self) -> &'static str {
+        if self.functions.contains_key(PROBE) {
+            PROBE
+        } else {
+            "main"
+        }
+    }
+}
 #[derive(Default, Serialize, Debug, Clone)]
 pub struct Function {
     pub node: Id,
@@ -152,7 +161,7 @@ impl Checker<'_> {
             match n.kind {
                 "Function" => {
                     if n.type_params.is_empty() {
-                        let label = if name.contains("::") {
+                        let label = if name.contains("::") || name == PROBE {
                             format!("__method_{id}")
                         } else {
                             format!("fn_{name}")
@@ -201,7 +210,9 @@ impl Checker<'_> {
             }
         }
         self.a.limit = addr & !3;
-        self.entry("main", root, true)?;
+        if !self.a.functions.contains_key(PROBE) {
+            self.entry("main", root, true)?;
+        }
         for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
             let arg = self.b.nodes[self.a.ports[&name].node].x();
             let x = &self.b.nodes[arg];
@@ -315,7 +326,7 @@ impl Checker<'_> {
         let n = self.b.nodes[id].clone();
         let body = n.last();
         self.env = vec![Map::new()];
-        if n.text == "main" {
+        if n.text == self.a.entry_name() {
             self.static_init = true;
             for g in self.a.globals.values().copied().collect::<Vec<_>>() {
                 let global = self.b.nodes[g].clone();
@@ -783,6 +794,9 @@ impl Checker<'_> {
                 let t = self.expr(x, scope, &n.declared)?;
                 if !n.declared.is_empty() {
                     self.expect(x, &t, &n.declared)?
+                }
+                if op == PROBE && !value(&t) {
+                    return Err(self.err(id, "Choose an expression that returns a value"));
                 }
                 self.declare(id, &t, scope, None)?;
                 if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat") {
