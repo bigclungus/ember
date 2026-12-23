@@ -1,3 +1,4 @@
+import { stepDestination, type StepMode } from './debugger.js';
 import { upgradeDeclarations } from './language.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -892,7 +893,7 @@ test('named and zero-sized values have concrete layouts and pass by value',()=>{
     fn main(){
       let flag = id<Flag>(Flag);
       let pair = Pair {first:8, last:2};
-      let d = Data { next: null, pair, words: [10, 11], flag };
+      let d = Data { next: 0 as *Data, pair, words: [10, 11], flag };
       let a = change(id<Data>(d));
       let p = &a.pair.last;
       *p = 44;
@@ -1026,15 +1027,15 @@ test('generic records share layouts across nested applications, functions, point
   ] as const) assert.match(compile(source).error!.message,pattern);
 });
 
-test('typed allocations and both generic method forms operate on the original receiver',()=>{
+test('byte allocations and both generic method forms operate on the original receiver',()=>{
   const b=load(`struct Vec<T> {
   elements: &[T],
   size: uint,
 }
 
 impl Vec<T> {
-  fn new(size: uint): Self {
-    Self { elements: alloc<T>(size), size }
+  fn new(elements: &[T]): Self {
+    Self { elements, size: elements.size }
   }
   fn first(self): T { self.elements[0] }
   fn free(self) {
@@ -1046,17 +1047,17 @@ impl Vec<T> {
 fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
-  let v = Vec<uint>::new(2);
+  let v = Vec<byte>::new(alloc(2));
   defer v.free();
   v.elements[0] = 12;
   v.elements[1] = 30;
-  *(4000 as *uint) = v.first() + v.last();
+  *(4000 as *uint) = (v.first() + v.last()) as uint;
 }
 `);
   run();
   assert.equal(cpu.memory_read(4000),42);
-  assert.ok(b.analysis!.functions.has('Vec<uint>::free'));
-  assert.ok(b.analysis!.functions.has('Vec<uint>::last'));
+  assert.ok(b.analysis!.functions.has('Vec<byte>::free'));
+  assert.ok(b.analysis!.functions.has('Vec<byte>::last'));
 });
 
 test('defer preserves results and runs in reverse order on all normal exits',()=>{
@@ -1090,23 +1091,25 @@ fn main(){
   assert.equal(cpu.memory_read(8004),12);
 });
 
-test('typed allocation preserves element count and checks overflow before multiplication',()=>{
-  load(`fn main(){
-    let make:(uint)->&[uint]=alloc<uint>;
-    let data=make(3);
-    defer free(data);
-    data[2]=99;
-    *(4000 as *uint)=data.size;
-    *(4004 as *uint)=data[2];
-  }`);
+test('only byte allocation is built in, and null is an ordinary name',()=>{
+  assert.match(compile('fn main(){alloc<uint>(1);}').error!.message,/not a generic function/);
+  assert.match(compile('fn main(){let p:*uint=null;}').error!.message,/Unknown variable null/);
+  assert.match(compile('fn alloc(){} fn main(){}').error!.message,/reserved/);
+  load('fn null():uint{42} fn main(){*(4000 as *uint)=null();}');
   run();
-  assert.equal(cpu.memory_read(4000),3);
-  assert.equal(cpu.memory_read(4004),99);
-  const failed=load('fn main(){\n let items=alloc<uint>(1073741825);\n}');
+  assert.equal(cpu.memory_read(4000),42);
+  const failed=load('fn main(){free(0 as *byte);}');
   let status=1;
   for(let i=0;i<500 && status===1;i++) status=cpu.step();
   assert.equal(status,12);
-  assert.match(stopReason(failed,cpu)!,/Out of memory at line 2/);
+  assert.match(stopReason(failed,cpu)!,/Invalid or repeated free/);
+});
+
+test('an included generic alloc can call the byte allocator',()=>{
+  const lib='fn alloc<T>(n:uint): &[byte] { alloc(n + 1) }';
+  load('@!include(/mem)\nfn main(){let f=alloc<uint>; let b=f(3); defer free(b); *(4000 as *uint)=b.size;}',new Map([['/mem',lib]]));
+  run();
+  assert.equal(cpu.memory_read(4000),4);
 });
 
 test('reject concrete impls and invalid cleanup or receiver signatures',()=>{
@@ -1116,7 +1119,6 @@ test('reject concrete impls and invalid cleanup or receiver signatures',()=>{
     'struct V impl V {fn f(x:uint,self){}} fn main(){}',
     'struct V impl V {fn f(self:uint){}} fn main(){}',
     'struct V impl V {fn new():Self{Self}} fn main(){let v=V; v.new();}',
-    'struct V fn main(){let arr=alloc<V>(10);}',
     'fn main(){defer 1;}',
     'fn f(n:uint){} fn main(){defer f({return;});}',
   ]) assert.ok(compile(src).error,src);
@@ -1217,4 +1219,66 @@ test('includes between declarations ignore delimiters in strings, comments and a
   run();
   assert.equal(cpu.memory_read(4000),42);
   assert.equal(sourceSpan(b,b.analysis!.main.node).line,8);
+});
+
+function sourceStep(mode: StepMode, build: ReturnType<typeof load>) {
+  const arrived = stepDestination(mode,cpu,build);
+  for (let i=0; i<10000; i++) {
+    assert.equal(cpu.step(),1);
+    if (arrived(cpu.pc())) return build.locations[cpu.pc()].line;
+  }
+  assert.fail('line step did not reach its destination');
+}
+
+test('line stepping skips nested calls, enters indirect calls and returns to the caller',()=>{
+  const source = [
+    'asm fn raw(x:uint):uint { ret }',
+    'fn twice(x:uint):uint {',
+    '  raw(x+x)',
+    '}',
+    'fn main(){',
+    '  let f = twice;',
+    '  let x = f(21);',
+    '  *(4000 as *uint) = x;',
+    '}',
+  ].join('\n');
+  const start = ()=>{
+    const b=load(source);
+    assert.equal(cpu.call_depth(),0);
+    assert.equal(sourceStep('over',b),6);
+    assert.equal(sourceStep('over',b),7);
+    assert.equal(cpu.call_depth(),1);
+    return b;
+  };
+  const b=start();
+  assert.equal(sourceStep('into',b),2);
+  assert.equal(cpu.call_depth(),2);
+  assert.equal(sourceStep('into',b),3);
+  assert.equal(sourceStep('into',b),1);
+  assert.equal(cpu.call_depth(),3);
+  // The call is the last expression, so its return PC is in twice's epilogue.
+  const resume = cpu.memory_read(cpu.register_sp());
+  sourceStep('out',b);
+  assert.equal(cpu.pc(),resume);
+  assert.equal(cpu.call_depth(),2);
+  assert.equal(sourceStep('out',b),7);
+  assert.equal(cpu.call_depth(),1);
+  assert.equal(sourceStep('over',b),8);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.equal(cpu.call_depth(),0);
+  assert.equal(sourceStep('over',start()),8);
+  assert.equal(cpu.call_depth(),1);
+});
+
+test('same-line recursion steps out exactly one frame',()=>{
+  const b=load('fn recurse(n:uint):uint { if n==0 {1} else { recurse(n-1) } }\nfn main(){\n let x=recurse(3);\n}');
+  assert.equal(sourceStep('over',b),3);
+  assert.equal(sourceStep('into',b),1);
+  assert.equal(sourceStep('into',b),1);
+  assert.equal(cpu.call_depth(),3);
+  assert.equal(sourceStep('out',b),1);
+  assert.equal(cpu.call_depth(),2);
+  assert.equal(sourceStep('out',b),3);
+  assert.equal(cpu.call_depth(),1);
 });

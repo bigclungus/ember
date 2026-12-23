@@ -1,6 +1,6 @@
 import { studio } from './studio.js';
 import { stopReason, type Build } from './compiler.js';
-import { createDebugger } from './debugger.js';
+import { createDebugger, stepDestination, type StepMode } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
 import { instance } from './toolchain.js';
@@ -105,8 +105,12 @@ function render(message: string) {
   saveSlot.disabled = loadSlot.disabled = slotSelect.disabled = running;
   step.disabled = run.disabled = !ready || running || (cpu.pc() >>> 0) >= length;
   stop.disabled = !running;
-  $('step-line').hidden = !snapshot?.build;
-  ($('step-line') as HTMLButtonElement).disabled = step.disabled;
+  for (const id of ['step-line','step-into']) {
+    const control = $(id) as HTMLButtonElement;
+    control.hidden = !snapshot?.build;
+    control.disabled = step.disabled || control.hidden;
+  }
+  ($('step-out') as HTMLButtonElement).disabled = step.disabled || !cpu.call_depth();
   editor.disabled = running;
 }
 
@@ -358,10 +362,10 @@ function checkAssembly() {
 editor.addEventListener('scroll', syncScroll);
 step.addEventListener('click', () => render(executeOne()));
 stop.addEventListener('click', () => { running = false; render('Stopped.'); });
-function execute(lineStep: boolean) {
+function execute(mode?: StepMode) {
   if (running || !ready) return;
   const session = ++runId;
-  const initial = snapshot?.build?.locations[cpu.pc()]?.line;
+  const arrived = mode && stepDestination(mode,cpu,snapshot?.build);
   let steps = 0;
   running = true;
   render('Running…');
@@ -371,8 +375,9 @@ function execute(lineStep: boolean) {
     for (let i=0;i<256;i++) {
       const pc = cpu.pc()>>>0;
       if (steps && ui?.breaks.has(pc)) { message = 'Breakpoint at ' + pc + '.'; break; }
-      if (lineStep && steps && (snapshot?.build?.locations[pc]?.line !== initial || steps >= 10000)) {
-        message = steps >= 10000 ? 'Paused after 10,000 instructions on one line.' : 'Stepped one source line.';
+      if (arrived && steps && (arrived(pc) || steps >= 10000)) {
+        message = steps >= 10000 ? 'Paused after 10,000 instructions.' :
+          mode === 'out' ? 'Returned to caller.' : 'Stepped one source line.';
         break;
       }
       message = executeOne();
@@ -385,8 +390,10 @@ function execute(lineStep: boolean) {
   }
   setTimeout(batch,0);
 }
-run.addEventListener('click', () => execute(false));
-$('step-line').addEventListener('click', () => execute(true));
+run.addEventListener('click', () => execute());
+$('step-line').addEventListener('click', () => execute('over'));
+$('step-into').addEventListener('click', () => execute('into'));
+$('step-out').addEventListener('click', () => execute('out'));
 
 try {
   cpu = cpuExports(instance);

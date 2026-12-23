@@ -1,11 +1,9 @@
 __alloc:
-mov b, a
-__alloc_bytes:
 push s
 disableint
 push d
 push e
-push b
+push a
 cmp a, 0
 je __zero
 cmp a, ${limit}
@@ -47,8 +45,6 @@ push s
 disableint
 push d
 push e
-cmp a, 0
-je __done
 mov b, __heap
 mov d, 0
 __find:

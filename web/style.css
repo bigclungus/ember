@@ -286,6 +286,19 @@ summary { cursor:pointer; padding:.28rem; }
 #panel-locals:not([hidden]) ~ :is(.inspector,.word-legend) { display:none; }
 #mobile-toggle { display:none; }
 #run-tools { position:sticky; top:0; background:var(--panel); z-index:3; }
+#runtime { container-type:inline-size; }
+@container (max-width:42rem) {
+  #run-tools strong { display:none; }
+  #run-tools button { flex:auto; padding-inline:.25rem; }
+}
+@container (max-width:34rem) {
+  #run-tools:has(#step-line:not([hidden])) {
+    display:grid;
+    grid-template-columns:repeat(12,minmax(0,1fr));
+  }
+  #run-tools button { grid-column:span 3; }
+  #run-tools :is(#step-line,#step-into,#step-out) { grid-row:2; grid-column:span 4; }
+}
 #runtime h3 { margin-top:1rem; }
 @media(max-width:54rem), (pointer:coarse) and (max-width:58rem) {
   main { padding:.55rem; }

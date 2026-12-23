@@ -11,7 +11,6 @@ pub struct Analysis {
     pub variables: Map<Id, Binding>,
     pub targets: Map<Id, String>,
     pub receivers: Map<Id, Id>,
-    pub allocations: Map<Id, u32>,
     pub temps: Map<Id, i32>,
     pub fields: Map<Id, Member>,
     pub tags: Map<Id, u32>,
@@ -128,7 +127,7 @@ impl Checker<'_> {
     }
     fn register_all(&mut self, root: Id) -> Result<()> {
         let mut addr = STACK_BOTTOM;
-        let mut names = Set::<String>::from(["ALLOC".into(), "FREE".into(), "NULL".into()]);
+        let mut names = Set::<String>::from(["FREE".into()]);
         for id in self.b.nodes[root].children.clone() {
             let n = self.b.nodes[id].clone();
             let name = n.text.clone();
@@ -137,7 +136,10 @@ impl Checker<'_> {
                 self.a.types.insert(id, n.declared);
                 continue;
             }
-            if !names.insert(name.to_ascii_uppercase()) {
+            // Only a generic definition can coexist with the byte allocator.
+            let reserved_alloc = name.eq_ignore_ascii_case("alloc")
+                && !(name == "alloc" && n.kind == "Function" && !n.type_params.is_empty());
+            if reserved_alloc || !names.insert(name.to_ascii_uppercase()) {
                 return Err(n.span.err(format!("Duplicate or reserved global {name}")));
             }
             match n.kind {
@@ -615,23 +617,13 @@ impl Checker<'_> {
             }
             "Name" => {
                 let binding = self.find(op);
-                result = if let Some(&template) =
-                    self.a.templates.get(op).filter(|_| binding.is_none())
+                result = if let Some(&template) = self
+                    .a
+                    .templates
+                    .get(op)
+                    .filter(|_| binding.is_none() && (op != "alloc" || !n.type_args.is_empty()))
                 {
                     self.specialize(id, template, n.type_args.clone())?
-                } else if op == "alloc" && !n.type_args.is_empty() && binding.is_none() {
-                    let [ty] = n.type_args.as_slice() else {
-                        return Err(n.span.err("alloc expects one type argument"));
-                    };
-                    self.b.types.layout(ty, n.span)?;
-                    let stride = self.b.types[ty].bytes;
-                    if stride == 0 {
-                        return Err(n.span.err("Cannot allocate zero-sized elements"));
-                    }
-                    self.a.allocations.insert(id, stride);
-                    self.a.helpers.insert("alloc".into());
-                    let slice = self.b.types.slice(ty);
-                    self.b.types.signature(vec!["uint".into()], &slice)
                 } else if !n.type_args.is_empty() {
                     return Err(n.span.err(format!("{op} is not a generic function")));
                 } else if let Some(var) = binding {
@@ -648,12 +640,6 @@ impl Checker<'_> {
                         return Err(n.span.err("A static cannot read another variable"));
                     }
                     self.b.nodes[g].declared.clone()
-                } else if op == "null" {
-                    if hint_ty.is("pointer") {
-                        hint.into()
-                    } else {
-                        self.b.types.ptr("uint")
-                    }
                 } else if let Some(f) = self.a.functions.get(op) {
                     f.ty.clone()
                 } else if matches!(op, "alloc" | "free") {
@@ -1141,8 +1127,7 @@ impl Checker<'_> {
                 let shift = matches!(op, "<<" | ">>");
                 let add = matches!(op, "+" | "-");
                 let right_first =
-                    left.kind == "Number" && self.b.nodes[y].kind != "Number" && !shift
-                        || left.kind == "Name" && left.text == "null";
+                    left.kind == "Number" && self.b.nodes[y].kind != "Number" && !shift;
                 let h = if hint_ty.numeric() { hint } else { "" };
                 let (a, b) = if right_first {
                     let b = self.expr(y, scope, h)?;

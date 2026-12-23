@@ -9,6 +9,9 @@ struct Session {
     length: usize,
     input_staging: Option<u8>,
     writes: Vec<Word>,
+    // Stack position before each committed call or interrupt. Local pushes
+    // and the push/ret trampoline for indirect calls leave these intact.
+    caller_sp: Vec<Word>,
 }
 
 impl Session {
@@ -36,6 +39,7 @@ impl Session {
         if self.cpu.pc as usize >= self.length { return 0; }
         match self.cpu.service_interrupt() {
             Ok(true) => {
+                self.caller_sp.push(self.cpu.sp + 8);
                 self.note_word(self.cpu.sp + 4);
                 self.note_word(self.cpu.sp);
                 return 1;
@@ -54,6 +58,12 @@ impl Session {
                     } else {
                         self.note_word(address);
                     }
+                }
+                if matches!(instruction, EncodedInstruction::Call(_)) {
+                    self.caller_sp.push(self.cpu.sp);
+                }
+                while self.caller_sp.last().is_some_and(|&sp| next.sp >= sp) {
+                    self.caller_sp.pop();
                 }
                 self.cpu = next;
                 if self.cpu.halted { 12 } else { 1 }
@@ -95,6 +105,8 @@ pub extern "C" fn enable_stack() -> u32 {
 pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borrow_mut().append(word))) }
 #[unsafe(no_mangle)]
 pub extern "C" fn step() -> u32 { SESSION.with(|s| s.borrow_mut().step()) }
+#[unsafe(no_mangle)]
+pub extern "C" fn call_depth() -> u32 { SESSION.with(|s| s.borrow().caller_sp.len() as u32) }
 #[unsafe(no_mangle)]
 pub extern "C" fn register_s() -> Word { SESSION.with(|s| s.borrow().cpu.s) }
 #[unsafe(no_mangle)]
@@ -180,6 +192,22 @@ pub extern "C" fn text_byte(address: Word, index: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stepping_tracks_interrupts_and_returns_without_counting_saved_registers() {
+        let mut s = Session::default();
+        assert!(s.cpu.enable_stack());
+        assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
+        assert!(s.cpu.memory.set_interrupt_handler(100, 8));
+        let program = ember_asm::assemble("@conf:stack\nenableint\nhalt\ncall handler\niret\nhandler: push a\npop a\nret").unwrap();
+        for word in program.words { assert!(s.append(word)); }
+        assert_eq!(s.step(), 1);
+        assert!(s.cpu.memory.set_switch(100, true));
+        for depth in [1, 2, 2, 2, 1, 0] {
+            assert_eq!(s.step(), 1);
+            assert_eq!(s.caller_sp.len(), depth);
+        }
+        assert_eq!(s.step(), 12);
+    }
     #[test]
     fn debugger_records_interrupt_frame_but_skips_faulted_stores() {
         let mut s = Session::default();

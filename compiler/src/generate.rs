@@ -68,9 +68,6 @@ impl Generator<'_> {
         self.b.lines.push(id);
     }
     fn named(&self, id: Id) -> String {
-        if let Some(stride) = self.a.allocations.get(&id) {
-            return format!("__typed_alloc_{stride}");
-        }
         let name = &self.b.nodes[id].text;
         if let Some(f) = self
             .a
@@ -78,9 +75,6 @@ impl Generator<'_> {
             .get(self.a.targets.get(&id).unwrap_or(name))
         {
             return f.label.clone();
-        }
-        if name == "null" {
-            return "0".into();
         }
         self.ports
             .get(name)
@@ -231,25 +225,6 @@ impl Generator<'_> {
             }
         }
         if !self.a.helpers.is_empty() {
-            // One wrapper per element width. Check before multiplication
-            // so an overflowing count can never become a small allocation.
-            for width in self.a.allocations.values().copied().collect::<Set<_>>() {
-                let ok = self.label();
-                let limit = self.a.limit;
-                emit!(
-                    self,
-                    main,
-                    format!("__typed_alloc_{width}:"),
-                    format!("cmp a, {}", limit.saturating_sub(1) / width),
-                    format!("jle {ok}"),
-                    format!("mov a, {limit}"),
-                    "jmp __alloc",
-                    format!("{ok}:"),
-                    "mov b, a",
-                    format!("mul a, {width}"),
-                    "jmp __alloc_bytes"
-                );
-            }
             for row in include_str!("allocator.asm")
                 .replace("${limit}", &self.a.limit.to_string())
                 .lines()

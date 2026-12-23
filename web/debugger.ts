@@ -1,6 +1,27 @@
 import { readSetting, writeSetting } from './program-storage.js';
 import { disassemble, type Device, type Program } from './assembler.js';
 import { MEMORY_BYTES as TOP, STACK_BOTTOM as BOTTOM, type Cpu } from './cpu.js';
+import type { Build } from './compiler.js';
+
+export type StepMode = 'over' | 'into' | 'out';
+
+// Use expanded source lines so identically numbered lines in different
+// files remain distinct. Skip generated startup, interrupt and runtime code.
+export function stepDestination(mode: StepMode, cpu: Cpu, build?: Build) {
+  const start = cpu.pc() >>> 0;
+  const line = build?.locations[start]?.line;
+  // The compiler's startup call into main shares main's declaration line.
+  const depth = Math.max(cpu.call_depth(),build ? 1 : 0);
+  const functions = [...(build?.analysis?.functions.values() ?? [])];
+  return (pc: number) => {
+    const current = cpu.call_depth();
+    if (!build) return mode === 'out' && current < depth;
+    if (mode === 'out' && current >= depth) return false;
+    if (mode === 'over' && current > depth) return false;
+    if (current === depth && build.locations[pc]?.line === line) return false;
+    return functions.some(fn => fn.entry <= pc && pc < fn.end);
+  };
+}
 
 type View = 'memory' | 'stack';
 const formats = ['DEC', 'HEX', 'ASCII', 'ASM'] as const;
