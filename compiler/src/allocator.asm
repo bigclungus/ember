@@ -1,9 +1,11 @@
 __alloc:
+mov b, a
+__alloc_bytes:
 push s
 disableint
 push d
 push e
-push a
+push b
 cmp a, 0
 je __zero
 cmp a, ${limit}

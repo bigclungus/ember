@@ -10,6 +10,8 @@ pub struct Analysis {
     pub bindings: Map<Id, Id>,
     pub variables: Map<Id, Binding>,
     pub targets: Map<Id, String>,
+    pub receivers: Map<Id, Id>,
+    pub allocations: Map<Id, u32>,
     pub temps: Map<Id, i32>,
     pub fields: Map<Id, Member>,
     pub tags: Map<Id, u32>,
@@ -141,7 +143,12 @@ impl Checker<'_> {
             match n.kind {
                 "Function" => {
                     if n.type_params.is_empty() {
-                        self.register(id, format!("fn_{name}"), 0, None)
+                        let label = if name.contains("::") {
+                            format!("__method_{id}")
+                        } else {
+                            format!("fn_{name}")
+                        };
+                        self.register(id, label, 0, None)
                     } else {
                         self.a.templates.insert(name, id);
                     }
@@ -247,11 +254,10 @@ impl Checker<'_> {
         self.b.nodes.push(n);
         Ok(self.b.nodes.len() - 1)
     }
-    fn specialize(&mut self, id: Id, template: Id) -> Result<String> {
+    fn specialize(&mut self, id: Id, template: Id, args: Vec<String>) -> Result<String> {
         let n = self.b.nodes[id].clone();
         let params = &self.b.nodes[template].type_params;
-        let args = n.type_args;
-        let op = n.text;
+        let op = self.b.nodes[template].text.clone();
         if args.is_empty() {
             return Err(n.span.err(format!(
                 "Specify type arguments for {op}<{}>",
@@ -268,7 +274,11 @@ impl Checker<'_> {
         if args.iter().any(|a| !value(a)) {
             return Err(n.span.err("Type arguments must have storage"));
         }
-        let name = format!("{op}<{}>", args.join(", "));
+        let name = if let Some((owner, method)) = op.split_once("::") {
+            format!("{owner}<{}>::{method}", args.join(", "))
+        } else {
+            format!("{op}<{}>", args.join(", "))
+        };
         if !self.a.functions.contains_key(&name) {
             let depth = self.a.functions[&self.current].depth;
             if depth >= 64 || self.instances >= 512 {
@@ -281,7 +291,7 @@ impl Checker<'_> {
             self.b.nodes[node].text = name.clone();
             self.register(
                 node,
-                format!("__mono_{}_{op}", self.instances),
+                format!("__mono_{}_{}", self.instances, op.replace("::", "_")),
                 depth + 1,
                 Some(template),
             );
@@ -313,9 +323,28 @@ impl Checker<'_> {
             return Ok(());
         }
         self.require(body, body, &n.declared)?;
-        self.allocate(body)
+        self.allocate(body, false)
     }
-    fn allocate(&mut self, id: Id) -> Result<()> {
+    fn allocate(&mut self, id: Id, mut deferred: bool) -> Result<()> {
+        let node = &self.b.nodes[id];
+        let result = match node.kind {
+            "Return" if deferred && node.x() != 0 => Some(node.x()),
+            "Block"
+                if node
+                    .children
+                    .iter()
+                    .any(|&c| self.b.nodes[c].kind == "Defer") =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        if let Some(ty) = result.and_then(|i| self.a.types.get(&i)).cloned()
+            && self.b.types[&ty].agg()
+        {
+            let offset = self.reserve(id, &ty)?;
+            self.a.temps.insert(id, offset);
+        }
         let node = &self.b.nodes[id];
         if matches!(node.kind, "Array" | "Repeat" | "Construct" | "Tuple")
             && !self.a.temps.contains_key(&id)
@@ -324,7 +353,8 @@ impl Checker<'_> {
             self.a.temps.insert(id, offset);
         }
         for child in self.b.nodes[id].children.clone() {
-            self.allocate(child)?
+            self.allocate(child, deferred)?;
+            deferred |= self.b.nodes[child].kind == "Defer";
         }
         Ok(())
     }
@@ -444,6 +474,56 @@ impl Checker<'_> {
         self.depth -= 1;
         r
     }
+    // Method calls pass the address of the existing receiver as argument zero.
+    // A pointer receiver already holds that address. Resolve its type once.
+    fn method(&mut self, field: Id, scope: Id) -> Result<Option<String>> {
+        let n = self.b.nodes[field].clone();
+        if n.kind != "Field" {
+            return Ok(None);
+        }
+        let receiver = n.x();
+        let name = self.check(receiver, scope, "", Address)?;
+        let t = &self.b.types[&name];
+        let owner = if t.is("pointer") {
+            &self.b.types[&t.element]
+        } else {
+            t
+        };
+        if !owner.record() {
+            return Ok(None);
+        }
+        let base = if owner.base.is_empty() {
+            &owner.name
+        } else {
+            &owner.base
+        };
+        let key = format!("{base}::{}", n.text);
+        let Some(decl) = self
+            .a
+            .templates
+            .get(&key)
+            .copied()
+            .or_else(|| self.a.functions.get(&key).map(|f| f.node))
+        else {
+            return Ok(None);
+        };
+        let first = &self.b.nodes[self.b.nodes[decl].x()];
+        if first.kind != "Parameter" || first.text != "self" {
+            return Err(n.span.err(format!(
+                "{key} has no self parameter. Call it through the type"
+            )));
+        }
+        let ty = if self.a.templates.contains_key(&key) {
+            self.specialize(field, decl, owner.args.clone())?
+        } else {
+            self.a.targets.insert(field, key.clone());
+            self.a.functions[&key].ty.clone()
+        };
+        self.a.types.insert(field, ty.clone());
+        self.a.receivers.insert(field, receiver);
+        Ok(Some(ty))
+    }
+
     fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
         let n = self.b.nodes[id].clone();
         let op = n.text.as_str();
@@ -538,7 +618,20 @@ impl Checker<'_> {
                 result = if let Some(&template) =
                     self.a.templates.get(op).filter(|_| binding.is_none())
                 {
-                    self.specialize(id, template)?
+                    self.specialize(id, template, n.type_args.clone())?
+                } else if op == "alloc" && !n.type_args.is_empty() && binding.is_none() {
+                    let [ty] = n.type_args.as_slice() else {
+                        return Err(n.span.err("alloc expects one type argument"));
+                    };
+                    self.b.types.layout(ty, n.span)?;
+                    let stride = self.b.types[ty].bytes;
+                    if stride == 0 {
+                        return Err(n.span.err("Cannot allocate zero-sized elements"));
+                    }
+                    self.a.allocations.insert(id, stride);
+                    self.a.helpers.insert("alloc".into());
+                    let slice = self.b.types.slice(ty);
+                    self.b.types.signature(vec!["uint".into()], &slice)
                 } else if !n.type_args.is_empty() {
                     return Err(n.span.err(format!("{op} is not a generic function")));
                 } else if let Some(var) = binding {
@@ -585,6 +678,21 @@ impl Checker<'_> {
                     self.a.temps.insert(x, self.a.variables[&id].offset);
                 }
                 return Ok(result);
+            }
+            "Defer" => {
+                // Control transfers in cleanup expressions could recursively
+                // trigger the same cleanup. Only expression arguments are legal.
+                let mut pending = vec![x];
+                while let Some(at) = pending.pop() {
+                    let item = &self.b.nodes[at];
+                    if matches!(item.kind, "Return" | "Break" | "Continue" | "Defer") {
+                        return Err(item.span.err(
+                            "Control flow and nested defer are not allowed in deferred calls",
+                        ));
+                    }
+                    pending.extend(&item.children)
+                }
+                self.require(x, scope, "()")?;
             }
             "Discard" => {
                 if self.expr(x, scope, "")? == "!" {
@@ -634,19 +742,45 @@ impl Checker<'_> {
                     if unknown {
                         return Err(left.span.err(format!("Unknown function {name}")));
                     }
-                    let callee = self.expr(x, scope, "")?;
+                    let callee = match self.method(x, scope)? {
+                        Some(ty) => ty,
+                        None => self.expr(x, scope, "")?,
+                    };
+                    let implicit = self.a.receivers.contains_key(&x) as usize;
                     let f = self.b.types[&callee].clone();
                     if !f.is("function") {
                         return Err(left.span.err("Expected a function"));
                     }
-                    if f.args.len() + 1 != n.children.len() {
-                        return Err(n
-                            .span
-                            .err(format!("{name} expects {} arguments", f.args.len())));
+                    if f.args.len() + 1 != n.children.len() + implicit {
+                        return Err(n.span.err(format!(
+                            "{name} expects {} arguments",
+                            f.args.len() - implicit
+                        )));
                     }
-                    for (&arg, want) in n.children[1..].iter().zip(f.args) {
+                    // Type::method(value, ...) borrows the first argument
+                    // exactly when the declared parameter is implicit self.
+                    // Ordinary *T parameters continue to require explicit &.
+                    let explicit = left.kind == "Name"
+                        && name.contains("::")
+                        && self
+                            .a
+                            .functions
+                            .get(self.a.targets.get(&x).map_or(name, String::as_str))
+                            .is_some_and(|fun| {
+                                let p = &self.b.nodes[self.b.nodes[fun.node].x()];
+                                p.kind == "Parameter" && p.text == "self"
+                            });
+                    for (&arg, want) in n.children[1..]
+                        .iter()
+                        .zip(f.args.into_iter().skip(implicit))
+                    {
                         let actual = self.expr(arg, scope, &want)?;
+                        if arg == y && explicit && self.b.types[&want].element == actual {
+                            self.a.receivers.insert(x, arg);
+                            continue;
+                        }
                         if !(name == "free"
+                            && left.kind == "Name"
                             && !self.a.bindings.contains_key(&x)
                             && matches!(self.b.types[&actual].kind, "pointer" | "slice"))
                         {
@@ -923,8 +1057,16 @@ impl Checker<'_> {
                 }
             }
             "Field" => {
-                let name = self.check(x, scope, "", Address)?;
+                let name = match self.a.types.get(&x) {
+                    Some(ty) => ty.clone(),
+                    None => self.check(x, scope, "", Address)?,
+                };
                 let t = &self.b.types[&name];
+                let t = if t.is("pointer") && self.b.types[&t.element].record() {
+                    &self.b.types[&t.element]
+                } else {
+                    t
+                };
                 if let Some(f) = t
                     .shapes
                     .first()

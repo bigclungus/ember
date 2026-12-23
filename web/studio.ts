@@ -235,7 +235,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id<uint>(42) to inspect its concrete version.'));
       for (const [name,template] of b.analysis.templates) {
         const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
-        row(stage,template,'template',name+'<'+template.typeParams!.join(', ')+'> · '+copies.length+(copies.length===1?' instance':' instances'));
+        const [owner,method] = name.split('::');
+        const title = owner+'<'+template.typeParams!.join(', ')+'>'+(method ? '::'+method : '');
+        row(stage,template,'template',title+' · '+copies.length+(copies.length===1?' instance':' instances'));
         for (const fn of copies) {
           tree(stage,fn.node);
           row(stage,fn.node,'EmberASM',fn.label+' · PC '+fn.entry+' .. '+(fn.end-4));

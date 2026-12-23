@@ -119,6 +119,34 @@ fn main() {
   display[1] = chars.1;
 }</pre>
             <p>Switch on an enum variable. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
+            <h3>Associated functions and cleanup</h3>
+            <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec&lt;char&gt;::first(v)</code> pass the original receiver by address.</p>
+            <pre>io display: textout = textout(2);
+
+struct Vec&lt;T&gt; { elements: &amp;[T], size: uint }
+impl Vec&lt;T&gt; {
+  fn new(size: uint): Self {
+    Self { elements: alloc&lt;T&gt;(size), size }
+  }
+  fn first(self): T { self.elements[0] }
+  fn free(self) {
+    free(self.elements);
+    self.elements = self.elements[..0];
+    self.size = 0;
+  }
+}
+fn Vec&lt;T&gt;.last(self): T { self.elements[self.size - 1] }
+
+fn main() {
+  let v = Vec&lt;char&gt;::new(2);
+  defer v.free();
+  v.elements[0] = 'o';
+  v.elements[1] = 'k';
+  display[0] = Vec&lt;char&gt;::first(v);
+  display[1] = v.last();
+}</pre>
+            <p><code>alloc&lt;T&gt;(n)</code> allocates space for n elements and returns <code>&amp;[T]</code>. The slice size counts elements. Zero-sized element types are rejected.</p>
+            <p><code>defer v.free();</code> runs the call on leaving this block, including on return, break and continue. Deferred calls run in reverse order. A panic stops immediately. Copies can still point to freed storage, so free each allocation exactly once.</p>
             <h3>Arrays, slices and pointers</h3>
             <pre>let arr: [char; 3] = "abc";
 let p = &amp;arr;              // *[char; 3]

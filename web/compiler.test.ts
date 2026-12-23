@@ -1036,3 +1036,141 @@ test('generic records share layouts across nested applications, functions, point
     ['struct X<T>{ a:X<*T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
   ] as const) assert.match(compile(source).error!.message,pattern);
 });
+
+test('typed allocations and both generic method forms operate on the original receiver',()=>{
+  const b=load(`struct Vec<T> {
+  elements: &[T],
+  size: uint,
+}
+
+impl Vec<T> {
+  fn new(size: uint): Self {
+    Self { elements: alloc<T>(size), size }
+  }
+  fn first(self): T { self.elements[0] }
+  fn free(self) {
+    free(self.elements);
+    self.size = 0;
+  }
+}
+
+fn Vec<T>.last(self): T { self.elements[self.size - 1] }
+
+fn main() {
+  let v = Vec<uint>::new(2);
+  defer v.free();
+  v.elements[0] = 12;
+  v.elements[1] = 30;
+  *(4000 as *uint) = v.first() + v.last();
+}
+`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.ok(b.analysis!.functions.has('Vec<uint>::free'));
+  assert.ok(b.analysis!.functions.has('Vec<uint>::last'));
+});
+
+test('defer preserves results and runs in reverse order on all normal exits',()=>{
+  load(`
+struct Item { x:uint }
+fn Item.set(self,x:uint){ self.x=x; }
+fn append(n:uint){ *(8000 as *uint) = *(8000 as *uint)*10+n; }
+fn value():Item {
+  let v=Item{x:12};
+  defer append(4);
+  defer v.set(0);
+  { defer append(3); return v; }
+}
+fn main(){
+  let n=0;
+  loop {
+    n=n+1;
+    defer append(n);
+    if n==1 {continue;}
+    break;
+  }
+  let x=value();
+  *(8004 as *uint)=x.x;
+  let a=6;
+  defer append(a);
+  let a=5;
+  defer append(a);
+}`);
+  run();
+  assert.equal(cpu.memory_read(8000),123456);
+  assert.equal(cpu.memory_read(8004),12);
+});
+
+test('typed allocation preserves element count and checks overflow before multiplication',()=>{
+  load(`fn main(){
+    let make:(uint)->&[uint]=alloc<uint>;
+    let data=make(3);
+    defer free(data);
+    data[2]=99;
+    *(4000 as *uint)=data.size;
+    *(4004 as *uint)=data[2];
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),3);
+  assert.equal(cpu.memory_read(4004),99);
+  const failed=load('fn main(){\n let items=alloc<uint>(1073741825);\n}');
+  let status=1;
+  for(let i=0;i<500 && status===1;i++) status=cpu.step();
+  assert.equal(status,12);
+  assert.match(stopReason(failed,cpu)!,/Out of memory at line 2/);
+});
+
+test('reject concrete impls and invalid cleanup or receiver signatures',()=>{
+  for(const src of [
+    'struct V<T> impl V<uint>{fn f(self){}} fn main(){}',
+    'struct V<T> impl V{fn f(self){}} fn main(){}',
+    'struct V impl V {fn f(x:uint,self){}} fn main(){}',
+    'struct V impl V {fn f(self:uint){}} fn main(){}',
+    'struct V impl V {fn new():Self{Self}} fn main(){let v=V; v.new();}',
+    'struct V fn main(){let arr=alloc<V>(10);}',
+    'fn main(){defer 1;}',
+    'fn f(n:uint){} fn main(){defer f({return;});}',
+  ]) assert.ok(compile(src).error,src);
+});
+
+
+test('qualified and dot calls have the same receiver address, code and effects',()=>{
+  const common=`struct Vec<T>{ value:T, count:uint }
+    impl Vec<T>{
+      fn new(x:T):Self{Self{value:x,count:0}}
+      fn first(self):T {self.value}
+    }
+    fn Vec<T>.update(self, n:T, i:uint, j:uint){self.value=n; self.count=i+j;}
+    fn main(){
+      let v=Vec<uint>::new(1);
+      v.update(23,10,32);
+      *(4000 as *uint) = v.first();
+      *(4004 as *uint) = v.count;
+    }`;
+  const dot=load(common);
+  run();
+  const qualified=load(common.replace('v.update(', 'Vec<uint>::update(v,').replace('v.first()', 'Vec<uint>::first(v)'));
+  assert.deepEqual(qualified.program!.words,dot.program!.words);
+  run();
+  assert.equal(cpu.memory_read(4000),23);
+  assert.equal(cpu.memory_read(4004),42);
+  assert.match(compile(common.replace('v.first()', 'Vec<int>::first(v)')).error!.message,/Expected/);
+  assert.ok(compile('struct S fn S.other(x:*S){} fn main(){ let s=S; S::other(s); }').error);
+});
+
+test('pointer receivers and Self keep their declared type in nested method calls',()=>{
+  load(`struct Counter { value:uint }
+    impl Counter {
+      fn add(self,n:uint) { self.value=self.value+n; }
+      fn bump(self){Self::add(self,1); self.add(1);}
+    }
+    fn main(){
+      let c=Counter{value:4};
+      let p=&c;
+      p.bump();
+      Counter::bump(c);
+      *(4000 as *uint)=p.value;
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),8);
+});

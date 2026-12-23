@@ -154,6 +154,16 @@ Ember parses the template once and checks its operations separately for each req
 
 Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version.
 
+### Associated functions and cleanup
+
+The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<uint>` are rejected.
+
+Call a constructor with `let v = Vec<uint>::new(4);`. The calls `v.first()` and `Vec<uint>::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
+
+Use `defer v.free();` to call the cleanup method on leaving the enclosing block. A defer takes a call returning unit. Calls run in reverse declaration order on fallthrough, return, break and continue. The expression is evaluated at exit using the original bindings, including mutations made since the defer was declared. Shadowing introduces a distinct binding. Return values are evaluated before cleanup. Panics and CPU traps halt immediately.
+
+Cleanup is explicit. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
+
 ### Function pointers
 
 ```ember
@@ -239,7 +249,7 @@ fn main() {
 }
 ```
 
-`alloc(count): &[byte]` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. When updating pointer-based drafts, replace `alloc(n) as *uint` with `alloc(n).ptr as *uint` and remove null checks. For 100 words, allocate `100 * sizeof(uint)` bytes.
+`alloc(count): &[byte]` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. When updating pointer-based drafts, replace `alloc(n) as *uint` with `alloc(n).ptr as *uint` and remove null checks. For 100 words use `alloc<uint>(100)`. In general `alloc<T>(n)` returns an `&[T]` with size `n`. Byte counts are checked before multiplication. Zero-sized element types are rejected during compilation.
 
 Call `free(buf)` once on the original allocation. The original raw address also works. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
 
@@ -294,7 +304,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 - Explore shared program and library storage with uploads restricted to authorized GitHub identities.
 - Prototype a language server and execution outside the browser.
-- Add associated functions and explore generic constraints.
+- Explore generic constraints.
 - Backlog items include modules, visibility rules and imports.
 
 ## Instructions

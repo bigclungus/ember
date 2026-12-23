@@ -17,6 +17,11 @@ fn run_native_image() {
         ember_asm::assemble(&b.assembly.unwrap()).unwrap().words,
         p.words
     );
+    let cpu = execute(p);
+    assert_eq!(cpu.memory.read(4000).unwrap(), 120);
+}
+
+fn execute(p: ember_asm::Program) -> Cpu {
     let mut cpu = Cpu::default();
     assert!(p.stack_enabled && cpu.enable_stack());
     for (i, word) in p.words.into_iter().enumerate() {
@@ -33,7 +38,7 @@ fn run_native_image() {
             .unwrap();
     }
     assert!(cpu.halted);
-    assert_eq!(cpu.memory.read(4000).unwrap(), 120);
+    cpu
 }
 
 #[test]
@@ -76,4 +81,25 @@ fn cli_project_artifacts_and_errors() {
     assert!(String::from_utf8_lossy(&bad.stderr).contains("/math:2:"));
     assert_eq!(fs::read(path.join("demo.bin")).unwrap(), program);
     fs::remove_dir_all(&path).unwrap();
+}
+#[test]
+fn typed_methods_and_cleanup() {
+    let program = include_str!("../../examples/vec.ember")
+        .replace("io display: textout = textout(2);", "")
+        .replace("display[0]", "*(4000 as *char)")
+        .replace("display[1]", "*(4001 as *char)");
+    let build = compile(&program, |_| None);
+    assert!(build.error.is_none(), "{:?}", build.error);
+    let p = build.program.unwrap();
+    let heap = p.symbols["__HEAP"];
+    let cpu = execute(p);
+    assert_eq!(
+        cpu.memory.read(4000).unwrap(),
+        u16::from_le_bytes(*b"ok") as u32
+    );
+    assert_eq!(
+        cpu.memory.read(heap + 4).unwrap(),
+        0,
+        "defer should release the block"
+    );
 }

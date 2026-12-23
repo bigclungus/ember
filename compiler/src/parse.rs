@@ -6,6 +6,7 @@ struct Parser<'a> {
     i: usize,
     records: Set<String>,
     params: Vec<String>,
+    owner: Option<String>,
     edits: Option<&'a mut Vec<(Span, String)>>,
     layouts: Vec<(String, Span)>,
     depth: usize,
@@ -35,6 +36,7 @@ pub fn parse(b: &mut Build, edits: Option<&mut Vec<(Span, String)>>) -> Result<I
         i: 0,
         records,
         params: vec![],
+        owner: None,
         edits,
         layouts: vec![],
         depth: 0,
@@ -142,6 +144,7 @@ impl Parser<'_> {
                 if self.peek().kind == "identifier"
                     && !self.params.iter().any(|p| p == self.text())
                     && !self.records.contains(self.text())
+                    && !(self.text() == "Self" && self.owner.is_some())
                 {
                     return Err(self
                         .at()
@@ -247,6 +250,9 @@ impl Parser<'_> {
             }
             return Ok(self.b.types.ptr(&e));
         }
+        if self.owner.is_some() && self.eat("Self") {
+            return Ok(self.owner.clone().unwrap());
+        }
         if self.records.contains(self.text()) {
             let k = self.next().text;
             return self.named(&k, at);
@@ -336,6 +342,51 @@ impl Parser<'_> {
             form,
         });
         Ok(members)
+    }
+    fn set_owner(&mut self, base: &str, params: Vec<String>, at: Span) -> Result<()> {
+        if !self.records.contains(base) {
+            return Err(at.err(format!("Unknown associated type {base}")));
+        }
+        let ty = self.b.types.apply(base, params);
+        self.layouts.push((ty.clone(), at));
+        self.owner = Some(ty);
+        Ok(())
+    }
+
+    fn function(&mut self, at: Span, raw: bool, name: String) -> Result<Id> {
+        let mut args = vec![];
+        self.need("(")?;
+        while self.text() != ")" {
+            let at = self.at();
+            let param = self.name()?;
+            let ty = if param == "self" && self.owner.is_some() {
+                if !args.is_empty() || self.text() == ":" {
+                    return Err(at.err("Use self as the first parameter without a type"));
+                }
+                self.b.types.ptr(self.owner.as_deref().unwrap())
+            } else {
+                self.need(":")?;
+                self.ty()?
+            };
+            let arg = self.node(at, "Parameter", param, vec![]);
+            args.push(self.declare(arg, ty));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.need(")")?;
+        if self.text() == "->" {
+            return Err(self.expected(": before a function return type"));
+        }
+        let ret = if self.eat(":") {
+            self.ty()?
+        } else {
+            "()".into()
+        };
+        args.push(if raw { self.asm_body()? } else { self.block()? });
+        let n = self.node(at, "Function", name, args);
+        self.b.nodes[n].type_params = self.params.clone();
+        Ok(self.declare(n, ret))
     }
     fn program(&mut self) -> Result<Id> {
         let start = self.at();
@@ -427,37 +478,31 @@ impl Parser<'_> {
                 decls.push(self.declare(n, ty));
                 continue;
             }
-            let raw = self.eat("asm");
-            self.need("fn")?;
-            let name = self.name()?;
-            let params = self.parameters()?;
-            let mut args = vec![];
-            self.need("(")?;
-            while self.text() != ")" {
-                let at = self.at();
-                let param = self.name()?;
-                self.need(":")?;
-                let ty = self.ty()?;
-                let arg = self.node(at, "Parameter", param, vec![]);
-                args.push(self.declare(arg, ty));
-                if !self.eat(",") {
-                    break;
+            if self.eat("impl") {
+                let base = self.name()?;
+                let params = self.parameters()?;
+                self.set_owner(&base, params, at)?;
+                self.need("{")?;
+                while !self.eat("}") {
+                    let loc = self.at();
+                    let raw = self.eat("asm");
+                    self.need("fn")?;
+                    let name = format!("{base}::{}", self.name()?);
+                    decls.push(self.function(loc, raw, name)?);
                 }
-            }
-            self.need(")")?;
-            if self.text() == "->" {
-                return Err(self.expected(": before a function return type"));
-            }
-            let ret = if self.eat(":") {
-                self.ty()?
             } else {
-                "()".into()
-            };
-            args.push(if raw { self.asm_body()? } else { self.block()? });
-            let n = self.node(at, "Function", name, args);
-            self.b.nodes[n].type_params = params;
+                let raw = self.eat("asm");
+                self.need("fn")?;
+                let mut name = self.name()?;
+                let params = self.parameters()?;
+                if self.eat(".") {
+                    self.set_owner(&name, params, at)?;
+                    name = format!("{name}::{}", self.name()?);
+                }
+                decls.push(self.function(at, raw, name)?);
+            }
+            self.owner = None;
             self.params.clear();
-            decls.push(self.declare(n, ret));
         }
         for (name, at) in &self.layouts {
             let ty = &self.b.types[name];
@@ -487,7 +532,14 @@ impl Parser<'_> {
         let mut items = vec![];
         while self.text() != "}" {
             let start = self.at();
-            let n = if self.eat("let") {
+            let n = if self.eat("defer") {
+                let call = self.expr(1)?;
+                if self.b.nodes[call].kind != "Call" {
+                    return Err(start.err("defer expects a function call"));
+                }
+                self.need(";")?;
+                self.node(start, "Defer", "", vec![call])
+            } else if self.eat("let") {
                 self.eat("mut");
                 let id = self.name()?;
                 let ty = if self.eat(":") {
@@ -833,8 +885,26 @@ impl Parser<'_> {
             ));
         }
         let name = self.name()?;
-        if self.records.contains(&name) {
-            let ty = self.named(&name, at)?;
+        if self.records.contains(&name) || name == "Self" && self.owner.is_some() {
+            let ty = if name == "Self" && self.owner.is_some() {
+                self.owner.clone().unwrap()
+            } else {
+                self.named(&name, at)?
+            };
+            let owner = &self.b.types[&ty];
+            if self.text() == "." || self.text() == "::" && !owner.is("enum") {
+                let base = if owner.base.is_empty() {
+                    owner.name.clone()
+                } else {
+                    owner.base.clone()
+                };
+                let args = owner.args.clone();
+                self.next();
+                let method = self.name()?;
+                let n = self.node(at, "Name", format!("{base}::{method}"), vec![]);
+                self.b.nodes[n].type_args = args;
+                return Ok(n);
+            }
             let mut variant = String::new();
             let mut id = ty.clone();
             if self.b.types[&ty].is("enum") {
@@ -872,10 +942,12 @@ impl Parser<'_> {
         let mut args = vec![];
         if self.text() == "<" {
             let first = &self.tokens[self.i + 1];
-            let obvious = matches!(
-                first.text.as_str(),
-                "uint" | "bool" | "char" | "byte" | "int" | ">"
-            ) || self.records.contains(&first.text)
+            let obvious = first.text == "Self" && self.owner.is_some()
+                || matches!(
+                    first.text.as_str(),
+                    "uint" | "bool" | "char" | "byte" | "int" | ">"
+                )
+                || self.records.contains(&first.text)
                 || first.kind == "identifier"
                     && self.tokens.get(self.i + 2).is_some_and(|t| t.text == ">");
             if obvious {

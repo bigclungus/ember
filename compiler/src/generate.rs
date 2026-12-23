@@ -10,7 +10,8 @@ struct Generator<'a> {
     serial: usize,
     depth: i32,
     exit: String,
-    loops: Vec<(String, String, i32)>,
+    loops: Vec<(String, String, i32, usize)>,
+    deferred: Vec<Id>,
     output: Vec<String>,
     ports: Map<String, String>,
     div: bool,
@@ -28,6 +29,7 @@ pub fn generate(b: &mut Build) -> Result<String> {
         depth: 0,
         exit: String::new(),
         loops: vec![],
+        deferred: vec![],
         output: vec![],
         ports: Map::new(),
         div: false,
@@ -65,6 +67,9 @@ impl Generator<'_> {
         self.b.lines.push(id);
     }
     fn named(&self, id: Id) -> String {
+        if let Some(stride) = self.a.allocations.get(&id) {
+            return format!("__typed_alloc_{stride}");
+        }
         let name = &self.b.nodes[id].text;
         if let Some(f) = self
             .a
@@ -195,6 +200,25 @@ impl Generator<'_> {
             }
         }
         if !self.a.helpers.is_empty() {
+            // One wrapper per element width. Check before multiplication
+            // so an overflowing count can never become a small allocation.
+            for width in self.a.allocations.values().copied().collect::<Set<_>>() {
+                let ok = self.label();
+                let limit = self.a.limit;
+                emit!(
+                    self,
+                    main,
+                    format!("__typed_alloc_{width}:"),
+                    format!("cmp a, {}", limit.saturating_sub(1) / width),
+                    format!("jle {ok}"),
+                    format!("mov a, {limit}"),
+                    "jmp __alloc",
+                    format!("{ok}:"),
+                    "mov b, a",
+                    format!("mul a, {width}"),
+                    "jmp __alloc_bytes"
+                );
+            }
             for row in include_str!("allocator.asm")
                 .replace("${limit}", &self.a.limit.to_string())
                 .lines()
@@ -555,10 +579,18 @@ impl Generator<'_> {
         let n = self.b.nodes[id].clone();
         let callee = n.x();
         let target = &self.b.nodes[callee];
-        let direct = target.kind == "Name"
-            && !self.a.bindings.contains_key(&callee)
-            && !self.a.globals.contains_key(&target.text);
-        let count: u32 = n.children[1..].iter().map(|&c| self.ty(c).size).sum();
+        let receiver = self.a.receivers.get(&callee).copied();
+        let direct = receiver.is_some()
+            || target.kind == "Name"
+                && !self.a.bindings.contains_key(&callee)
+                && !self.a.globals.contains_key(&target.text);
+        let first = if receiver.is_some() && target.kind == "Name" {
+            2
+        } else {
+            1
+        };
+        let args = &n.children[first..];
+        let count = receiver.is_some() as u32 + args.iter().map(|&c| self.ty(c).size).sum::<u32>();
         let returning = self.ty(id).agg();
         if !direct {
             self.indirect = true;
@@ -572,7 +604,12 @@ impl Generator<'_> {
         self.reserve(id, count);
         self.depth += count as i32;
         let mut i = 0;
-        for &arg in &n.children[1..] {
+        if let Some(base) = receiver {
+            self.visit(base)?;
+            self.emit(id, "mov [sp], a");
+            i = 1;
+        }
+        for &arg in args {
             self.visit(arg)?;
             let t = self.ty(arg);
             self.emit(id, "mov c, sp");
@@ -617,7 +654,40 @@ impl Generator<'_> {
         }
         Ok(())
     }
+    // Defers are attached to lexical exits. Preserve evaluated results
+    // across calls, including by-value copies of aggregate results.
+    fn cleanup(&mut self, id: Id, start: usize, result: Id) -> Result<()> {
+        if self.deferred.len() == start {
+            return Ok(());
+        }
+        let t = self.ty(result);
+        if t.agg() {
+            let off = self.a.temps[&id];
+            self.local(id, off, "c");
+            self.store(id, &t);
+        } else if t.size > 0 {
+            self.push(id, "a");
+            if t.is("slice") {
+                self.push(id, "b")
+            }
+        }
+        for i in (start..self.deferred.len()).rev() {
+            self.visit(self.deferred[i])?;
+        }
+        if t.agg() {
+            self.local(id, self.a.temps[&id], "a")
+        } else if t.size > 0 {
+            if t.is("slice") {
+                self.pop(id, "b")
+            }
+            self.pop(id, "a")
+        }
+        Ok(())
+    }
     fn visit(&mut self, id: Id) -> Result<()> {
+        if self.pc > STACK_BOTTOM {
+            return Err(self.b.nodes[id].span.err("Program exceeds memory"));
+        }
         let n = self.b.nodes[id].clone();
         let (x, y, z) = (n.x(), n.y(), n.z());
         let op = n.text.as_str();
@@ -653,10 +723,16 @@ impl Generator<'_> {
                     self.pop(id, r)
                 }
             }
+            "Defer" => self.deferred.push(x),
             "Block" => {
+                let mark = self.deferred.len();
                 for child in n.children {
                     self.visit(child)?
                 }
+                if !t.is("!") {
+                    self.cleanup(id, mark, id)?;
+                }
+                self.deferred.truncate(mark);
                 for v in &self.variables {
                     let b = &mut self.a.variables[v];
                     if b.scope == id && b.until == 0 {
@@ -830,6 +906,7 @@ impl Generator<'_> {
                 if x != 0 {
                     self.visit(x)?
                 }
+                self.cleanup(id, 0, x)?;
                 out!(format!("jmp {}", self.exit))
             }
             "Call" => {
@@ -857,7 +934,8 @@ impl Generator<'_> {
             "Loop" | "While" => {
                 let start = self.label();
                 let end = self.label();
-                self.loops.push((start.clone(), end.clone(), self.depth));
+                self.loops
+                    .push((start.clone(), end.clone(), self.depth, self.deferred.len()));
                 out!(format!("{start}:"));
                 if y != 0 {
                     self.visit(x)?;
@@ -868,7 +946,8 @@ impl Generator<'_> {
                 self.loops.pop();
             }
             "Break" | "Continue" => {
-                let (start, end, depth) = self.loops.last().unwrap().clone();
+                let (start, end, depth, mark) = self.loops.last().unwrap().clone();
+                self.cleanup(id, mark, 0)?;
                 if self.depth > depth {
                     out!(format!("add sp, {}", (self.depth - depth) * 4))
                 }

@@ -1,0 +1,24 @@
+io display: textout = textout(2);
+
+struct Vec<T> { elements: &[T], size: uint }
+impl Vec<T> {
+  fn new(size: uint): Self {
+    Self { elements: alloc<T>(size), size }
+  }
+  fn first(self): T { self.elements[0] }
+  fn free(self) {
+    free(self.elements);
+    self.elements = self.elements[..0];
+    self.size = 0;
+  }
+}
+fn Vec<T>.last(self): T { self.elements[self.size - 1] }
+
+fn main() {
+  let v = Vec<char>::new(2);
+  defer v.free();
+  v.elements[0] = 'o';
+  v.elements[1] = 'k';
+  display[0] = Vec<char>::first(v);
+  display[1] = v.last();
+}
