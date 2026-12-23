@@ -25,14 +25,14 @@ interface Declaration {
   index: number;
 }
 
-const ops: Record<string, number> = {
+export const ops: Readonly<Record<string, number>> = {
   NOP: 1, MOV: 3, ADD: 4, SUB: 5, CMP: 8, JMP: 9, JE: 10, JNE: 11,
   AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21,
   MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27, ENABLEINT: 28,
   DISABLEINT: 29, IRET: 30, HALT: 31, JLT: 32, JGT: 33, JLE: 34, JGE: 35,
 };
 const names = new Map(Object.entries(ops).map(([name, code]) => [code, name]));
-const registers = ['A', 'B', 'C', 'S', 'PC', 'SP', 'D', 'E', 'F'];
+export const registers: readonly string[] = ['A', 'B', 'C', 'S', 'PC', 'SP', 'D', 'E', 'F'];
 const noArgs = new Set(['NOP', 'HALT', 'RET', 'ENABLEINT', 'DISABLEINT', 'IRET']);
 const branches = new Set(['JMP', 'JE', 'JNE', 'JO', 'JLT', 'JGT', 'JLE', 'JGE', 'CALL']);
 const identifier = /^[a-z_][a-z0-9_]*$/i;

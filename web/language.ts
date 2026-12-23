@@ -16,8 +16,11 @@ export class Diagnostic extends Error {
   }
 }
 
+// Editors can scan past unfinished tokens. Compilation still matches at the cursor.
+export const sourceToken = /\s+|\/\/[^\n]*|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/;
+
 export function lex(source: string, tokens: Token[] = []) {
-  const pattern = /\s+|\/\/[^\n]*|[a-zA-Z_]\w*|0[xX][\da-fA-F]+|0[bB][01]+|\d+|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]/y;
+  const pattern = new RegExp(sourceToken, 'y');
   let start = 0, line = 1, col = 1;
   while (start < source.length) {
     const text = pattern.exec(source)?.[0];
@@ -36,7 +39,7 @@ export function lex(source: string, tokens: Token[] = []) {
   tokens.push({kind:'end', text:'', start, end:start, line, col});
   return tokens;
 }
-const keywords = new Set('fn let mut return if else loop while break continue io as uint true false _'.split(' '));
+export const keywords: ReadonlySet<string> = new Set('fn let mut return if else loop while break continue io as uint true false _'.split(' '));
 const precedence = new Map([
   ['='], ['||'], ['&&'], ['|'], ['^'], ['&'], ['==','!='], ['<','<=','>','>='],
   ['<<','>>'], ['+','-'], ['*','/','%'], ['as'],

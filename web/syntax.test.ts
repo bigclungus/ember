@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { colorLine } from './syntax.js';
+import { lex } from './language.js';
+import { ops, registers } from './assembler.js';
+
+function colors(line: string, mode: 'assembly' | 'source') {
+  const tokens = colorLine(line,mode);
+  assert.equal(tokens.map(t=>t.text).join(''),line);
+  return tokens.filter(t=>t.color).map(t=>[t.text,t.color]);
+}
+
+test('source syntax keeps coloring after invalid input without changing compiler errors', () => {
+  const line = '\tfn fact(n: uint) -> uint { ? return n * fact(0xA); } // <script>\n';
+  assert.deepEqual(colors(line,'source'), [
+    ['fn','keyword'],['fact','symbol'],['uint','type'],['->','operator'],['uint','type'],
+    ['return','keyword'],['*','operator'],['fact','symbol'],['0xA','number'],['// <script>','comment'],
+  ]);
+  assert.throws(()=>lex(line), /Unexpected character/);
+  assert.deepEqual(colors('io key: textin = textin(_);','source'),[
+    ['io','keyword'],['textin','type'],['=','operator'],['textin','type'],['_','keyword'],
+  ]);
+});
+
+test('labels, offsets, instructions and registers are case insensitive in assembly', () => {
+  for (const name of Object.keys(ops)) {
+    assert.equal(colors(name.toLowerCase(),'assembly')[0][1],'instruction');
+  }
+  for (const reg of registers) assert.equal(colors('push '+reg,'assembly')[1][1],'register');
+  assert.deepEqual(colors('again: MoV A, [sp - 0b10] ; %skip','assembly'),[
+    ['again:','symbol'],['MoV','instruction'],['A','register'],['[','operator'],['sp','register'],
+    ['-','operator'],['0b10','number'],[']','operator'],['; %skip','comment'],
+  ]);
+  assert.deepEqual(colors('call add','assembly'),[['call','instruction'],['add','symbol']]);
+});
+
+test('literal semicolons and percent signs are not comments or macro references', () => {
+  assert.deepEqual(colors('@pp:define count, 12','assembly'),[
+    ['@pp:define','directive'],['count','constant'],['12','number'],
+  ]);
+  assert.deepEqual(colors('@asm:data "hi;%name", %count, \';\', "incomplete\n','assembly'),[
+    ['@asm:data','directive'],['"hi;%name"','string'],['%count','constant'],["';'",'string'],['"incomplete','string'],
+  ]);
+  assert.deepEqual(colors('#1000','assembly'),[['#','directive'],['1000','number']]);
+});

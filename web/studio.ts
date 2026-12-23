@@ -1,3 +1,4 @@
+import { highlightEditor } from './syntax.js';
 import { compile, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
 import type { Cpu } from './cpu.js';
@@ -34,17 +35,20 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   const numbers = get('numbers');
   const overlay = create('div','','source-mark');
   overlay.setAttribute('aria-hidden','true');
+  const selection = create('div');
+  overlay.append(selection);
   source.before(overlay);
+  highlightEditor(source,'source');
+  highlightEditor(asm,'assembly');
   function scroll() {
     numbers.style.transform = 'translateY(-' + source.scrollTop + 'px)';
-    overlay.scrollTop = source.scrollTop;
-    overlay.scrollLeft = source.scrollLeft;
+    selection.style.transform = 'translate(' + -source.scrollLeft + 'px,' + -source.scrollTop + 'px)';
   }
   source.onscroll = scroll;
   function highlight(span?: Span) {
-    overlay.replaceChildren();
+    selection.replaceChildren();
     if (!span) return;
-    overlay.append(source.value.slice(0,span.start), create('mark',source.value.slice(span.start,span.end)), source.value.slice(span.end) + '\n');
+    selection.append(source.value.slice(0,span.start), create('mark',source.value.slice(span.start,span.end)), source.value.slice(span.end) + '\n');
     scroll();
   }
   function select(span: Span) {

@@ -53,7 +53,7 @@ textarea { display: block; width: 100%; min-height: 18rem; resize: vertical; pad
 #gutter > div.active { color: #fff; background: #38547a; }
 .editor-area { position: relative; flex: 1; min-width: 0; }
 .highlights-clip { position: absolute; inset: 1px; overflow: hidden; pointer-events: none; }
-#highlights > div.active { background: #38547a; }
+#highlights > div.active { background: #263f5d; box-shadow: inset 2px 0 #88caff; }
 #program { position: relative; padding-left: 0.35rem; background: transparent; border-radius: 0 0.35rem 0.35rem 0; }
 .editor-area { background: #1f2937; }
 .buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
@@ -225,10 +225,32 @@ button:disabled:not(.instruction) { opacity:.55; }
 .stage-tabs button { flex:auto; }
 .source-shell { position:relative; padding-left:3.2rem; }
 .source-gutter { position:absolute; inset:0 auto 0 0; overflow:hidden; width:3.2rem; text-align:right; padding:.75rem .65rem; color:#8298b4; border:1px solid var(--stroke); background:#111b2d; border-radius:.4rem 0 0 .4rem; }
-#numbers, #source, .source-mark, #program, .instruction { font: .92rem/1.5rem monospace; white-space:pre; tab-size:2; }
-#source, .source-mark { padding:.75rem .65rem; border:1px solid var(--stroke); border-radius:0 .4rem .4rem 0; }
+#numbers, #source, .source-mark, .syntax, #program, .instruction { font: .92rem/1.5rem monospace; white-space:pre; tab-size:2; }
+#source, .source-mark, .syntax-source { padding:.75rem .65rem; border:1px solid var(--stroke); border-radius:0 .4rem .4rem 0; }
 #source, #program { height:clamp(21rem,60svh,54rem); position:relative; background:transparent; color:#e5edf8; }
-.source-mark { position:absolute; inset:0 0 0 3.2rem; color:transparent; overflow:hidden; background:#0e192b; pointer-events:none; }
+.source-mark, .syntax { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+.source-mark, .syntax-source { left:3.2rem; }
+.source-mark { color:transparent; background:#0e192b; }
+.syntax { color:#e5edf8; border:1px solid transparent; }
+.syntax-assembly { padding:.75rem .75rem .75rem .35rem; }
+.syntax, .source-mark, #source, #program { font-variant-ligatures:none; font-kerning:none; }
+.tok-comment { color:#91a7bd; }
+.tok-keyword { color:#d5a5ff; }
+.tok-type, .tok-register { color:#76e6cc; }
+.tok-instruction { color:#b7b2ff; }
+.tok-number { color:#ffb584; }
+.tok-string { color:#b7e893; }
+.tok-symbol { color:#88caff; }
+.tok-directive { color:#ff9cc3; }
+.tok-constant { color:#ffdd88; }
+.tok-operator { color:#b8c8e0; }
+@media (forced-colors:none) {
+  #source.highlighted, #program.highlighted { color:transparent; caret-color:#f5faff; }
+  .highlighted::selection { background:#416c9e; color:white; }
+}
+@media (forced-colors:active) {
+  .syntax, .source-mark { display:none; }
+}
 .source-mark mark { background:#365377; color:transparent; }
 .editor-area { background:#0e192b; }
 .notice,#status,#storage-status { font-size:.85rem; color:#acc4df; overflow-wrap:anywhere; margin:.65rem 0; }
@@ -284,7 +306,8 @@ summary { cursor:pointer; padding:.28rem; }
   #source, #program { height:55svh; min-height:12rem; font-size:1rem; }
   .source-shell { padding-left:2.25rem; }
   .source-gutter { width:2.25rem; padding-right:.4rem; padding-left:0; }
-  .source-mark { left:2.25rem; font-size:1rem; }
+  .source-mark, .syntax-source { left:2.25rem; }
+  .source-mark, .syntax { font-size:1rem; }
   .stage-tabs { gap:.25rem; }
   .stage-tabs button { padding:.25rem; }
   #stage details { padding-left:.3rem; margin-left:.05rem; }
