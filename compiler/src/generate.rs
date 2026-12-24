@@ -10,8 +10,7 @@ struct Generator<'a> {
     serial: usize,
     depth: i32,
     exit: String,
-    loops: Vec<(String, String, i32, usize)>,
-    deferred: Vec<Id>,
+    loops: Vec<(String, String, i32)>,
     output: Vec<String>,
     ports: Map<String, String>,
     div: bool,
@@ -29,7 +28,6 @@ pub fn generate(b: &mut Build) -> Result<String> {
         depth: 0,
         exit: String::new(),
         loops: vec![],
-        deferred: vec![],
         output: vec![],
         ports: Map::new(),
         div: false,
@@ -687,36 +685,6 @@ impl Generator<'_> {
         }
         Ok(())
     }
-    // Defers are attached to lexical exits. Preserve evaluated results
-    // across calls, including by-value copies of aggregate results.
-    fn cleanup(&mut self, id: Id, start: usize, result: Id) -> Result<()> {
-        if self.deferred.len() == start {
-            return Ok(());
-        }
-        let t = self.ty(result);
-        if t.agg() {
-            let off = self.a.temps[&id];
-            self.local(id, off, "c");
-            self.store(id, &t);
-        } else if t.size > 0 {
-            self.push(id, "a");
-            if t.is("slice") {
-                self.push(id, "b")
-            }
-        }
-        for i in (start..self.deferred.len()).rev() {
-            self.visit(self.deferred[i])?;
-        }
-        if t.agg() {
-            self.local(id, self.a.temps[&id], "a")
-        } else if t.size > 0 {
-            if t.is("slice") {
-                self.pop(id, "b")
-            }
-            self.pop(id, "a")
-        }
-        Ok(())
-    }
     fn visit(&mut self, id: Id) -> Result<()> {
         if self.pc > STACK_BOTTOM {
             return Err(self.b.nodes[id].span.err("Program exceeds memory"));
@@ -756,16 +724,10 @@ impl Generator<'_> {
                     self.pop(id, r)
                 }
             }
-            "Defer" => self.deferred.push(x),
             "Block" => {
-                let mark = self.deferred.len();
                 for child in n.children {
                     self.visit(child)?
                 }
-                if !t.is("!") {
-                    self.cleanup(id, mark, id)?;
-                }
-                self.deferred.truncate(mark);
                 for v in &self.variables {
                     let b = &mut self.a.variables[v];
                     if b.scope == id && b.until == 0 {
@@ -939,7 +901,6 @@ impl Generator<'_> {
                 if x != 0 {
                     self.visit(x)?
                 }
-                self.cleanup(id, 0, x)?;
                 out!(format!("jmp {}", self.exit))
             }
             "Call" => {
@@ -967,8 +928,7 @@ impl Generator<'_> {
             "Loop" | "While" => {
                 let start = self.label();
                 let end = self.label();
-                self.loops
-                    .push((start.clone(), end.clone(), self.depth, self.deferred.len()));
+                self.loops.push((start.clone(), end.clone(), self.depth));
                 out!(format!("{start}:"));
                 if y != 0 {
                     self.visit(x)?;
@@ -979,8 +939,7 @@ impl Generator<'_> {
                 self.loops.pop();
             }
             "Break" | "Continue" => {
-                let (start, end, depth, mark) = self.loops.last().unwrap().clone();
-                self.cleanup(id, mark, 0)?;
+                let (start, end, depth) = self.loops.last().unwrap().clone();
                 if self.depth > depth {
                     out!(format!("add sp, {}", (self.depth - depth) * 4))
                 }

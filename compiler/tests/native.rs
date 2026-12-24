@@ -100,7 +100,7 @@ fn typed_methods_and_cleanup() {
     assert_eq!(
         cpu.memory.read(heap + 4).unwrap(),
         0,
-        "defer should release the block"
+        "v.free() should release the block"
     );
 }
 

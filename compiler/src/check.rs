@@ -352,7 +352,7 @@ impl Checker<'_> {
             return Ok(());
         }
         self.require(body, body, &n.declared)?;
-        self.allocate(body, false)
+        self.allocate(body)
     }
     fn check_statics(&mut self, root: Id) -> Result<()> {
         self.static_init = true;
@@ -363,30 +363,11 @@ impl Checker<'_> {
         self.static_init = false;
         Ok(())
     }
-    fn allocate(&mut self, id: Id, mut deferred: bool) -> Result<()> {
+    fn allocate(&mut self, id: Id) -> Result<()> {
         let node = &self.b.nodes[id];
         if node.kind == "Lambda" {
             return Ok(());
         }
-        let result = match node.kind {
-            "Return" if deferred && node.x() != 0 => Some(node.x()),
-            "Block"
-                if node
-                    .children
-                    .iter()
-                    .any(|&c| self.b.nodes[c].kind == "Defer") =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
-        if let Some(ty) = result.and_then(|i| self.a.types.get(&i)).cloned()
-            && self.b.types[&ty].agg()
-        {
-            let offset = self.reserve(id, &ty)?;
-            self.a.temps.insert(id, offset);
-        }
-        let node = &self.b.nodes[id];
         if matches!(node.kind, "Array" | "Repeat" | "Construct" | "Tuple")
             && !self.a.temps.contains_key(&id)
         {
@@ -394,8 +375,7 @@ impl Checker<'_> {
             self.a.temps.insert(id, offset);
         }
         for child in self.b.nodes[id].children.clone() {
-            self.allocate(child, deferred)?;
-            deferred |= self.b.nodes[child].kind == "Defer";
+            self.allocate(child)?;
         }
         Ok(())
     }
@@ -666,7 +646,7 @@ impl Checker<'_> {
             self.expect(body, &tail, &ret)?
         }
         self.b.nodes[id].declared = ret.clone();
-        self.allocate(body, false)?;
+        self.allocate(body)?;
         self.env.pop();
         self.boundary = boundary;
         self.static_init = was_static;
@@ -869,25 +849,6 @@ impl Checker<'_> {
                     self.a.temps.insert(x, self.a.variables[&id].offset);
                 }
                 return Ok(result);
-            }
-            "Defer" => {
-                // Resolve contextually typed lambdas before walking the arguments.
-                self.require(x, scope, "()")?;
-                // Control transfers in cleanup expressions could recursively
-                // trigger the same cleanup. Only expression arguments are legal.
-                let mut pending = vec![x];
-                while let Some(at) = pending.pop() {
-                    let item = &self.b.nodes[at];
-                    if item.kind == "Lambda" {
-                        continue;
-                    }
-                    if matches!(item.kind, "Return" | "Break" | "Continue" | "Defer") {
-                        return Err(item.span.err(
-                            "Control flow and nested defer are not allowed in deferred calls",
-                        ));
-                    }
-                    pending.extend(&item.children)
-                }
             }
             "Discard" => {
                 if self.expr(x, scope, "")? == "!" {

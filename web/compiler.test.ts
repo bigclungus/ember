@@ -1070,10 +1070,10 @@ fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
   let v = Vec<Byte>::new(alloc(2));
-  defer v.free();
   v.elements[0] = 12;
   v.elements[1] = 30;
   *(4000 as *Uint) = (v.first() + v.last()) as Uint;
+  v.free();
 }
 `);
   run();
@@ -1082,35 +1082,38 @@ fn main() {
   assert.ok(b.analysis!.functions.has('Vec<Byte>::last'));
 });
 
-test('defer preserves results and runs in reverse order on all normal exits',()=>{
-  load(`
-struct Item { x:Uint }
-fn Item.set(self,x:Uint){ self.x=x; }
-fn append(n:Uint){ *(8000 as *Uint) = *(8000 as *Uint)*10+n; }
-fn value():Item {
-  let v=Item{x:12};
-  defer append(4);
-  defer v.set(0);
-  { defer append(3); return v; }
-}
-fn main(){
-  let n=0;
-  loop {
-    n=n+1;
-    defer append(n);
-    if n==1 {continue;}
-    break;
-  }
-  let x=value();
-  *(8004 as *Uint)=x.x;
-  let a=6;
-  defer append(a);
-  let a=5;
-  defer append(a);
-}`);
+test('defer is an ordinary identifier and the former statement is rejected',()=>{
+  assert.ok(compile('fn f(){} fn main(){defer f();}').error);
+  load('fn defer(x:Uint):Uint{x+1} fn main(){*(4000 as *Uint)=defer(41);}');
   run();
-  assert.equal(cpu.memory_read(8000),123456);
-  assert.equal(cpu.memory_read(8004),12);
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('explicit cleanup can release the old slice before replacing it',()=>{
+  load(`struct Buffer { data: &Byte }
+    fn Buffer.grow(self, more: &Byte) {
+      let next = alloc(self.data.size + more.size);
+      let i = 0;
+      while i < self.data.size { next[i] = self.data[i]; i = i + 1; }
+      let j = 0;
+      while j < more.size { next[i+j] = more[j]; j = j + 1; }
+      free(self.data);
+      self.data = next;
+    }
+    fn main(){
+      let b = Buffer { data: alloc(1) };
+      b.data[0] = 21;
+      let original = b.data.ptr;
+      b.grow(b.data);
+      let reuse = alloc(1);
+      if reuse.ptr != original { panic("Old buffer still allocated"); }
+      reuse[0] = 0;
+      *(4000 as *Uint) = (b.data[0] + b.data[1]) as Uint;
+      free(reuse);
+      free(b.data);
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
 });
 
 test('only byte allocation is built in, and null is an ordinary name',()=>{
@@ -1129,20 +1132,18 @@ test('only byte allocation is built in, and null is an ordinary name',()=>{
 
 test('an included generic alloc can call the byte allocator',()=>{
   const lib='fn alloc<T>(n:Uint): &Byte { alloc(n + 1) }';
-  load('@!include(/mem)\nfn main(){let f=alloc<Uint>; let b=f(3); defer free(b); *(4000 as *Uint)=b.size;}',new Map([['/mem',lib]]));
+  load('@!include(/mem)\nfn main(){let f=alloc<Uint>; let b=f(3); *(4000 as *Uint)=b.size; free(b);}',new Map([['/mem',lib]]));
   run();
   assert.equal(cpu.memory_read(4000),4);
 });
 
-test('reject concrete impls and invalid cleanup or receiver signatures',()=>{
+test('reject concrete impls and invalid receiver signatures',()=>{
   for(const src of [
     'struct V<T> impl V<Uint>{fn f(self){}} fn main(){}',
     'struct V<T> impl V{fn f(self){}} fn main(){}',
     'struct V impl V {fn f(x:Uint,self){}} fn main(){}',
     'struct V impl V {fn f(self:Uint){}} fn main(){}',
     'struct V impl V {fn new():Self{Self}} fn main(){let v=V; v.new();}',
-    'fn main(){defer 1;}',
-    'fn f(n:Uint){} fn main(){defer f({return;});}',
   ]) assert.ok(compile(src).error,src);
 });
 
@@ -1348,7 +1349,7 @@ fn main() {
   assert.equal(cpu.memory_read(24000),18);
 });
 
-test('lambda frames support generics, statics, zero arguments, locals, defers and returned pointers', () => {
+test('lambda frames support generics, statics, zero arguments, locals and returned pointers', () => {
   load(`static inc: (Uint) -> Uint = { it + 1 };
 static counter: Uint = 0;
 fn bump() { counter = inc(counter); }
@@ -1358,7 +1359,7 @@ fn main() {
   let a = identity<Uint>();
   let b = identity<Byte>();
   let outer = { -> 4 };
-  let result = run { defer bump(); return 8; };
+  let result = run { bump(); return 8; };
   let block = { let n = 1; n + 2 };
   *(24000 as *Uint) = a(result) + outer() + counter + block + (b(5) as Uint);
 }`);
@@ -1366,13 +1367,13 @@ fn main() {
   assert.equal(cpu.memory_read(24000),21);
 });
 
-test('implicit lambdas in deferred arguments and nested return types keep distinct scopes', () => {
+test('implicit lambdas in call arguments and nested return types keep distinct scopes', () => {
   load(`fn invoke(f: (Uint) -> ()) { f(3); }
 fn main() {
   let factory: () -> (Uint) -> Uint = { { it + 2 } };
   let f = factory();
   *(24000 as *Uint) = f(5);
-  defer invoke({ *(24000 as *Uint) = *(24000 as *Uint) + it; return; });
+  invoke({ *(24000 as *Uint) = *(24000 as *Uint) + it; return; });
 }`);
   run();
   assert.equal(cpu.memory_read(24000),10);

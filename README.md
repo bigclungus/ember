@@ -219,13 +219,11 @@ The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block
 
 Call a constructor with `let v = Vec::new(alloc(4));`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
-Use `defer v.free();` to call the cleanup method on leaving the enclosing block. A defer takes a call returning unit. Calls run in reverse declaration order on fallthrough, return, break and continue. The expression is evaluated at exit using the original bindings, including mutations made since the defer was declared. Shadowing introduces a distinct binding. Return values are evaluated before cleanup. Panics and CPU traps halt immediately.
-
-Cleanup is explicit. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
+Call `v.free()` explicitly after the last use of the allocation, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
 ### Lambdas
 
-A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops, `return` and `defer` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
+A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
 
 ```ember
 fn apply(n: Uint, f: (Uint) -> Uint): Uint { f(n) }

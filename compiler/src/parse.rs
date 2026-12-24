@@ -600,14 +600,7 @@ impl Parser<'_> {
         let mut items = vec![];
         while self.text() != "}" {
             let start = self.at();
-            let n = if self.eat("defer") {
-                let call = self.expr(1)?;
-                if self.b.nodes[call].kind != "Call" {
-                    return Err(start.err("defer expects a function call"));
-                }
-                self.need(";")?;
-                self.node(start, "Defer", "", vec![call])
-            } else if self.eat("let") {
+            let n = if self.eat("let") {
                 self.eat("mut");
                 let id = self.name()?;
                 let ty = if self.eat(":") {
