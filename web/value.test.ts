@@ -7,8 +7,8 @@ import { instance } from './toolchain.js';
 test('inspect a constructor from a dependency, including its pointer and slice layout',()=>{
   const lib = 'https://github.com/owner/lib.git';
   const main = '@!repo(dep, '+lib+')\n@!include(dep/std/string)\nfn main(){loop {}}';
-  const files = new Map([[lib+'#/std/string', `struct String { chars:&[char], ptr:*char, len:uint }
-    fn String.new(s:&[char]): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
+  const files = new Map([[lib+'#/std/string', `struct String { chars:&char, ptr:*char, len:uint }
+    fn String.new(s:&char): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
   const v = evaluate(main,files,'String::new("abcd")');
   const fields = describe(v,v.type,v.address).shape!.fields;
   assert.equal(v.type.bytes,16);

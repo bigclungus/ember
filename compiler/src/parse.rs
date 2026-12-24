@@ -221,35 +221,21 @@ impl Parser<'_> {
             self.layouts.push((ty.clone(), at));
             return Ok(ty);
         }
-        let view = self.eat("&");
-        let ptr = !view && self.eat("*");
-        if view || self.text() == "[" {
-            self.need("[")?;
-            let elem = self.ty()?;
-            if !value(&elem) {
-                return Err(self.expected("an element type with storage"));
-            }
-            if view || ptr && self.text() == "]" {
-                if ptr {
-                    if let Some(edits) = &mut self.edits {
-                        edits.push((at, "&".into()))
-                    } else {
-                        return Err(at.err(
-                            "Slice types use &[T]. Use *[T; N] for a pointer to a fixed array",
-                        ));
-                    }
-                }
-                self.need("]")?;
-                return Ok(self.b.types.slice(&elem));
-            }
-            self.need(";")?;
-            let n = self.count()?;
-            self.need("]")?;
-            let t = self.b.types.array(&elem, n);
-            self.layouts.push((t.clone(), at));
-            return Ok(if ptr { self.b.types.ptr(&t) } else { t });
+        // In expression context && remains logical AND. In type context
+        // it starts a slice whose element is itself a slice or an array.
+        if self.eat("&&") {
+            let elem = self.sequence_type(at)?;
+            return Ok(self.b.types.slice(&elem));
         }
-        if ptr {
+        if self.text() == "[" {
+            return Err(
+                at.err("Slice types use &T. Fixed arrays use &5 T and pointers to them use *&5 T")
+            );
+        }
+        if self.eat("&") {
+            return self.sequence_type(at);
+        }
+        if self.eat("*") {
             let e = self.ty()?;
             if !value(&e) {
                 return Err(self.expected("a pointer target with storage"));
@@ -270,6 +256,25 @@ impl Parser<'_> {
         }
         Err(self.expected("a type"))
     }
+    fn sequence_type(&mut self, at: Span) -> Result<String> {
+        let length = if self.peek().kind == "number" {
+            Some(self.count()?)
+        } else {
+            None
+        };
+        let elem = self.ty()?;
+        if !value(&elem) {
+            return Err(at.err("Expected an element type with storage"));
+        }
+        if let Some(n) = length {
+            let ty = self.b.types.array(&elem, n);
+            self.layouts.push((ty.clone(), at));
+            Ok(ty)
+        } else {
+            Ok(self.b.types.slice(&elem))
+        }
+    }
+
     fn node(
         &mut self,
         mut span: Span,
@@ -1065,7 +1070,7 @@ impl Parser<'_> {
             if obvious {
                 args = self.type_args()?
             } else if self.params.contains(&first.text)
-                || matches!(first.text.as_str(), "*" | "&" | "[" | "(" | "!")
+                || matches!(first.text.as_str(), "*" | "&" | "&&" | "(" | "!")
             {
                 let saved = self.i;
                 let count = self.layouts.len();

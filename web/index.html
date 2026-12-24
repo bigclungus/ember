@@ -99,8 +99,8 @@ fn main() {
 
 fn main(): () {
   let f: (int) -> int = inc;
-  let a: [int; 3] = [-2, 0, 4];
-  let s: &amp;[int] = a[1..3];
+  let a: &amp;3 int = [-2, 0, 4];
+  let s: &amp;int = a[1..3];
   s[0] = f(s[1]);
   let buf = alloc(s.size * sizeof(int));
   let p = buf.ptr as *int;
@@ -143,9 +143,9 @@ fn main() {
             <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec::first(v)</code> pass the original receiver by address.</p>
             <pre>io display: textout = textout(2);
 
-struct Vec&lt;T&gt; { elements: &amp;[T], size: uint }
+struct Vec&lt;T&gt; { elements: &amp;T, size: uint }
 impl Vec&lt;T&gt; {
-  fn new(elements: &amp;[T]): Self {
+  fn new(elements: &amp;T): Self {
     Self { elements, size: elements.size }
   }
   fn first(self): T { self.elements[0] }
@@ -167,16 +167,17 @@ fn main() {
 }</pre>
             <p><code>defer v.free();</code> runs the call on leaving this block, including on return, break and continue. Deferred calls run in reverse order. A panic stops immediately. Copies can still point to freed storage, so free each allocation exactly once.</p>
             <h3>Arrays, slices and pointers</h3>
-            <pre>let arr: [char; 3] = "abc";
-let p = &amp;arr;              // *[char; 3]
-let s: &amp;[char] = &amp;arr;     // whole slice
+            <p>Use <code>&amp;T</code> for a slice and <code>&amp;5 T</code> for a fixed array of five elements. For example, <code>&amp;3 &amp;4 uint</code> stores three rows of four integers. In expressions, <code>&amp;x</code> takes the address of <code>x</code>.</p>
+            <pre>let arr: &amp;3 char = "abc";
+let p = &amp;arr;              // *&amp;3 char
+let s: &amp;char = &amp;arr;       // whole slice
 let tail = arr[1..];       // size 2
 let ptr = tail as *char;   // &amp;arr[1]
 ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p><code>textout(10)</code> is a write-only <code>[char; 10]</code>. Use <code>display[i] = c</code>. Direct reads fail to compile. Reads through raw pointer aliases fault at runtime.</p>
+            <p><code>textout(10)</code> is a write-only <code>&amp;10 char</code>. Use <code>display[i] = c</code>. Direct reads fail to compile. Reads through raw pointer aliases fault at runtime.</p>
             <p><code>sizeof(T)</code> counts bytes. A byte, bool or char takes one, an int, uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>byte</code> wraps from 255 to 0.</p>
-            <p><code>alloc(n)</code> returns a <code>&amp;[byte]</code> slice. Use <code>buf[i]</code>, <code>buf.size</code> and <code>buf.ptr</code> for checked access, length and the four-byte-aligned address. Use <code>free(buf)</code> once.</p>
+            <p><code>alloc(n)</code> returns a <code>&amp;byte</code> slice. Use <code>buf[i]</code>, <code>buf.size</code> and <code>buf.ptr</code> for checked access, length and the four-byte-aligned address. Use <code>free(buf)</code> once.</p>
             <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal. Allocating zero bytes or running out of memory panics.</p>
             <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
             <h3>Allowed casts with <code>as</code></h3>
@@ -186,8 +187,8 @@ char     → byte, uint, int
 int      → uint, byte, char, bool
 uint     → int, byte, char, bool, *T
 *T       → uint, *U
-[T; N]   → *T
-&amp;[T]     → *T</pre>
+&amp;N T     → *T
+&amp;T       → *T</pre>
             <p>Each step must be explicit. Numeric addresses go through <code>uint</code>. A pointer cast preserves the address, including any misalignment.</p>
             <p>For a character slice, use <code>src[i] as byte</code> to convert one element or <code>src.ptr as *byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
             <h3>Embedded EmberASM</h3>

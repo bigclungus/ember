@@ -211,11 +211,11 @@ A final lambda can follow the argument list. If it is the only argument, `visit(
 ### Function pointers
 
 ```ember
-static samples: [int; 3] = [-5, 2, 3];
+static samples: &3 int = [-5, 2, 3];
 
 fn twice(n: int): int { n * 2 }
 
-fn map(items: &[int], transform: (int) -> int): () {
+fn map(items: &int, transform: (int) -> int): () {
     let i = 0;
     while i < items.size {
         items[i] = transform(items[i]);
@@ -233,30 +233,32 @@ fn main(): () {
 - `byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `byte` takes the low eight bits.
 - `uint` and `int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
 - Comparisons and logical operators yield `bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as bool` for numeric conditions.
-- A `char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `char` keeps the low seven bits. Lamps and switches are `*bool`. Text input is `*char`. A `textout(N)` is a write-only `[char; N]`. Use `display[0] = c` to write one character. A direct read is a compile error. A read through a pointer alias faults on the CPU. Device rules still apply, including the display’s rejection of newline.
-- A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*[T; N]` points to a fixed array. A `&[T]` is an address and element count. Pass `&a` to a slice parameter or use `a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.size` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
-- A string literal normally produces a `&[char]` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: [char; 3] = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
+- A `char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `char` keeps the low seven bits. Lamps and switches are `*bool`. Text input is `*char`. A `textout(N)` is a write-only `&N char`. Use `display[0] = c` to write one character. A direct read is a compile error. A read through a pointer alias faults on the CPU. Device rules still apply, including the display’s rejection of newline.
+- A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*&N T` points to a fixed array. A `&T` is an address and element count. Pass `&a` to a slice parameter or use `a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.size` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
+- A string literal normally produces a `&char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
 - Use `&x` for an address, `*p` for dereferencing, `1000 as *uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
 ### Array, slice and pointer syntax
 
+In a type, `&T` is a slice and `&5 T` is an array of five elements. The count must be a positive integer literal. Read nested types from left to right. For example, `&3 &4 uint` is an array of three rows of four integers each. A slice of those rows has type `& &4 uint`. In an expression, `&x` takes the address of a value, so `&3` is invalid.
+
 ```ember
 fn main() {
-    let arr: [char; 3] = "abc";
-    let address = &arr;            // *[char; 3]
-    let whole: &[char] = &arr;     // size 3, same storage
-    let tail = arr[1..];           // &[char], size 2
+    let arr: &3 char = "abc";
+    let address = &arr;            // *&3 char
+    let whole: &char = &arr;       // size 3, same storage
+    let tail = arr[1..];           // &char, size 2
     let first = arr as *char;      // arr.ptr
     let second = tail as *char;    // tail.ptr, also &arr[1]
     second[0] = 'B';               // arr now contains aBc
 }
 ```
 
-An address of type `*[T; N]` converts to `&[T]` where a slice is expected, including arguments, assignments and return values. Use `arr[..]` to infer a slice without a type annotation. Slices are mutable views. The upper bound of a range is exclusive.
+An address of type `*&N T` converts to `&T` where a slice is expected, including arguments, assignments and return values. Use `arr[..]` to infer a slice without a type annotation. Slices are mutable views. The upper bound of a range is exclusive.
 
 Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` points at the first element. For bytes, multiply the count by `sizeof(T)`. Indexing a raw pointer as `p[i]` is equivalent to `*(p + i)`. Only array and slice indexing check the element count. The CPU still checks address alignment, memory range and device permissions.
 
-Opening a saved Ember draft migrates old slice types, length fields and borrowed ranges when the draft parses. For pasted programs, change `*[T]` to `&[T]`, `.len` to `.size` and `&a[i..]` to `a[i..]`. Update old display writes such as `*display = c` to `display[0] = c`.
+For older programs, replace `&[T]` with `&T` and `[T; 5]` with `&5 T` in type positions. Array literals, repeated values like `[0; 5]`, indexing and ranges keep their brackets.
 
 ### Explicit casts
 
@@ -270,13 +272,13 @@ Ember checks each `as` independently. Only the following direct conversions are 
 | `int` | `uint`, `byte`, `char`, `bool` |
 | `uint` | `int`, `byte`, `char`, `bool`, `*T` |
 | `*T` | `uint`, `*U` |
-| `[T; N]`, `&[T]` | `*T` |
+| `&N T`, `&T` | `*T` |
 
 Use `uint` for numeric addresses. For example, `true as *uint` fails to compile. Writing `true as uint as *uint` explicitly produces address 1. Dereferencing that pointer faults because a word needs four-byte alignment.
 
 Arrays and slices can yield a pointer to their exact element type. To reinterpret a raw address, use `src.ptr as *byte` or `src as *char as *byte` for a character slice. This drops bounds information. To keep bounds checks, convert each element as in the copy loop below. Equal element widths do not permit a cast between slices.
 
-The implicit conversion from `*[T; N]` to `&[T]` still works where a slice is expected.
+The implicit conversion from `*&N T` to `&T` still works where a slice is expected.
 
 ### Heap and panics
 
@@ -293,7 +295,7 @@ fn main() {
 }
 ```
 
-`alloc(count): &[byte]` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. The built-in allocator takes a byte count and panics on failure. A project can define its own generic `fn alloc<T>` alongside it. Calls without type arguments still use the built-in allocator.
+`alloc(count): &byte` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. The built-in allocator takes a byte count and panics on failure. A project can define its own generic `fn alloc<T>` alongside it. Calls without type arguments still use the built-in allocator.
 
 Call `free(buf)` once on the original allocation. The original raw address also works. Address zero is ordinary memory and is invalid as an argument to `free`. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
 

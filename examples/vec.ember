@@ -1,8 +1,8 @@
 io display: textout = textout(2);
 
-struct Vec<T> { elements: &[T], size: uint }
+struct Vec<T> { elements: &T, size: uint }
 impl Vec<T> {
-  fn new(elements: &[T]): Self {
+  fn new(elements: &T): Self {
     Self { elements, size: elements.size }
   }
   fn first(self): T { self.elements[0] }

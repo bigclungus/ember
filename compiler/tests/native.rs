@@ -217,7 +217,7 @@ fn infer_across_nested_calls_and_record_fields() {
     let a = build.analysis.unwrap();
     assert_eq!(a.functions["pick<byte>"].sites.len(), 3);
     assert!(a.functions.contains_key("pick<Cell<byte>>"));
-    assert!(a.functions.contains_key("pick<[byte; 2]>"));
+    assert!(a.functions.contains_key("pick<&2 byte>"));
     let cpu = execute(build.program.unwrap());
     assert_eq!(cpu.memory.read(4000).unwrap(), 15);
 }
@@ -241,4 +241,32 @@ fn inferred_calls_preserve_recursion_and_binding_shadowing() {
         execute(build.program.unwrap()).memory.read(4000).unwrap(),
         16
     );
+}
+
+#[test]
+fn nested_sequence_types_keep_their_layout_and_address_semantics() {
+    let source = r#"
+        fn head<T>(s: &T): T { s[0] }
+        fn main() {
+            let matrix: &3 &4 uint = [[1,2,3,4];3];
+            let rows: & &4 uint = matrix[..];
+            let p: *& &4 uint = &rows;
+            let item: *uint = &matrix[0][3];
+            *item = 42;
+            let names: &2 &char = ["hello","world"];
+            let words: &&char = names[..];
+            let ok = head(words)[0] == 'h' && words[1][0] == 'w';
+            *(4000 as *uint) = head(*p)[3];
+            *(4004 as *uint) = sizeof(&3 &4 uint) + sizeof(& &4 uint);
+            *(4008 as *uint) = sizeof(&2 &char) + (ok as uint);
+        }"#;
+    let build = compile(source, |_| None);
+    assert!(build.error.is_none(), "{:?}", build.error);
+    let a = build.analysis.unwrap();
+    assert!(a.functions.contains_key("head<&4 uint>"));
+    assert!(a.functions.contains_key("head<&char>"));
+    let cpu = execute(build.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 42);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 56);
+    assert_eq!(cpu.memory.read(4008).unwrap(), 17);
 }

@@ -113,8 +113,9 @@ impl Types {
     }
     fn wrap(&mut self, kind: &'static str, element: &str, length: u32) -> String {
         let (name, size) = match kind {
-            "slice" => (format!("&[{element}]"), 2),
-            "array" => (format!("[{element}; {length}]"), 0),
+            "slice" if element.starts_with('&') => (format!("& {element}"), 2),
+            "slice" => (format!("&{element}"), 2),
+            "array" => (format!("&{length} {element}"), 0),
             _ => (format!("*{element}"), 1),
         };
         self.add(Ty {
