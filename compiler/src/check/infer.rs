@@ -46,12 +46,19 @@ impl Solution {
         Ok(())
     }
 
-    fn finish(&self, params: &[String], name: &str, span: Span) -> Result<Vec<String>> {
+    fn finish(
+        &self,
+        params: &[String],
+        name: &str,
+        span: Span,
+        records: &Map<String, Id>,
+    ) -> Result<Vec<String>> {
         let mut args = Vec::with_capacity(params.len());
         for param in params {
             let Some(ty) = self.0.get(param) else {
                 let (owner, suffix) = name
-                    .split_once("::")
+                    .rsplit_once("::")
+                    .filter(|(base, _)| records.contains_key(*base))
                     .map_or((name, String::new()), |(o, m)| (o, format!("::{m}")));
                 let example = format!("{owner}<{}>{suffix}", params.join(", "));
                 return Err(span.err(format!("Cannot infer {param} for {name}. Specify type arguments for {example} or provide an expected type")));
@@ -81,11 +88,14 @@ impl Checker<'_> {
         if node.kind != "Name"
             || !node.type_args.is_empty()
             || node.text == "alloc"
-            || self.env.iter().any(|frame| frame.contains_key(&node.text))
+            || !node.absolute && self.env.iter().any(|frame| frame.contains_key(&node.text))
         {
             return None;
         }
-        self.a.templates.get(&node.text).copied()
+        self.a
+            .templates
+            .get(node.global.as_ref().unwrap_or(&node.text))
+            .copied()
     }
 
     pub(super) fn infer_function(
@@ -113,7 +123,10 @@ impl Checker<'_> {
                     Input {
                         expr,
                         pattern: param.declared.clone(),
-                        receiver: param.text == "self" && f.text.contains("::"),
+                        receiver: param.text == "self"
+                            && f.text
+                                .rsplit_once("::")
+                                .is_some_and(|(base, _)| self.a.records.contains_key(base)),
                     }
                 })
                 .collect();
@@ -126,7 +139,7 @@ impl Checker<'_> {
             }
             solution.learn(&self.b.types, &f.declared, &sig.result, at)?;
         }
-        solution.finish(&f.type_params, &f.text, at)
+        solution.finish(&f.type_params, &f.text, at, &self.a.records)
     }
 
     pub(super) fn infer_record(&mut self, n: &Node, scope: Id, hint: &str) -> Result<String> {
@@ -162,7 +175,7 @@ impl Checker<'_> {
         let pattern = self.b.types.apply(&n.declared, params.clone());
         solution.learn(&self.b.types, &pattern, hint, n.span)?;
         self.infer_inputs(scope, &mut solution, inputs)?;
-        let args = solution.finish(&params, &n.declared, n.span)?;
+        let args = solution.finish(&params, &n.declared, n.span, &self.a.records)?;
         let ty = self.b.types.apply(&n.declared, args);
         self.b.types.layout(&ty, n.span)?;
         Ok(ty)

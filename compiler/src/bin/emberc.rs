@@ -6,7 +6,8 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: emberc [--check | --emit bin|asm|json] [-o PATH] FILE.ember
+const USAGE: &str = "Usage: emberc [--check | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
+Use lib.mbr or lib.ember to check a library without an entry point.
 Default output is FILE.bin. Use -o - for stdout.
 Absolute Ember include paths start in the entry file's directory.";
 
@@ -44,7 +45,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let src = fs::read_to_string(&entry).map_err(|e| format!("{}: {e}", entry.display()))?;
     let file = entry.canonicalize()?;
     let root = file.parent().ok_or("No project directory")?;
-    let b = ember_compiler::compile(&src, |name| {
+    let library = matches!(
+        entry.file_name().and_then(|n| n.to_str()),
+        Some("lib.mbr" | "lib.ember")
+    );
+    if library && emit == "bin" && output.is_none() {
+        emit = "check".into();
+    }
+    if library && !matches!(emit.as_str(), "check" | "json") {
+        return Err(
+            "A library supports --check or --emit json. Compile main.mbr to produce an executable"
+                .into(),
+        );
+    }
+    let compile = if library {
+        ember_compiler::check_library
+    } else {
+        ember_compiler::compile
+    };
+    let b = compile(&src, |name: &str| {
         let path = root.join(name.strip_prefix('/')?).canonicalize().ok()?;
         if !path.starts_with(root) || !path.is_file() {
             return None;
@@ -54,6 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(e) = &b.error {
         let path = match e.file.as_deref() {
             None | Some("/main") => entry.clone(),
+            Some("/lib.mbr") if library => entry.clone(),
             Some(path) => root.join(path.trim_start_matches('/')),
         };
         return Err(format!(

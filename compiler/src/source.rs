@@ -2,7 +2,7 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"@!(?:include|repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "impl defer asm fn struct enum let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _";
+pub const KEYWORDS: &str = "mod use impl defer asm fn struct enum let mut return if else loop while break continue io static as sizeof byte uint bool int char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("^(?:{TOKEN_PATTERN})")).unwrap());
@@ -68,6 +68,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             };
             tokens.push(Token {
                 kind,
+                global: None,
                 text: text.into(),
                 span: loc,
             });
@@ -85,6 +86,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     }
     tokens.push(Token {
         kind: "end",
+        global: None,
         text: String::new(),
         span: loc,
     });
@@ -98,6 +100,11 @@ pub struct Origin {
     end: usize,
 }
 impl Build {
+    pub(crate) fn source_file(&self, at: Span) -> Option<&str> {
+        self.origins
+            .get(at.line.checked_sub(1)?)
+            .map(|r| r.file.as_str())
+    }
     pub fn translate(&self, e: &mut Diagnostic) {
         let Some(row) = self.origins.get(e.at.line.saturating_sub(1)) else {
             return;
@@ -160,8 +167,8 @@ impl FileScope {
         use Declaration::*;
         match (&self.item, text) {
             // A static initializer can itself end in a closing brace.
-            (_, "io" | "static") => self.item = UntilSemicolon,
-            (_, "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
+            (_, "io" | "static" | "use") => self.item = UntilSemicolon,
+            (_, "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,
             // A unit struct can omit the semicolon.
             (StructName, _) if token.kind == "identifier" => self.item = UnitStruct,
@@ -301,10 +308,13 @@ impl Expansion {
                 } else {
                     // Remote package names omit the optional extension and
                     // the directory entry filename.
-                    let stem = file.strip_suffix(".ember").unwrap_or(file);
+                    let stem = file
+                        .strip_suffix(".ember")
+                        .or_else(|| file.strip_suffix(".mbr"))
+                        .unwrap_or(file);
                     let package = stem
                         .strip_suffix("/index")
-                        .filter(|s| !s.is_empty() && file.ends_with(".ember"))
+                        .filter(|s| !s.is_empty() && stem != file)
                         .unwrap_or(stem);
                     format!("{url}#{package}")
                 };
@@ -349,7 +359,7 @@ pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> R
     if b.source.contains("@!include") || b.source.contains("@!repo") {
         let mut e = Expansion::default();
         e.visit(
-            "/main",
+            if b.library { "/lib.mbr" } else { "/main" },
             &b.source,
             &mut |key| {
                 let source = read(key);
@@ -361,9 +371,92 @@ pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> R
             &mut b.included,
         )?;
         if !b.included.is_empty() || !e.repos.is_empty() {
+            b.repos = e.repos;
             b.source = e.rows.join("\n");
             b.origins = e.origins;
         }
     }
     Ok(())
+}
+
+// Keep each module's original spelling for Tokens and the debugger. The
+// resolver feeds a separate, qualified token stream into the parser.
+pub(crate) fn append_module(
+    b: &mut Build,
+    path: &str,
+    text: &str,
+    read: &mut impl FnMut(&str) -> Option<String>,
+    at: Span,
+) -> Result<Vec<Token>> {
+    if b.origins.is_empty() {
+        let mut start = 0;
+        for (i, line) in b.source.split('\n').enumerate() {
+            let end = start + line.encode_utf16().count();
+            b.origins.push(Origin {
+                file: if b.library { "/lib.mbr" } else { "/main" }.into(),
+                line: i + 1,
+                delta: 0,
+                end,
+            });
+            start = end + 1;
+        }
+    }
+    if !b.included.insert(path.into()) {
+        return Err(at.err(format!(
+            "Already loaded {path}. Use one module declaration per file"
+        )));
+    }
+    let offset = b.source.encode_utf16().count() + 1;
+    if b.included.len() > 1024 || offset + text.encode_utf16().count() > 1_000_000 {
+        return Err(at.err("Module expansion limit exceeded"));
+    }
+    let mut e = Expansion {
+        repos: std::mem::take(&mut b.repos),
+        offset,
+        size: offset + text.encode_utf16().count(),
+        ..Default::default()
+    };
+    e.visit(
+        path,
+        text,
+        &mut |key| {
+            let src = read(key);
+            if src.is_none() && key.contains('#') {
+                b.missing = Some(key.into());
+            }
+            src
+        },
+        &mut b.included,
+    )?;
+    b.repos = e.repos;
+    let body = e.rows.join("\n");
+    let lines = b.origins.len();
+    b.source.push('\n');
+    b.source.push_str(&body);
+    if e.origins.is_empty() {
+        e.origins.push(Origin {
+            file: path.into(),
+            line: 1,
+            delta: -(offset as isize),
+            end: 0,
+        });
+    }
+    b.origins.extend(e.origins);
+    let shift = |s: &mut Span| {
+        s.start += offset;
+        s.end += offset;
+        s.line += lines;
+    };
+    let mut tokens = vec![];
+    lex(&body, &mut tokens, false).map_err(|mut err| {
+        shift(&mut err.at);
+        err
+    })?;
+    for t in &mut tokens {
+        shift(&mut t.span);
+    }
+    b.tokens.pop();
+    b.tokens.extend_from_slice(&tokens);
+    tokens.pop();
+    Ok(tokens)
 }

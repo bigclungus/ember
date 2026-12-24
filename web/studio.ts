@@ -118,7 +118,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function showFiles() {
     const remotes = [...libs.files.keys()].filter(k=>k===active || current?.included.has(k)).sort();
     picker.replaceChildren(...[ENTRY,...[...files.keys()].sort(),...remotes].map(file=>{
-      const option = create('option',shortPath(file));
+      const option = create('option',file===ENTRY ? '/main.mbr' : shortPath(file));
       option.value = file;
       return option;
     }));
@@ -133,7 +133,12 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       hint.textContent = 'Read only · '+shortPath(active)+' · commit '+commit.slice(0,12);
       return;
     }
-    hint.replaceChildren('Entry file is /main · Include with ',create('code','@!include('+active+')'));
+    const path = active.replace(/(?:\/mod)?\.(?:mbr|ember)$/, '');
+    if (path==='/lib' && active!==path) hint.textContent='Library root · use lib::name; in /main.mbr or leave that file empty to check the library.';
+    else if (path!==active) {
+      const parts=path.slice(1).split('/'), name=parts.pop()!;
+      hint.textContent='Declare mod '+name+'; in '+(parts.join('::') || '/main.mbr')+' · use '+path.slice(1).replaceAll('/','::')+'::name;';
+    } else hint.replaceChildren('Include with ',create('code','@!include('+active+')'));
   }
   function openFile(file: string) {
     if (file !== active) {
@@ -162,7 +167,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     form.hidden = false;
     get('file-bar').hidden = true;
     hint.hidden = false;
-    hint.textContent = rename ? 'Update any includes after renaming.' : 'Use an absolute project path, e.g. /lib/math';
+    hint.textContent = rename ? 'Update module paths or includes after renaming.' : 'Use an absolute project path, e.g. /math.mbr';
     path.focus();
     path.setSelectionRange(1,path.value.length);
   }
@@ -183,8 +188,8 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     e.preventDefault();
     const file = path.value.trim();
     if (renaming && active === file) return showFiles();
-    if (!validPath(file) || file === ENTRY || files.has(file)) {
-      path.setCustomValidity(validPath(file) ? 'File already exists' : 'Use / followed by names like lib/math.em');
+    if (!validPath(file) || [ENTRY,"/main.mbr","/main.ember"].includes(file) || files.has(file)) {
+      path.setCustomValidity(validPath(file) ? 'File already exists' : 'Use / followed by names like math.mbr');
       return path.reportValidity();
     }
     files.set(file,renaming ? source.value : '');
@@ -283,11 +288,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         row(stage,port.node,'IO',name + ': ' + b.analysis.types.get(port.node) + ' · ' + port.address + (port.width > 1 ? ' .. ' + (port.address+port.width-1) : ''));
       }
       for (const [name,g] of b.analysis.globals) {
-        row(stage,g,'static',name + ': ' + g.declared + ' · ' + b.program?.symbols.get('__VAR_' + name.toUpperCase()));
+        row(stage,g,'static',name + ': ' + g.declared + (b.program ? ' · ' + b.program.symbols.get(b.analysis.globalLabels.get(name)!.toUpperCase()) : ''));
       }
       for (const [name,fn] of b.analysis.functions) {
-        row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + ' · PC ' + fn.entry + ' .. ' + (fn.end-4));
-        for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + sourceSpan(b,v.scope).line + ' · PC [' + v.from + ', ' + v.until + ')');
+        row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + (b.program ? ' · PC ' + fn.entry + ' .. ' + (fn.end-4) : ''));
+        for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + sourceSpan(b,v.scope).line + (b.program ? ' · PC [' + v.from + ', ' + v.until + ')' : ''));
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
@@ -306,12 +311,14 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id(42) to inspect its concrete version.'));
       for (const [name,template] of b.analysis.templates) {
         const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
-        const [owner,method] = name.split('::');
+        const cut = name.lastIndexOf('::');
+        const method = cut>0 && b.analysis.records.has(name.slice(0,cut)) ? name.slice(cut+2) : '';
+        const owner = method ? name.slice(0,cut) : name;
         const title = owner+'<'+template.typeParams!.join(', ')+'>'+(method ? '::'+method : '');
         row(stage,template,'template',title+' · '+copies.length+(copies.length===1?' instance':' instances'));
         for (const fn of copies) {
           tree(stage,fn.node);
-          row(stage,fn.node,'EmberASM',fn.label+' · PC '+fn.entry+' .. '+(fn.end-4));
+          if (b.program) row(stage,fn.node,'EmberASM',fn.label+' · PC '+fn.entry+' .. '+(fn.end-4));
           for (const site of fn.sites) {
             const at = sourceSpan(b,site);
             row(stage,site,'use',fn.node.text+' · '+(at.file ? at.file+' ' : '')+at.line+':'+at.col);
@@ -323,7 +330,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     } else if (activeStage === 'Machine' && b.program) {
       b.program.words.forEach((word,i) => row(stage,b.locations[i*4],String(i*4),'0x' + (word>>>0).toString(16).padStart(8,'0') + '   ' + (word>>>0)));
     }
-    if (!stage.children.length) stage.append(create('p',b.error?.message ?? 'No output yet.'));
+    if (!stage.children.length) stage.append(create('p',b.error?.message ?? (b.library ? 'Compile an application to see executable code.' : 'No output yet.')));
   }
   for (const tab of stages) tab.onclick = () => {
     activeStage = tab.textContent!;
@@ -378,13 +385,15 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         retry.onclick = () => { libraryMessage=''; update(); };
         notice.append(' · ',retry);
       }
+    } else if (current.library) {
+      notice.textContent='Checked library · '+current.library;
     } else {
       const count = current.analysis!.functions.size;
       notice.textContent = 'Compiled · ' + program!.words.length + ' words · ' + count + (count === 1 ? ' function' : ' functions');
     }
     if (!error && active !== ENTRY && !current.included.has(active)) notice.append(' · '+active+' is not included');
     if (!saved || !filesSaved) notice.append(' · Draft could not be saved');
-    for (const name of ['source-run','source-debug','transfer']) button(name).disabled = !!error;
+    for (const name of ['source-run','source-debug','transfer']) button(name).disabled = !!error || !program;
   }
   function renumber() {
     numbers.textContent = source.value.split('\n').map((_,i) => i+1).join('\n');
@@ -617,7 +626,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
     }
     for (const [name,g] of snapshot?.analysis?.globals ?? []) {
-      const addr = snapshot?.program?.symbols.get('__VAR_' + name.toUpperCase());
+      const addr = snapshot?.program?.symbols.get(snapshot.analysis!.globalLabels.get(name)!.toUpperCase());
       if (addr !== undefined) rows.push('static ' + name + ': ' + g.declared + ' = ' + inspectValue(g.declared!,addr));
     }
     const text = rows.join('\n') || (functions ? 'No active source frame at this instruction.' : 'Load a compiled Ember program to see locals.');

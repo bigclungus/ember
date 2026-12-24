@@ -35,7 +35,7 @@
             <button id="delete-file">Delete</button>
           </div>
           <form class="toolbar files" id="file-form" hidden>
-            <input id="file-path" aria-label="Absolute project path" placeholder="/lib/math" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <input id="file-path" aria-label="Absolute project path" placeholder="/math.mbr" autocomplete="off" autocapitalize="none" spellcheck="false" required>
             <button id="save-path" class="accent">Create</button>
             <button type="button" id="cancel-path">Cancel</button>
           </form>
@@ -65,11 +65,23 @@ fn main(): () {
           <div id="compiler-status" class="notice" role="status"></div>
           <details id="guide">
             <summary>Ember quick reference</summary>
-            <p>Run and Debug always start at <code>/main</code>. Create a file with <b>New file</b>, then put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
+            <h3>Modules</h3>
+            <p>Run and Debug start at the root <code>fn main()</code> in <code>/main.mbr</code>. Add files with <b>New file</b>. Each <code>mod name;</code> loads one matching file, either <code>name.mbr</code> or <code>name/mod.mbr</code>. Both layouts also accept <code>.ember</code>.</p>
+            <pre>// /main.mbr
+mod math { mod ops; }
+use math::ops::{add, double};
+fn main() { let n = double(add(10, 11)); }</pre>
+            <pre>// /math/ops.mbr
+fn add(x: uint, y: uint): uint { x + y }
+fn double(x: uint): uint { x + x }</pre>
+            <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and <code>crate::</code> for the root. All items are accessible.</p>
+            <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function and cannot declare IO. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
+            <h3>Textual includes</h3>
+            <p>To share a namespace, put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
             <h3>Public GitHub libraries</h3>
             <pre>@!repo(lib, https://github.com/owner/repo.git)
 @!include(lib/std/string)</pre>
-            <p>Declare an alias before use. The example loads <code>std/string.ember</code> or <code>std/string/index.ember</code>. Within a library, <code>/</code> starts at that repository’s root. Open loaded files in the picker to see their pinned commit. Use <b>Update libraries</b> to refresh from GitHub. Only include code you trust.</p>
+            <p>For a repository with a library root, write <code>use lib::name;</code> after the repository declaration. The include example loads <code>std/string.ember</code> or <code>std/string/index.ember</code>. Within a library, <code>/</code> starts at that repository’s root. Open loaded files in the picker to see their pinned commit. Use <b>Update libraries</b> to refresh from GitHub. Only include code you trust.</p>
             <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, byte, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: textin = textin(key_int);
 io display: textout = textout(32);

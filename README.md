@@ -56,7 +56,40 @@ When updating old drafts, multiply word offsets by four, use byte transfers for 
 
 **Code** compiles the project from `/main` as you type, whichever file is open. Inspect tokens, an expandable AST, types and frame allocations, generic specializations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
 
-### Project files
+### Modules
+
+Applications start in `main.mbr` or `main.ember` and need a root `fn main()`. The browser shows the entry as `/main.mbr` and keeps its internal project key `/main`. Files with either extension can be mixed in a project. All items are visible through their paths.
+
+```ember
+// /main.mbr
+mod moduleA {
+    mod module1;
+    struct SomeType { n: uint }
+}
+use moduleA::{module1::SomeType1, SomeType};
+
+fn main() {
+    let a = SomeType { n: 20 };
+    let b = SomeType1 { n: 22 };
+    let answer = moduleA::module1::add(a, b);
+}
+```
+
+```ember
+// /moduleA/module1.mbr
+use super::SomeType;
+struct SomeType1 { n: uint }
+fn add(a: SomeType, b: SomeType1): uint { a.n + b.n }
+```
+
+- `mod name { ... }` defines an inline module. `mod name;` loads exactly one of `name.mbr`, `name.ember`, `name/mod.mbr` or `name/mod.ember`. Children live under the parent module's directory for either layout. If more than one file matches, the diagnostic lists the conflicting paths.
+- Use `moduleA::SomeType` directly or add `use moduleA::SomeType;` at module scope. Imports support nested groups, `as` aliases and `*`. Local variables can shadow imported values. Conflicting imports are errors.
+- Paths start in the current module. Use `self::` for the current module, `super::` for its parent and `crate::` for the current application or library root. Imported names are also available through the importing module.
+- Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point and cannot declare IO, including in submodules.
+- Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, leave the application entry empty to check the local library. Run and Debug are available when building an application.
+- In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. The CLI loads local files only.
+
+### Textual includes
 
 Use **New file** to create `/lib/math` with this content.
 
@@ -85,7 +118,7 @@ fn main() { let answer = double(21); }
 
 Use a public GitHub repository and replace the example owner and repository. Declare each alias before its first use. Repeating an alias for the same repository is fine. Rebinding it to another repository fails. The browser fetches the default branch commit and tree from GitHub, then requests only the source blobs reached by includes. It sends no project text, cookies or credentials. GitHub can see which public repositories and blobs the browser requests. Only run code you trust.
 
-- Choose either `std/string.ember` or `std/string/index.ember` for this package. Providing both is ambiguous. In either file, `@!include(/std/mem)` starts at that repository's root. Each repository owns its own alias table and can use more repositories. Aliases sharing a repo and path also share the include guard. All declarations still share a namespace.
+- Choose either `std/string.ember` or `std/string/index.ember` for this package. Both layouts also accept `.mbr`. Providing both is ambiguous. In either file, `@!include(/std/mem)` starts at that repository's root. Each repository owns its own alias table and can use more repositories. Aliases sharing a repo and path also share the include guard. All declarations still share a namespace.
 - Open imported files in the picker to see read-only source and commit information. Revisions are pinned locally per repository in this browser. **Update libraries** tries the latest revisions together and saves them only if the updated project builds. **Retry** repeats a failed lookup. An internet connection may be needed after reloading. Public API rate limits apply.
 - The Rust compiler resolves names through the host's source provider. The native CLI only supplies local files. The browser provides GitHub access directly, without an application proxy.
 
@@ -351,7 +384,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 - Explore additional Git hosts and offline library storage.
 - Prototype a language server and execution outside the browser.
 - Explore generic constraints.
-- Backlog items include modules, visibility rules and imports.
+- Add visibility rules for module items.
 - Backlog: `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 
 ## Instructions

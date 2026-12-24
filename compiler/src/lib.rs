@@ -6,6 +6,7 @@ use indexmap::{IndexMap as Map, IndexSet as Set};
 use serde::Serialize;
 mod check;
 mod generate;
+mod modules;
 mod parse;
 mod source;
 mod types;
@@ -56,6 +57,13 @@ pub struct Token {
     pub span: Span,
     pub kind: &'static str,
     pub text: String,
+    #[serde(skip)]
+    pub global: Option<String>,
+}
+impl Token {
+    fn path(&self) -> &str {
+        self.global.as_deref().unwrap_or(&self.text)
+    }
 }
 #[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +72,10 @@ pub struct Node {
     pub span: Span,
     pub kind: &'static str,
     pub text: String,
+    #[serde(skip)]
+    pub global: Option<String>,
+    #[serde(skip)]
+    pub absolute: bool,
     pub children: Vec<Id>,
     pub declared: String,
     pub annotation: String,
@@ -93,6 +105,10 @@ impl Node {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Build {
+    #[serde(skip)]
+    pub(crate) library: bool,
+    #[serde(skip)]
+    pub(crate) repos: Map<String, Map<String, String>>,
     pub source: String,
     pub origins: Vec<Origin>,
     pub included: Set<String>,
@@ -115,7 +131,7 @@ pub struct Build {
 /// paths. On failure, error identifies the original file and successful
 /// earlier stages remain available for editor inspection.
 pub fn compile(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
-    build(source, read, None)
+    build(source, read, None, false)
 }
 
 const PROBE: &str = "<value>";
@@ -128,15 +144,21 @@ pub fn compile_value(
     read: impl FnMut(&str) -> Option<String>,
     expression: &str,
 ) -> Build {
-    build(source, read, Some(expression))
+    build(source, read, Some(expression), false)
+}
+
+pub fn check_library(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
+    build(source, read, None, true)
 }
 
 fn build(
     source: &str,
     mut read: impl FnMut(&str) -> Option<String>,
     expression: Option<&str>,
+    library: bool,
 ) -> Build {
     let mut b = Build {
+        library,
         source: source.into(),
         nodes: vec![Node::default()],
         ..Default::default()
@@ -163,10 +185,14 @@ fn pipeline(
 ) -> Result<()> {
     source::expand(b, read)?;
     lex(&b.source, &mut b.tokens, false)?;
-    let root = parse::parse(b, None, expression)?;
+    let modules = modules::resolve(b, read, expression)?;
+    let root = parse::parse(b, None, expression, Some(modules))?;
     b.ast = Some(root);
     let a = check::analyze(b, root)?;
     b.analysis = Some(a);
+    if b.library {
+        return Ok(());
+    }
     let assembly = generate::generate(b)?;
     let result = ember_asm::assemble(&assembly);
     b.assembly = Some(assembly);

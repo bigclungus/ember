@@ -44,7 +44,7 @@ async function index(repo:string, pin:Pin) {
   const data = await request<{tree:BlobInfo[];truncated:boolean;sha:string}>(repo,'git/trees/'+pin.tree+'?recursive=1');
   if (data.truncated) throw Error('GitHub returned an incomplete tree for '+repo+'. Use a smaller library repository.');
   if (data.sha!==pin.tree || !Array.isArray(data.tree)) throw Error('Invalid GitHub tree for '+repo);
-  return new Map(data.tree.filter(item=>item.path.endsWith('.ember')).map(item=>[item.path,item]));
+  return new Map(data.tree.filter(item=>/\.(ember|mbr)$/.test(item.path)).map(item=>[item.path,item]));
 }
 
 async function source(repo:string, entry:BlobInfo) {
@@ -92,10 +92,14 @@ export class Libraries {
     }
     const tree = await this.trees.get(url)!;
     const name = path.slice(1);
-    const file = tree.get(name+'.ember'), directory = tree.get(name+'/index.ember');
-    if (file && directory) throw Error('Ambiguous package in '+repo+': '+file.path+' and '+directory.path);
-    const item = file ?? directory;
-    if (!item) throw Error('Missing in '+repo+': expected '+name+'.ember or '+name+'/index.ember.');
+    const module = name.endsWith('.mbr');
+    const stem = module ? name.slice(0,-4) : name;
+    const stems = module && stem==='lib' ? [stem] : [stem,stem+(module?'/mod':'/index')];
+    const candidates = stems.flatMap(base=>[base+'.mbr',base+'.ember']);
+    const found = candidates.map(p=>tree.get(p)).filter((v):v is BlobInfo=>!!v);
+    if (found.length>1) throw Error('Ambiguous '+(module?'module':'package')+' in '+repo+': '+found.map(v=>v.path).join(', '));
+    const [item] = found;
+    if (!item) throw Error('Missing in '+repo+': expected '+candidates.join(' or ')+'.');
     this.files.set(key,await source(repo,item));
   }
 }

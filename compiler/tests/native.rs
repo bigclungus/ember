@@ -270,3 +270,56 @@ fn nested_sequence_types_keep_their_layout_and_address_semantics() {
     assert_eq!(cpu.memory.read(4004).unwrap(), 56);
     assert_eq!(cpu.memory.read(4008).unwrap(), 17);
 }
+
+#[test]
+fn library_check_accepts_static_callbacks_without_an_entry_point() {
+    let src = "static inc:(uint)->uint={it+1}; fn answer():uint{inc(41)}";
+    let checked = ember_compiler::check_library(src, |_| None);
+    assert!(checked.error.is_none(), "{:?}", checked.error);
+    assert!(checked.program.is_none());
+    let b = compile(
+        "use lib::answer; fn main(){*(4000 as *uint)=answer();}",
+        |path| (path == "/lib.mbr").then(|| src.into()),
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn cli_module_and_library_roots() {
+    let dir = std::env::temp_dir().join(format!("ember-module-test-{}", std::process::id()));
+    fs::create_dir_all(dir.join("outer/inner")).unwrap();
+    fs::write(
+        dir.join("lib.mbr"),
+        "mod outer {mod inner;} use outer::inner::value;",
+    )
+    .unwrap();
+    fs::write(dir.join("outer/inner/mod.ember"), "fn value():uint{42}").unwrap();
+    fs::write(
+        dir.join("main.ember"),
+        "use lib::value; fn main(){let v=value();}",
+    )
+    .unwrap();
+    let check = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_emberc"))
+            .arg("--check")
+            .arg(dir.join(name))
+            .output()
+            .unwrap()
+    };
+    for entry in ["main.ember", "lib.mbr"] {
+        let out = check(entry);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fs::write(dir.join("outer/inner/mod.ember"), "// test\nio x:lamp;").unwrap();
+    let out = check("lib.mbr");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("mod.ember:2:1: Libraries cannot declare IO")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

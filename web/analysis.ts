@@ -36,6 +36,7 @@ export interface Analysis {
   templates: Map<string,Tree>;
   records: Map<string,Tree>;
   globals: Map<string,Tree>;
+  globalLabels: Map<string,string>;
   types: Map<Tree,Ty>;
   bindings: Map<Tree,Binding>;
   ports: Map<string,Port>;
@@ -53,6 +54,7 @@ export interface WireAnalysis {
   records: IDs;
   templates: IDs;
   globals: IDs;
+  global_labels: Record<string,string>;
   helpers: string[];
 }
 
@@ -70,7 +72,7 @@ export function analysis(a: WireAnalysis, nodes: Tree[], types: Map<string,Ty>):
       type:types.get(f.ty)!,sites:f.sites.map(i=>nodes[i]),variables:f.variables.map(i=>variables.get(i)!)});
   }
   return {functions,main:functions.get('<value>') ?? functions.get('main')!,helpers:new Set(a.helpers),
-    records:trees(a.records),templates:trees(a.templates),globals:trees(a.globals),
+    records:trees(a.records),templates:trees(a.templates),globals:trees(a.globals),globalLabels:new Map(Object.entries(a.global_labels)),
     bindings:new Map(Object.entries(a.bindings).map(([id,v])=>[nodes[+id],variables.get(v)!])),
     types:new Map(Object.entries(a.types).map(([id,t])=>[nodes[+id],types.get(t)!])),
     ports:new Map(Object.entries(a.ports).map(([name,p])=>[name,{...p,node:nodes[p.node],

@@ -231,7 +231,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
       for (const [name,fn] of build.analysis.functions) symbols.set(name.toUpperCase(),fn.entry);
       for (const [name,port] of build.analysis.ports) symbols.set(name.toUpperCase(),port.address);
       for (const name of build.analysis.globals.keys()) {
-        const address = symbols.get('__VAR_'+name.toUpperCase());
+        const address = symbols.get(build.analysis.globalLabels.get(name)!.toUpperCase());
         if (address !== undefined) symbols.set(name.toUpperCase(),address);
       }
       assembled.symbols = symbols;

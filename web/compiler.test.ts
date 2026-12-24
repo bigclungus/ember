@@ -1345,12 +1345,12 @@ fn main() {
 });
 
 test('implicit lambdas in deferred arguments and nested return types keep distinct scopes', () => {
-  load(`fn use(f: (uint) -> ()) { f(3); }
+  load(`fn invoke(f: (uint) -> ()) { f(3); }
 fn main() {
   let factory: () -> (uint) -> uint = { { it + 2 } };
   let f = factory();
   *(24000 as *uint) = f(5);
-  defer use({ *(24000 as *uint) = *(24000 as *uint) + it; return; });
+  defer invoke({ *(24000 as *uint) = *(24000 as *uint) + it; return; });
 }`);
   run();
   assert.equal(cpu.memory_read(24000),10);
@@ -1529,4 +1529,118 @@ test('sequence type syntax is separate from address expressions and array litera
   load('fn main(){let p: *&3 uint = &[7;3]; let x: &uint = p; *(4000 as *uint) = x[1];}');
   run();
   assert.equal(cpu.memory_read(4000),7);
+});
+
+test('inline parents, grouped imports, qualified records, generic methods and two file layouts',()=>{
+  const src=`mod moduleA {
+    mod module1;
+    struct SomeType { n: uint }
+    fn id<T>(x:T):T{x}
+  }
+  use moduleA::{module1::{SomeType1, read as get}, SomeType};
+  fn main(){
+    let x=SomeType {n:20};
+    let y=SomeType1::new(moduleA::id(22));
+    *(4000 as *uint)=get(x)+y.read();
+  }`;
+  const child=`use super::SomeType;
+    struct SomeType1<T> { n:T }
+    impl SomeType1<T> {fn new(n:T):Self{ Self{n} } fn read(self):T{self.n}}
+    fn read(v:SomeType):uint{v.n}`;
+  for (const path of ['/moduleA/module1.mbr','/moduleA/module1.ember','/moduleA/module1/mod.mbr','/moduleA/module1/mod.ember']){
+    const b=load(src,new Map([[path,child]]));
+    assert.deepEqual([...b.included],[path]);
+    assert.equal(sourceSpan(b,b.analysis!.functions.get('moduleA::module1::read')!.node).file,path);
+    assert.ok(b.analysis!.functions.has('moduleA::module1::SomeType1<uint>::read'));
+    assert.ok(b.analysis!.functions.has('moduleA::id<uint>'));
+    run();
+    assert.equal(cpu.memory_read(4000),42);
+  }
+});
+
+test('namespaces isolate records and mutable statics and honor local shadowing',()=>{
+  load(`mod a {
+    static x:uint=19;
+    struct Box{n:uint}
+    fn read():Box{ x=x+1; Box { n:x } }
+  }
+  mod b {
+    use crate::a::read as first;
+    static x:uint=21;
+    struct Box{n:uint}
+    fn read():Box{ Box{n:x+first().n} }
+  }
+  use b::*;
+  fn one():uint{1}
+  fn main(){
+    let one=0;
+    let f=read;
+    let read=1;
+    let b:Box=f();
+    *(4000 as *uint)=b.n+crate::one()+one;
+    *(4004 as *uint)=a::x+x+read;
+  }`);
+  run();
+  assert.deepEqual([4000,4004].map(p=>cpu.memory_read(p)),[42,42]);
+});
+
+test('external module dependencies and library roots have their own crate and cannot declare IO',()=>{
+  const files=new Map([['/lib.ember','mod mem; use mem::read; fn value():uint{41}'],
+    ['/mem/mod.mbr','fn read():uint{crate::value()+1}']]);
+  const checked=compile('',files);
+  assert.ifError(checked.error);
+  assert.equal(checked.library,'/lib.ember');
+  assert.equal(checked.program,undefined);
+  assert.ok(checked.analysis!.functions.has('mem::read'));
+  const src='use lib::read; fn value():uint{0} fn main(){ *(4000 as *uint)=read(); }';
+  load(src,files);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  files.set('/mem/mod.mbr','// device\nio lamp1: lamp;\nfn read():uint{0}');
+  for(const root of ['',src]){
+    const error=compile(root,files).error!;
+    assert.equal(error.at.file,'/mem/mod.mbr');
+    assert.equal(error.at.line,2);
+    assert.match(error.reason,/Libraries cannot declare IO/);
+  }
+});
+
+test('module diagnostics reject missing, duplicate, ambiguous and leaked names',()=>{
+  for(const [src,re] of [
+    ['mod a; fn main(){}',/Module not found.*a.mbr.*a\/mod.ember/],
+    ['mod a {} mod a {} fn main(){}',/Duplicate module/],
+    ['mod a {fn main(){}}',/Missing function main/],
+    ['mod a { fn item(){} } fn main(){item();}',/Unknown function item/],
+    ['fn item(){} mod a { fn f(){item();} } fn main(){}',/Unknown function a::item/],
+    ['mod a {} use a::nope; fn main(){}',/Unresolved import a::nope/],
+    ['mod a {struct X} mod b {struct X} use a::X; use b::X; fn main(){}',/Conflicting name X/],
+    ['use super::item; fn main(){}',/No parent/],
+    ['mod a { fn f(){}',/Unclosed module/],
+  ] as const) assert.match(compile(src).error?.message??'',re,src);
+  const files=new Map([['/a.mbr','mod child;'],['/a/mod.ember','']]);
+  assert.match(compile('mod a; fn main(){}',files).error!.message,/Ambiguous.*a.mbr.*a\/mod.ember/);
+  files.delete('/a/mod.ember');
+  files.set('/a/child.mbr','// 🙂\nfn bad(){ unknown(); }');
+  const err=compile('mod a; fn main(){}',files).error!;
+  assert.equal(err.at.file,'/a/child.mbr');
+  assert.equal(err.at.start,files.get('/a/child.mbr')!.indexOf('unknown'));
+  assert.equal(err.at.line,2);
+});
+
+test('qualified enum arms, module handlers and imports work in the expression inspector',()=>{
+  const src=`io key: switch = switch(driver::handler);
+    mod driver {
+      enum Choice<T> {none, one(T)}
+      fn handler(){}
+      fn answer():Choice<uint>{Choice::one(42)}
+    }
+    use driver::answer;
+    fn main(){ let item=answer(); *(4000 as *uint)=switch item {
+        driver::Choice::one -> item.0, driver::Choice::none -> 0
+    }; }`;
+  load(src);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.ok(compile(src,new Map(),'answer()').program);
+  assert.ok(compile(src,new Map(),'driver::answer()').program);
 });

@@ -10,6 +10,7 @@ export const ENTRY = '/main';
 
 interface Origin { file: string; line: number; delta: number; end: number }
 export interface Build {
+  library?: string;
   missing?: string;
   source: string;
   origins: Origin[];
@@ -30,7 +31,7 @@ export interface Build {
 // the editor boundary, including UTF-16 offsets for selecting the original text.
 export function sourceSpan(build: Build, at: Span): Span {
   const row = build.origins[at.line-1];
-  if (!row || at.file) return at;
+  if (!row || at.file) return !at.file && build.library ? {...at,file:build.library} : at;
   const start = at.start + row.delta;
   // Find the final expanded line without rescanning large function bodies
   // on every debugger refresh. end - delta is the expanded line's end.
@@ -75,8 +76,9 @@ interface WireBuild {
 }
 
 export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string): Build {
-  const input = [source,Object.fromEntries(files)];
-  const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input))
+  const library = expression===undefined && !source.trim() ? ['/lib.mbr','/lib.ember'].find(p=>files.has(p)) : undefined;
+  const input = [library ? files.get(library)! : source,Object.fromEntries(files)];
+  const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input),library?1:0)
     : request<WireBuild>(Op.Inspect,JSON.stringify([...input,expression]));
   const types = inspectorTypes(b.types);
   const args = (a:string[]) => a.length ? a.map(k=>types.get(k)!) : undefined;
@@ -89,8 +91,13 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
   addresses.forEach((range,i)=>{
     if (range) for(let pc=range.start;pc<=range.end;pc++) locations[pc]=lines[i];
   });
+  if (library) {
+    b.included.push(library);
+    for (const row of b.origins) if (row.file===ENTRY || row.file==='/lib.mbr') row.file=library;
+    if (b.error && (!b.error.file || b.error.file===ENTRY || b.error.file==='/lib.mbr')) b.error.file=library;
+  }
   const error = b.error && new Diagnostic({...b.error.at,file:b.error.file ?? undefined},b.error.reason);
-  return {missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
+  return {library,missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),

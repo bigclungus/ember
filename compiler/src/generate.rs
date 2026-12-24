@@ -108,8 +108,9 @@ impl Generator<'_> {
             let p = &self.a.ports[&name];
             let (node, addr, width, handler) = (p.node, p.address, p.width, p.handler.clone());
             let upper = name.to_ascii_uppercase();
-            let symbol = if reg(&name).is_ok() || upper.starts_with("FN_") || name.starts_with("__")
-            {
+            let symbol = if name.contains("::") {
+                format!("__port_{node}")
+            } else if reg(&name).is_ok() || upper.starts_with("FN_") || name.starts_with("__") {
                 format!("__io_{name}")
             } else {
                 name.clone()
@@ -147,7 +148,7 @@ impl Generator<'_> {
                 "push a",
                 "push b",
                 "push c",
-                format!("call fn_{target}"),
+                format!("call {}", self.a.functions[&target].label),
                 "pop c",
                 "pop b",
                 "pop a",
@@ -260,7 +261,7 @@ impl Generator<'_> {
         for (name, id) in self.a.globals.clone() {
             self.append(
                 id,
-                &format!("__var_{name}"),
+                &self.a.global_labels[&name].clone(),
                 self.constant(self.b.nodes[id].x())?,
                 self.ty(id).packed,
             )?
@@ -537,7 +538,7 @@ impl Generator<'_> {
                         .ports
                         .get(&n.text)
                         .cloned()
-                        .unwrap_or_else(|| format!("__var_{}", n.text));
+                        .unwrap_or_else(|| self.a.global_labels[&n.text].clone());
                     self.emit(id, format!("mov a, {name}"))
                 }
             }

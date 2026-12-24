@@ -7,6 +7,7 @@ pub struct Analysis {
     pub records: Map<String, Id>,
     pub ports: Map<String, Port>,
     pub globals: Map<String, Id>,
+    pub global_labels: Map<String, String>,
     pub types: Map<Id, String>,
     pub bindings: Map<Id, Id>,
     pub variables: Map<Id, Binding>,
@@ -86,6 +87,9 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         depth: 0,
     };
     c.register_all(root)?;
+    if c.b.library {
+        c.check_statics(root)?;
+    }
     // New specializations are appended to this ordered work list. Register
     // their signature before checking their body so recursion can reuse it.
     let mut i = 0;
@@ -176,6 +180,12 @@ impl Checker<'_> {
                     if !value(&n.declared) {
                         return Err(n.span.err("A static needs storage"));
                     }
+                    let label = if name.contains("::") {
+                        format!("__global_{id}")
+                    } else {
+                        format!("__var_{name}")
+                    };
+                    self.a.global_labels.insert(name.clone(), label);
                     self.a.globals.insert(name, id);
                     self.a.types.insert(id, n.declared);
                 }
@@ -211,7 +221,7 @@ impl Checker<'_> {
             }
         }
         self.a.limit = addr & !3;
-        if !self.a.functions.contains_key(PROBE) {
+        if !self.b.library && !self.a.functions.contains_key(PROBE) {
             self.entry("main", root, true)?;
         }
         for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
@@ -295,13 +305,16 @@ impl Checker<'_> {
         if args.iter().any(|a| !value(a)) {
             return Err(n.span.err("Type arguments must have storage"));
         }
-        let name = if let Some((owner, method)) = op.split_once("::") {
+        let name = if let Some((owner, method)) = op
+            .rsplit_once("::")
+            .filter(|(base, _)| self.a.records.contains_key(*base))
+        {
             format!("{owner}<{}>::{method}", args.join(", "))
         } else {
             format!("{op}<{}>", args.join(", "))
         };
         if !self.a.functions.contains_key(&name) {
-            let depth = self.a.functions[&self.current].depth;
+            let depth = self.a.functions.get(&self.current).map_or(0, |f| f.depth);
             if depth >= 64 || self.instances >= 512 {
                 return Err(n.span.err(format!(
                     "Generic specialization limit exceeded in {op}. Check for expanding recursion."
@@ -327,13 +340,8 @@ impl Checker<'_> {
         let n = self.b.nodes[id].clone();
         let body = n.last();
         self.env = vec![Map::new()];
-        if n.text == self.a.entry_name() {
-            self.static_init = true;
-            for g in self.a.globals.values().copied().collect::<Vec<_>>() {
-                let global = self.b.nodes[g].clone();
-                self.require(global.x(), root, &global.declared)?;
-            }
-            self.static_init = false;
+        if !self.b.library && n.text == self.a.entry_name() {
+            self.check_statics(root)?;
         }
         let raw = self.b.nodes[body].kind == "AsmBody";
         for &id in &n.children[..n.children.len() - 1] {
@@ -345,6 +353,15 @@ impl Checker<'_> {
         }
         self.require(body, body, &n.declared)?;
         self.allocate(body, false)
+    }
+    fn check_statics(&mut self, root: Id) -> Result<()> {
+        self.static_init = true;
+        for g in self.a.globals.values().copied().collect::<Vec<_>>() {
+            let global = self.b.nodes[g].clone();
+            self.require(global.x(), root, &global.declared)?;
+        }
+        self.static_init = false;
+        Ok(())
     }
     fn allocate(&mut self, id: Id, mut deferred: bool) -> Result<()> {
         let node = &self.b.nodes[id];
@@ -436,7 +453,7 @@ impl Checker<'_> {
             "Field" => self.a.fields.contains_key(&id),
             "Unary" => op == "*",
             "Name" => {
-                self.find(op).is_some()
+                !n.absolute && self.find(op).is_some()
                     || self.a.globals.contains_key(op)
                     || self
                         .a
@@ -623,7 +640,7 @@ impl Checker<'_> {
         n.text = name.clone();
         n.declared = hint.result.clone();
         self.b.nodes[id] = n.clone();
-        let depth = self.a.functions[&self.current].depth;
+        let depth = self.a.functions.get(&self.current).map_or(0, |f| f.depth);
         self.a.functions.insert(
             name.clone(),
             Function {
@@ -661,7 +678,26 @@ impl Checker<'_> {
         Ok(ty)
     }
 
+    // A visible item is a fallback for an unqualified value name.
+    // Do this after local bindings are known, including inside generic instances.
+    fn resolve_value(&mut self, id: Id) {
+        if self.b.nodes[id].kind != "Name" {
+            return;
+        }
+        if let Some(global) = self.b.nodes[id].global.take() {
+            let local = &self.b.nodes[id].text;
+            if !self.env.iter().any(|e| e.contains_key(local)) {
+                self.b.nodes[id].text = global;
+                self.b.nodes[id].absolute = true;
+            }
+        }
+    }
+
     fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
+        self.resolve_value(id);
+        if matches!(self.b.nodes[id].kind, "Call" | "Assign" | "Unary") {
+            self.resolve_value(self.b.nodes[id].x());
+        }
         let n = self.b.nodes[id].clone();
         let op = n.text.as_str();
         let (x, y, z) = (n.x(), n.y(), n.z());
@@ -673,6 +709,7 @@ impl Checker<'_> {
             return self.lambda(id, &hint_ty);
         }
         if n.kind == "Name"
+            && !n.absolute
             && self.boundary != 0
             && self.find(op).is_none()
             && self.env[..self.boundary].iter().any(|e| e.contains_key(op))
@@ -765,7 +802,7 @@ impl Checker<'_> {
                 }
             }
             "Name" => {
-                let binding = self.find(op);
+                let binding = if n.absolute { None } else { self.find(op) };
                 result = if let Some(&template) = self
                     .a
                     .templates
@@ -868,7 +905,7 @@ impl Checker<'_> {
             "Call" => {
                 let name = left.text.as_str();
                 let unknown = left.kind == "Name"
-                    && self.find(name).is_none()
+                    && (left.absolute || self.find(name).is_none())
                     && !self.a.functions.contains_key(name)
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
@@ -930,7 +967,9 @@ impl Checker<'_> {
                     // exactly when the declared parameter is implicit self.
                     // Ordinary *T parameters continue to require explicit &.
                     let explicit = left.kind == "Name"
-                        && name.contains("::")
+                        && name
+                            .rsplit_once("::")
+                            .is_some_and(|(base, _)| self.a.records.contains_key(base))
                         && self
                             .a
                             .functions
@@ -1052,7 +1091,7 @@ impl Checker<'_> {
                 } else {
                     if op == "*"
                         && left.kind == "Name"
-                        && self.find(&left.text).is_none()
+                        && (left.absolute || self.find(&left.text).is_none())
                         && self
                             .a
                             .ports

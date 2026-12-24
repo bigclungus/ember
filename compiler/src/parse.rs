@@ -11,22 +11,28 @@ struct Parser<'a> {
     layouts: Vec<(String, Span)>,
     depth: usize,
     condition: bool,
+    modules: Option<modules::Modules>,
 }
 pub fn parse(
     b: &mut Build,
     edits: Option<&mut Vec<(Span, String)>>,
     expression: Option<&str>,
+    mut modules: Option<modules::Modules>,
 ) -> Result<Id> {
-    let tokens = b.tokens.clone();
+    let tokens = if let Some(m) = &mut modules {
+        m.tokens(b)?
+    } else {
+        b.tokens.clone()
+    };
     let mut records = Set::new();
     for pair in tokens.windows(2) {
         if matches!(pair[0].text.as_str(), "struct" | "enum") && pair[1].kind == "identifier" {
             let id = &pair[1];
-            if !records.insert(id.text.clone()) {
+            if !records.insert(id.path().to_owned()) {
                 return Err(id.span.err(format!("Duplicate type {}", id.text)));
             }
             b.types.named(
-                &id.text,
+                id.path(),
                 if pair[0].text == "enum" {
                     "enum"
                 } else {
@@ -46,6 +52,7 @@ pub fn parse(
         layouts: vec![],
         depth: 0,
         condition: false,
+        modules,
     };
     p.program(expression)
 }
@@ -95,6 +102,10 @@ impl Parser<'_> {
         } else {
             Err(self.expected("an identifier"))
         }
+    }
+    fn global_name(&mut self) -> Result<String> {
+        let name = self.name()?;
+        Ok(self.tokens[self.i - 1].global.clone().unwrap_or(name))
     }
     fn count(&mut self) -> Result<u32> {
         let t = self.peek();
@@ -149,7 +160,7 @@ impl Parser<'_> {
             loop {
                 if self.peek().kind == "identifier"
                     && !self.params.iter().any(|p| p == self.text())
-                    && !self.records.contains(self.text())
+                    && !self.records.contains(self.peek().path())
                     && !(self.text() == "Self" && self.owner.is_some())
                 {
                     return Err(self
@@ -245,8 +256,8 @@ impl Parser<'_> {
         if self.owner.is_some() && self.eat("Self") {
             return Ok(self.owner.clone().unwrap());
         }
-        if self.records.contains(self.text()) {
-            let k = self.next().text;
+        if self.records.contains(self.peek().path()) {
+            let k = self.next().path().to_owned();
             return self.named(&k, at);
         }
         if matches!(self.text(), "uint" | "int" | "byte" | "bool" | "char")
@@ -412,6 +423,9 @@ impl Parser<'_> {
         for tok in &mut self.tokens {
             tok.span.line += lines;
         }
+        if let Some(m) = &self.modules {
+            self.tokens = m.qualify("", &self.tokens)?;
+        }
         let at = self.at();
         let expr = self.expr(1)?;
         self.eat(";");
@@ -425,11 +439,11 @@ impl Parser<'_> {
     }
 
     fn program(&mut self, expression: Option<&str>) -> Result<Id> {
-        let start = self.at();
+        let start = self.b.tokens[0].span;
         let mut decls = vec![];
         while self.text() == "io" {
             let at = self.next().span;
-            let name = self.name()?;
+            let name = self.global_name()?;
             self.need(":")?;
             let device = self.name()?;
             let mut args = vec![];
@@ -448,7 +462,7 @@ impl Parser<'_> {
                     let handler = if self.eat("_") {
                         "_".into()
                     } else {
-                        self.name()?
+                        self.global_name()?
                     };
                     args.push(self.node(loc, "Name", handler, vec![]));
                 }
@@ -462,7 +476,7 @@ impl Parser<'_> {
         while self.peek().kind != "end" {
             let at = self.at();
             if self.eat("struct") || self.eat("enum") {
-                let name = self.name()?;
+                let name = self.global_name()?;
                 let params = self.parameters()?;
                 let t = self.b.types.0.get_mut(&name).unwrap();
                 t.params = params.clone();
@@ -504,7 +518,7 @@ impl Parser<'_> {
                 continue;
             }
             if self.eat("static") {
-                let name = self.name()?;
+                let name = self.global_name()?;
                 self.need(":")?;
                 let ty = self.ty()?;
                 self.need("=")?;
@@ -515,7 +529,7 @@ impl Parser<'_> {
                 continue;
             }
             if self.eat("impl") {
-                let base = self.name()?;
+                let base = self.global_name()?;
                 let params = self.parameters()?;
                 self.set_owner(&base, params, at)?;
                 self.need("{")?;
@@ -529,7 +543,7 @@ impl Parser<'_> {
             } else {
                 let raw = self.eat("asm");
                 self.need("fn")?;
-                let mut name = self.name()?;
+                let mut name = self.global_name()?;
                 let params = self.parameters()?;
                 if self.eat(".") {
                     self.set_owner(&name, params, at)?;
@@ -866,14 +880,16 @@ impl Parser<'_> {
         if self.text() == "switch" && self.tokens[self.i + 1].kind == "identifier" {
             self.i += 1;
             let x = self.next();
-            let mut arms = vec![self.node(x.span, "Name", &x.text, vec![])];
+            let subject = self.node(x.span, "Name", &x.text, vec![]);
+            self.b.nodes[subject].global = x.global;
+            let mut arms = vec![subject];
             self.need("{")?;
             while self.text() != "}" {
                 let loc = self.at();
                 let (id, key) = if self.eat("_") {
                     ("_".into(), "_".into())
                 } else {
-                    let id = self.name()?;
+                    let id = self.global_name()?;
                     self.need("::")?;
                     let key = self.name()?;
                     (format!("{id}::{key}"), key)
@@ -997,7 +1013,8 @@ impl Parser<'_> {
                 vec![],
             ));
         }
-        let name = self.name()?;
+        let token = self.peek().clone();
+        let name = self.global_name()?;
         if self.records.contains(&name) || name == "Self" && self.owner.is_some() {
             let ty = if name == "Self" && self.owner.is_some() {
                 self.owner.clone().unwrap()
@@ -1042,7 +1059,12 @@ impl Parser<'_> {
                     let x = if form == "tuple" || self.eat(":") {
                         self.expr(1)?
                     } else {
-                        self.node(loc, "Name", &key, vec![])
+                        {
+                            let global = self.tokens[self.i - 1].global.clone();
+                            let expr = self.node(loc, "Name", &key, vec![]);
+                            self.b.nodes[expr].global = global;
+                            expr
+                        }
                     };
                     items.push(self.node(loc, "Init", key, vec![x]));
                     if !self.eat(",") {
@@ -1064,7 +1086,7 @@ impl Parser<'_> {
                     first.text.as_str(),
                     "uint" | "bool" | "char" | "byte" | "int" | ">"
                 )
-                || self.records.contains(&first.text)
+                || self.records.contains(first.path())
                 || first.kind == "identifier"
                     && self.tokens.get(self.i + 2).is_some_and(|t| t.text == ">");
             if obvious {
@@ -1082,7 +1104,8 @@ impl Parser<'_> {
                 }
             }
         }
-        let id = self.node(at, "Name", name, vec![]);
+        let id = self.node(at, "Name", token.text, vec![]);
+        self.b.nodes[id].global = token.global;
         self.b.nodes[id].type_args = args;
         Ok(id)
     }
@@ -1128,7 +1151,9 @@ pub fn upgrade(source: &str) -> String {
     let s = replace(source, edits);
     let mut b = Build::default();
     let mut changes = vec![];
-    if lex(&s, &mut b.tokens, false).is_ok() && parse(&mut b, Some(&mut changes), None).is_ok() {
+    if lex(&s, &mut b.tokens, false).is_ok()
+        && parse(&mut b, Some(&mut changes), None, None).is_ok()
+    {
         replace(&s, changes)
     } else {
         s
