@@ -1,6 +1,6 @@
-io display: textout = textout(2);
+io display: TextOut = textOut(2);
 
-struct Vec<T> { elements: &T, size: uint }
+struct Vec<T> { elements: &T, size: UInt }
 impl Vec<T> {
   fn new(elements: &T): Self {
     Self { elements, size: elements.size }
@@ -17,8 +17,8 @@ fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 fn main() {
   let v = Vec::new(alloc(2));
   defer v.free();
-  v.elements[0] = 'o' as byte;
-  v.elements[1] = 'k' as byte;
-  display[0] = Vec::first(v) as char;
-  display[1] = v.last() as char;
+  v.elements[0] = 'o' as Byte;
+  v.elements[1] = 'k' as Byte;
+  display[0] = Vec::first(v) as Char;
+  display[1] = v.last() as Char;
 }

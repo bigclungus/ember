@@ -415,7 +415,7 @@ impl Modules {
                     name.clone()
                 } else if matches!(
                     t.text.as_str(),
-                    "alloc" | "free" | "panic" | "Self" | "self"
+                    "heap" | "alloc" | "free" | "panic" | "Self" | "self"
                 ) {
                     t.text.clone()
                 } else {

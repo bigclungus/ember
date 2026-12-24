@@ -7,7 +7,6 @@ pub struct Analysis {
     pub records: Map<String, Id>,
     pub ports: Map<String, Port>,
     pub globals: Map<String, Id>,
-    pub heap: Option<Id>,
     pub global_labels: Map<String, String>,
     pub types: Map<Id, String>,
     pub bindings: Map<Id, Id>,
@@ -178,9 +177,6 @@ impl Checker<'_> {
                     }
                 }
                 "Static" => {
-                    if n.children.is_empty() && self.a.heap.replace(id).is_some() {
-                        return Err(n.span.err("Only one module can declare the heap"));
-                    }
                     if !value(&n.declared) {
                         return Err(n.span.err("A static needs storage"));
                     }
@@ -205,9 +201,9 @@ impl Checker<'_> {
                     }
                     addr -= width;
                     let ty = match kind {
-                        "textout" => self.b.types.array("char", width),
-                        "textin" => self.b.types.ptr("char"),
-                        "switch" | "lamp" => self.b.types.ptr("bool"),
+                        "textout" => self.b.types.array("Char", width),
+                        "textin" => self.b.types.ptr("Char"),
+                        "switch" | "lamp" => self.b.types.ptr("Bool"),
                         _ => return Err(n.span.err(format!("Unknown device {kind}"))),
                     };
                     self.b.types.layout(&ty, n.span)?;
@@ -361,9 +357,6 @@ impl Checker<'_> {
     fn check_statics(&mut self, root: Id) -> Result<()> {
         self.static_init = true;
         for g in self.a.globals.values().copied().collect::<Vec<_>>() {
-            if self.a.heap == Some(g) {
-                continue;
-            }
             let global = self.b.nodes[g].clone();
             self.require(global.x(), root, &global.declared)?;
         }
@@ -764,7 +757,7 @@ impl Checker<'_> {
                     self.a.types.insert(arg, ty);
                 }
                 if !op.is_empty() {
-                    result = "uint".into()
+                    result = "UInt".into()
                 }
             }
             "Block" => {
@@ -777,30 +770,30 @@ impl Checker<'_> {
                 }
                 self.env.pop();
             }
-            "Sizeof" => result = "uint".into(),
+            "Sizeof" => result = "UInt".into(),
             "Number" => {
-                result = if hint_ty.numeric() { hint } else { "uint" }.into();
+                result = if hint_ty.numeric() { hint } else { "UInt" }.into();
                 if ember_asm::number(op).is_err()
                     || n.num()
                         > match result.as_str() {
-                            "byte" => 255,
-                            "int" => 0x7fffffff,
+                            "Byte" => 255,
+                            "Int" => 0x7fffffff,
                             _ => u32::MAX,
                         }
                 {
                     return Err(n.span.err(format!("Integer out of range for {result}")));
                 }
             }
-            "Char" => result = "char".into(),
-            "Bool" => result = "bool".into(),
+            "Char" => result = "Char".into(),
+            "Bool" => result = "Bool".into(),
             "String" => {
                 result = if hint_ty.is("array") {
                     if n.value.is_empty() {
                         return Err(n.span.err("An empty string requires a slice"));
                     }
-                    self.b.types.array("char", n.value.len() as u32)
+                    self.b.types.array("Char", n.value.len() as u32)
                 } else {
-                    self.b.types.slice("char")
+                    self.b.types.slice("Char")
                 };
                 if !self.static_init || !hint_ty.is("array") {
                     self.a
@@ -840,16 +833,22 @@ impl Checker<'_> {
                     self.b.nodes[g].declared.clone()
                 } else if let Some(f) = self.a.functions.get(op) {
                     f.ty.clone()
-                } else if matches!(op, "alloc" | "free") {
-                    if self.a.heap.is_some() {
-                        return Err(n.span.err(format!(
-                            "The heap is managed by a library. Import its {op} function"
-                        )));
+                } else if matches!(op, "alloc" | "free" | "heap") {
+                    // Both allocators would own the same region of RAM.
+                    if self
+                        .a
+                        .helpers
+                        .iter()
+                        .any(|h| (h == "heap") != (op == "heap"))
+                    {
+                        return Err(n.span.err("Cannot mix heap() with built-in alloc/free. Import the library allocator instead"));
                     }
                     self.a.helpers.insert(op.into());
-                    let bytes = self.b.types.slice("byte");
-                    if op == "alloc" {
-                        self.b.types.signature(vec!["uint".into()], &bytes)
+                    let bytes = self.b.types.slice("Byte");
+                    if op == "heap" {
+                        self.b.types.signature(vec![], &bytes)
+                    } else if op == "alloc" {
+                        self.b.types.signature(vec!["UInt".into()], &bytes)
                     } else {
                         self.b.types.signature(vec![bytes], "()")
                     }
@@ -922,7 +921,7 @@ impl Checker<'_> {
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
                     && !self.a.ports.contains_key(name)
-                    && !matches!(name, "free" | "alloc");
+                    && !matches!(name, "free" | "alloc" | "heap");
                 if unknown && name == "panic" && left.type_args.is_empty() {
                     if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
                         return Err(n
@@ -932,7 +931,7 @@ impl Checker<'_> {
                     self.a.panics.insert(id, self.b.nodes[y].value.clone());
                     let mut args = vec![];
                     if y != 0 {
-                        let s = self.b.types.slice("char");
+                        let s = self.b.types.slice("Char");
                         self.a.types.insert(y, s.clone());
                         args.push(s)
                     }
@@ -1015,7 +1014,7 @@ impl Checker<'_> {
                 }
             }
             "If" => {
-                self.require(x, scope, "bool")?;
+                self.require(x, scope, "Bool")?;
                 let a = self.expr(y, scope, hint)?;
                 let b = if z != 0 {
                     self.expr(
@@ -1035,7 +1034,7 @@ impl Checker<'_> {
             }
             "Loop" | "While" => {
                 if y != 0 {
-                    self.require(x, scope, "bool")?
+                    self.require(x, scope, "Bool")?
                 }
                 self.loops.push(false);
                 self.expr(n.last(), scope, "")?;
@@ -1080,8 +1079,8 @@ impl Checker<'_> {
  ("array"|"slice","pointer")=>format!(" Use .ptr for a pointer to the first element (*{}).",t.element),
  ("slice","slice")=>" Convert the elements individually.".into(),
  ("array","slice") if t.element==target.element=>" Use a range such as array[..] to create a slice.".into(),
- (_,"pointer") if t.numeric()||t.narrow()=>" Only uint can be used as a numeric address.".into(),
- ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to uint.".into(),
+ (_,"pointer") if t.numeric()||t.narrow()=>" Only UInt can be used as a numeric address.".into(),
+ ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to UInt.".into(),
  _=>String::new()};
                     return Err(n
                         .span
@@ -1098,8 +1097,8 @@ impl Checker<'_> {
                     return Err(n.span.err("Expected a constant"));
                 }
                 if op == "-" && left.kind == "Number" && left.num() == 2147483648 {
-                    self.a.types.insert(x, "uint".into());
-                    result = "int".into()
+                    self.a.types.insert(x, "UInt".into());
+                    result = "Int".into()
                 } else {
                     if op == "*"
                         && left.kind == "Name"
@@ -1119,7 +1118,7 @@ impl Checker<'_> {
                         x,
                         scope,
                         match op {
-                            "-" => "int",
+                            "-" => "Int",
                             "&" if hint_ty.is("pointer") => &hint_ty.element,
                             _ => "",
                         },
@@ -1145,7 +1144,7 @@ impl Checker<'_> {
                             self.b.types.ptr(&t)
                         }
                         _ => {
-                            self.expect(x, &t, if op == "!" { "bool" } else { "int" })?;
+                            self.expect(x, &t, if op == "!" { "Bool" } else { "Int" })?;
                             t
                         }
                     }
@@ -1303,7 +1302,7 @@ impl Checker<'_> {
                     self.a.fields.insert(id, f.clone());
                 } else if matches!(t.kind, "slice" | "array") && matches!(op, "size" | "ptr") {
                     result = if op == "size" {
-                        "uint".into()
+                        "UInt".into()
                     } else {
                         self.b.types.ptr(&t.element.clone())
                     }
@@ -1343,9 +1342,9 @@ impl Checker<'_> {
                 if !matches!(t.kind, "array" | "slice" | "pointer") {
                     return Err(left.span.err("Expected an array, slice or pointer"));
                 }
-                self.require(y, scope, "uint")?;
+                self.require(y, scope, "UInt")?;
                 if z != 0 {
-                    self.require(z, scope, "uint")?
+                    self.require(z, scope, "UInt")?
                 }
                 let num = |i: Id| (self.b.nodes[i].kind == "Number").then(|| self.b.nodes[i].num());
                 if let Some(lo) = num(y)
@@ -1378,7 +1377,7 @@ impl Checker<'_> {
                         y,
                         scope,
                         if shift || add && self.b.types[&a].is("pointer") {
-                            "uint"
+                            "UInt"
                         } else {
                             &a
                         },
@@ -1387,9 +1386,9 @@ impl Checker<'_> {
                 };
                 let t = &self.b.types[&a];
                 if matches!(op, "&&" | "||") {
-                    self.expect(x, &a, "bool")?;
-                    self.expect(y, &b, "bool")?;
-                    result = "bool".into()
+                    self.expect(x, &a, "Bool")?;
+                    self.expect(y, &b, "Bool")?;
+                    result = "Bool".into()
                 } else if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
                     if t.size != 1
                         || t.agg()
@@ -1398,15 +1397,15 @@ impl Checker<'_> {
                         return Err(left.span.err(format!("Cannot compare {a}")));
                     }
                     self.expect(y, &b, &a)?;
-                    result = "bool".into()
+                    result = "Bool".into()
                 } else if add && t.is("pointer") {
-                    self.expect(y, &b, "uint")?;
+                    self.expect(y, &b, "UInt")?;
                     result = a
                 } else {
                     if !t.numeric() {
                         return Err(left.span.err("Expected an integer"));
                     }
-                    self.expect(y, &b, if shift { "uint" } else { &a })?;
+                    self.expect(y, &b, if shift { "UInt" } else { &a })?;
                     result = a
                 }
             }

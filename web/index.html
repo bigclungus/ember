@@ -46,9 +46,9 @@
           <div id="file-hint" hidden></div>
           <div class="source-shell">
             <div class="source-gutter"><div id="numbers"></div></div>
-            <textarea id="source" aria-label="Ember source code" spellcheck="false" wrap="off">io success: lamp;
+            <textarea id="source" aria-label="Ember source code" spellcheck="false" wrap="off">io success: Lamp;
 
-fn factorial(n: uint): uint {
+fn factorial(n: UInt): UInt {
   if n &lt;= 1 {
     1
   } else {
@@ -57,8 +57,8 @@ fn factorial(n: uint): uint {
 }
 
 fn main(): () {
-  let result: uint = factorial(5);
-  *(1000 as *uint) = result;
+  let result: UInt = factorial(5);
+  *(1000 as *UInt) = result;
   *success = result == 120;
 }</textarea>
           </div>
@@ -72,8 +72,8 @@ mod math { mod ops; }
 use math::ops::{add, double};
 fn main() { let n = double(add(10, 11)); }</pre>
             <pre>// /math/ops.mbr
-fn add(x: uint, y: uint): uint { x + y }
-fn double(x: uint): uint { x + x }</pre>
+fn add(x: UInt, y: UInt): UInt { x + y }
+fn double(x: UInt): UInt { x + x }</pre>
             <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and <code>crate::</code> for the root. All items are accessible.</p>
             <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function and cannot declare IO. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
             <h3>Textual includes</h3>
@@ -82,20 +82,20 @@ fn double(x: uint): uint { x + x }</pre>
             <pre>@!repo(lib, https://github.com/owner/repo.git)
 @!include(lib/std/string)</pre>
             <p>For a repository with a library root, write <code>use lib::name;</code> after the repository declaration. The include example loads <code>std/string.ember</code> or <code>std/string/index.ember</code>. Within a library, <code>/</code> starts at that repository’s root. Open loaded files in the picker to see their pinned commit. Use <b>Update libraries</b> to refresh from GitHub. Only include code you trust.</p>
-            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use uint, int, byte, bool, ASCII char and pointers. Function declarations use <code>fn inc(n: int): int { n + 1 }</code> and function types use <code>(int) -&gt; int</code>. A final expression without a semicolon is the block’s value.</p>
-            <pre>io key: textin = textin(key_int);
-io display: textout = textout(32);
-io button: switch = switch(_);
-io light: lamp;
+            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use UInt, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value.</p>
+            <pre>io key: TextIn = textIn(keyInt);
+io display: TextOut = textOut(32);
+io button: Switch = switch(_);
+io light: Lamp;
 
-fn key_int() {
+fn keyInt() {
   display[0] = *key;
 }
 
 fn main() {
   loop { *light = *button; }
 }</pre>
-            <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+            <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *UInt;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
             <p>Ember infers generic arguments from inputs and the expected result. If a type is ambiguous, annotate the result or supply the type arguments explicitly. The compiler checks each requested version separately and reuses it for repeated calls. Open <b>Mono</b> to inspect the concrete functions.</p>
             <pre>fn max&lt;T&gt;(a: T, b: T): T {
   if a &gt; b { a } else { b }
@@ -104,34 +104,34 @@ fn main() {
 fn main() {
   let x = max(2, 7);
   let y = max(-3, 1);
-  let narrow = max&lt;byte&gt;(2, 7);
-  let compare: (int, int) -&gt; int = max;
+  let narrow = max&lt;Byte&gt;(2, 7);
+  let compare: (Int, Int) -&gt; Int = max;
 }</pre>
-            <pre>fn inc(n: int): int { n + 1 }
+            <pre>fn inc(n: Int): Int { n + 1 }
 
 fn main(): () {
-  let f: (int) -> int = inc;
-  let a: &amp;3 int = [-2, 0, 4];
-  let s: &amp;int = a[1..3];
+  let f: (Int) -> Int = inc;
+  let a: &amp;3 Int = [-2, 0, 4];
+  let s: &amp;Int = a[1..3];
   s[0] = f(s[1]);
-  let buf = alloc(s.size * sizeof(int));
-  let p = buf.ptr as *int;
+  let buf = alloc(s.size * sizeOf(Int));
+  let p = buf.ptr as *Int;
   *p = s[0];
   free(buf);
 }</pre>
             <h3>Lambdas</h3>
             <p>Lambdas are function pointers. Give the parameters types or let the expected signature supply them. For one parameter, omit the header to use <code>it</code>. The last expression gives the result. Annotate the pointer to specify the return type.</p>
-            <pre>fn apply(x: uint, f: (uint) -&gt; uint): uint { f(x) }
+            <pre>fn apply(x: UInt, f: (UInt) -&gt; UInt): UInt { f(x) }
 
 fn main() {
-  let add = { x: uint, y: uint -&gt; x + y };
-  let positive: (uint) -&gt; bool = { it &gt; 0 };
+  let add = { x: UInt, y: UInt -&gt; x + y };
+  let positive: (UInt) -&gt; Bool = { it &gt; 0 };
   let n = apply(5) { x -&gt; x + 1 };
 }</pre>
             <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and IO. Pass local data explicitly because lambdas cannot capture it.</p>
             <h3>Structs, tuples and enums</h3>
             <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
-            <pre>io display: textout = textout(2);
+            <pre>io display: TextOut = textOut(2);
 
 struct Ready
 struct Pair&lt;T&gt; { first: T, second: T, state: Ready }
@@ -140,8 +140,8 @@ enum Choice&lt;T&gt; { none, one(T), both { items: Pair&lt;T&gt; } }
 fn main() {
   let a = 12;
   let a = "banana";
-  let pair = Pair&lt;char&gt; { first: a[0], second: '!', state: Ready };
-  let choice = Choice&lt;char&gt;::both { items: pair };
+  let pair = Pair&lt;Char&gt; { first: a[0], second: '!', state: Ready };
+  let choice = Choice&lt;Char&gt;::both { items: pair };
   let chars = switch choice {
     Choice::none -&gt; ('?', '?'),
     Choice::one -&gt; (choice.0, '!'),
@@ -153,9 +153,9 @@ fn main() {
             <p>Switch on an enum variable. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
             <h3>Associated functions and cleanup</h3>
             <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec::first(v)</code> pass the original receiver by address.</p>
-            <pre>io display: textout = textout(2);
+            <pre>io display: TextOut = textOut(2);
 
-struct Vec&lt;T&gt; { elements: &amp;T, size: uint }
+struct Vec&lt;T&gt; { elements: &amp;T, size: UInt }
 impl Vec&lt;T&gt; {
   fn new(elements: &amp;T): Self {
     Self { elements, size: elements.size }
@@ -172,49 +172,50 @@ fn Vec&lt;T&gt;.last(self): T { self.elements[self.size - 1] }
 fn main() {
   let v = Vec::new(alloc(2));
   defer v.free();
-  v.elements[0] = 'o' as byte;
-  v.elements[1] = 'k' as byte;
-  display[0] = Vec::first(v) as char;
-  display[1] = v.last() as char;
+  v.elements[0] = 'o' as Byte;
+  v.elements[1] = 'k' as Byte;
+  display[0] = Vec::first(v) as Char;
+  display[1] = v.last() as Char;
 }</pre>
             <p><code>defer v.free();</code> runs the call on leaving this block, including on return, break and continue. Deferred calls run in reverse order. A panic stops immediately. Copies can still point to freed storage, so free each allocation exactly once.</p>
             <h3>Arrays, slices and pointers</h3>
-            <p>Use <code>&amp;T</code> for a slice and <code>&amp;5 T</code> for a fixed array of five elements. For example, <code>&amp;3 &amp;4 uint</code> stores three rows of four integers. In expressions, <code>&amp;x</code> takes the address of <code>x</code>.</p>
-            <pre>let arr: &amp;3 char = "abc";
-let p = &amp;arr;              // *&amp;3 char
-let s: &amp;char = &amp;arr;       // whole slice
+            <p>Use <code>&amp;T</code> for a slice and <code>&amp;5 T</code> for a fixed array of five elements. For example, <code>&amp;3 &amp;4 UInt</code> stores three rows of four integers. In expressions, <code>&amp;x</code> takes the address of <code>x</code>.</p>
+            <pre>let arr: &amp;3 Char = "abc";
+let p = &amp;arr;              // *&amp;3 Char
+let s: &amp;Char = &amp;arr;       // whole slice
 let tail = arr[1..];       // size 2
-let ptr = tail as *char;   // &amp;arr[1]
+let ptr = tail as *Char;   // &amp;arr[1]
 ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p><code>textout(10)</code> is a write-only <code>&amp;10 char</code>. Use <code>display[i] = c</code>. Direct reads fail to compile. Reads through raw pointer aliases fault at runtime.</p>
-            <p><code>sizeof(T)</code> counts bytes. A byte, bool or char takes one, an int, uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>byte</code> wraps from 255 to 0.</p>
-            <p><code>alloc(n)</code> returns a <code>&amp;byte</code> slice. Use <code>buf[i]</code>, <code>buf.size</code> and <code>buf.ptr</code> for checked access, length and the four-byte-aligned address. Use <code>free(buf)</code> once.</p>
+            <p><code>textOut(10)</code> is a write-only <code>&amp;10 Char</code>. Use <code>display[i] = c</code>. Direct reads fail to compile. Reads through raw pointer aliases fault at runtime.</p>
+            <p><code>sizeOf(T)</code> counts bytes. A Byte, Bool or Char takes one, an Int, UInt or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
+            <p><code>alloc(n)</code> returns a <code>&amp;Byte</code> slice. Use <code>buf[i]</code>, <code>buf.size</code> and <code>buf.ptr</code> for checked access, length and the four-byte-aligned address. Use <code>free(buf)</code> once.</p>
+            <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
             <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal. Allocating zero bytes or running out of memory panics.</p>
             <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
             <h3>Allowed casts with <code>as</code></h3>
-            <pre>bool     → uint, int, byte
-byte     → uint, int, char, bool
-char     → byte, uint, int
-int      → uint, byte, char, bool
-uint     → int, byte, char, bool, *T
-*T       → uint, *U
+            <pre>Bool     → UInt, Int, Byte
+Byte     → UInt, Int, Char, Bool
+Char     → Byte, UInt, Int
+Int      → UInt, Byte, Char, Bool
+UInt     → Int, Byte, Char, Bool, *T
+*T       → UInt, *U
 &amp;N T     → *T
 &amp;T       → *T</pre>
-            <p>Each step must be explicit. Numeric addresses go through <code>uint</code>. A pointer cast preserves the address, including any misalignment.</p>
-            <p>For a character slice, use <code>src[i] as byte</code> to convert one element or <code>src.ptr as *byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
+            <p>Each step must be explicit. Numeric addresses go through <code>UInt</code>. A pointer cast preserves the address, including any misalignment.</p>
+            <p>For a character slice, use <code>src[i] as Byte</code> to convert one element or <code>src.ptr as *Byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
             <h3>Embedded EmberASM</h3>
-            <pre>fn rotate(x: uint, n: uint): uint {
+            <pre>fn rotate(x: UInt, n: UInt): UInt {
   asm(a = x, b = n) -&gt; a {
     rol a, b
   }
 }
 
-asm fn rotate_raw(x: uint, n: uint): uint {
+asm fn rotateRaw(x: UInt, n: UInt): UInt {
   rol a, b
   ret
 }</pre>
-            <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>uint</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
+            <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>UInt</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
             <p>Write one instruction per line. Use <code>;</code> for comments and local labels for jumps. Only <code>@asm:push</code> and <code>@asm:pop</code> directives are allowed. Raw <code>asm fn</code> bodies receive the first three argument words in A, B and C, then at <code>[sp + 4]</code> and above. Preserve D, E, F and SP yourself and return scalars in A with <code>ret</code>.</p>
           </details>
         </div>

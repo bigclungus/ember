@@ -260,7 +260,7 @@ impl Parser<'_> {
             let k = self.next().path().to_owned();
             return self.named(&k, at);
         }
-        if matches!(self.text(), "uint" | "int" | "byte" | "bool" | "char")
+        if matches!(self.text(), "UInt" | "Int" | "Byte" | "Bool" | "Char")
             || self.params.iter().any(|p| p == self.text())
         {
             return Ok(self.next().text);
@@ -445,11 +445,22 @@ impl Parser<'_> {
             let at = self.next().span;
             let name = self.global_name()?;
             self.need(":")?;
-            let device = self.name()?;
+            let device_at = self.at();
+            let (device, constructor) = match self.name()?.as_str() {
+                "TextIn" => ("textin", "textIn"),
+                "TextOut" => ("textout", "textOut"),
+                "Switch" => ("switch", "switch"),
+                "Lamp" => ("lamp", "lamp"),
+                name => {
+                    return Err(device_at.err(format!(
+                        "Unknown device {name}. Expected TextIn, TextOut, Switch or Lamp"
+                    )));
+                }
+            };
             let mut args = vec![];
             if device != "lamp" {
                 self.need("=")?;
-                self.need(&device)?;
+                self.need(constructor)?;
                 self.need("(")?;
                 let loc = self.at();
                 if device == "textout" {
@@ -470,7 +481,7 @@ impl Parser<'_> {
             }
             self.need(";")?;
             let n = self.node(at, "IO", name, args);
-            self.b.nodes[n].annotation = device;
+            self.b.nodes[n].annotation = device.into();
             decls.push(n);
         }
         while self.peek().kind != "end" {
@@ -521,17 +532,10 @@ impl Parser<'_> {
                 let name = self.global_name()?;
                 self.need(":")?;
                 let ty = self.ty()?;
-                let init = if self.text() == ";" && name.rsplit("::").next() == Some("heap") {
-                    if ty != "&byte" {
-                        return Err(at.err("Declare the heap as static heap: &byte;"));
-                    }
-                    vec![]
-                } else {
-                    self.need("=")?;
-                    vec![self.expr(1)?]
-                };
+                self.need("=")?;
+                let x = self.expr(1)?;
                 self.need(";")?;
-                let n = self.node(at, "Static", name, init);
+                let n = self.node(at, "Static", name, vec![x]);
                 decls.push(self.declare(n, ty));
                 continue;
             }
@@ -1004,7 +1008,7 @@ impl Parser<'_> {
             self.b.nodes[id].value = value;
             return Ok(id);
         }
-        if self.eat("sizeof") {
+        if self.eat("sizeOf") {
             self.need("(")?;
             let t = self.ty()?;
             self.need(")")?;
@@ -1091,7 +1095,7 @@ impl Parser<'_> {
             let obvious = first.text == "Self" && self.owner.is_some()
                 || matches!(
                     first.text.as_str(),
-                    "uint" | "bool" | "char" | "byte" | "int" | ">"
+                    "UInt" | "Bool" | "Char" | "Byte" | "Int" | ">"
                 )
                 || self.records.contains(first.path())
                 || first.kind == "identifier"

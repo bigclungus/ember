@@ -33,12 +33,12 @@ function run() {
   }
   assert.fail('program did not halt');
 }
-const factorial = `fn factorial(n: uint): uint {
+const factorial = `fn factorial(n: UInt): UInt {
   if n <= 1 { 1 } else { n * factorial(n - 1) }
 }
 fn main(): () {
-  let result: uint = factorial(5);
-  *(1000 as *uint) = result;
+  let result: UInt = factorial(5);
+  *(1000 as *UInt) = result;
 }`;
 test('recursive expression body, source spans, symbol lifetimes and frame chain', () => {
   const result = load(factorial);
@@ -54,29 +54,29 @@ test('recursive expression body, source spans, symbol lifetimes and frame chain'
   assert.equal(cpu.memory_read(1000),120);
 });
 test('explicit returns, mutable variables, pointer arithmetic, large constants and stack arguments', () => {
-  load(`fn foo(a:uint,b:uint,c:uint,d:uint,e:uint): uint {
+  load(`fn foo(a:UInt,b:UInt,c:UInt,d:UInt,e:UInt): UInt {
     if a == 0 { return e; }
     return a + 2*b + 3*c + 4*d + foo(0,0,0,0,e);
   }
   fn main() {
-    let p = 4000 as *uint;
+    let p = 4000 as *UInt;
     let i = 0;
     while i < 4 { *(p + i) = i; i = i + 1; }
     *p = foo(1,2,3,4,5);
     *(&i) = 0xffffffff;
     *(p+1) = i;
     loop { if i == 0 { break; } i = i+1; continue; }
-    *(p+3) = (20 % 7) + ((false && (1/0 == 1)) as uint);
+    *(p+3) = (20 % 7) + ((false && (1/0 == 1)) as UInt);
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)>>>0),[35,4294967295,2,6]);
 });
 test('automatic IO, ignored switch interrupt and preserving interrupted expression', () => {
-  const b = load(`io key: textin = textin(key_int);
-io button: switch = switch(_);
-io display: textout = textout(32);
-fn key_int() { display[0] = *key; }
-fn main() { let a = 0; loop { a = a + 1; *(1000 as *uint) = a; } }`);
+  const b = load(`io key: TextIn = textIn(keyInt);
+io button: Switch = switch(_);
+io display: TextOut = textOut(32);
+fn keyInt() { display[0] = *key; }
+fn main() { let a = 0; loop { a = a + 1; *(1000 as *UInt) = a; } }`);
   const [key,button,display] = b.program!.devices;
   assert.equal(button.handler,undefined);
   assert.equal(display.address,126942);
@@ -94,15 +94,15 @@ fn main() { let a = 0; loop { a = a + 1; *(1000 as *uint) = a; } }`);
 });
 test('errors retain earlier stages and never return runnable output', () => {
   for (const [source,pattern] of [
-    ['io key: textin; fn main() {}', /Expected =/],
-    ['io key: switch = switch(_); fn main(){ *key = 1; }', /read only/],
-    ['io lamp1: lamp; fn main(){ let n = *lamp1; }', /write only/],
-    ['fn main() { let n = if true { 1 } else { () }; }', /Expected uint/],
+    ['io key: TextIn; fn main() {}', /Expected =/],
+    ['io key: Switch = switch(_); fn main(){ *key = 1; }', /read only/],
+    ['io lamp1: Lamp; fn main(){ let n = *lamp1; }', /write only/],
+    ['fn main() { let n = if true { 1 } else { () }; }', /Expected UInt/],
     ['fn main(){ return 42; }', /Expected \(\)/],
     ['fn main(){ foo(); }', /Unknown function/],
     ['fn main(){ let x = 0; { let y = x; } x = y; }', /Unknown variable/],
-    ['io key: switch = switch(bad); fn bad(x:uint) {} fn main(){}', /no parameters/],
-    ['io out: textout = textout(126976); fn main(){}', /overlap|collid/i],
+    ['io key: Switch = switch(bad); fn bad(x:UInt) {} fn main(){}', /no parameters/],
+    ['io out: TextOut = textOut(126976); fn main(){}', /overlap|collid/i],
   ] as const) {
     const build = compile(source);
     assert.equal(build.program,undefined);
@@ -112,8 +112,8 @@ test('errors retain earlier stages and never return runnable output', () => {
 });
 
 test('function declarations use colon, saved drafts migrate without changing signatures or strings', () => {
-  const old = 'fn pass(f: (int) -> int) -> (int) -> int { f } // fn f() -> int';
-  const next = 'fn pass(f: (int) -> int): (int) -> int { f } // fn f() -> int';
+  const old = 'fn pass(f: (Int) -> Int) -> (Int) -> Int { f } // fn f() -> Int';
+  const next = 'fn pass(f: (Int) -> Int): (Int) -> Int { f } // fn f() -> Int';
   assert.equal(upgradeDeclarations(old),next);
   assert.equal(upgradeDeclarations(next),next);
   assert.match(compile('fn main() -> () {}').error!.message,/return type/);
@@ -121,24 +121,24 @@ test('function declarations use colon, saved drafts migrate without changing sig
 
 test('signed arithmetic, comparison, shifts and canonical casts', () => {
   load(`fn main(): () {
-    let p = 3000 as *int;
-    let n: int = -7;
+    let p = 3000 as *Int;
+    let n: Int = -7;
     *p = n / 2;
     *(p+1) = n % 2;
     *(p+2) = n >> 1;
-    *(p+3) = (n < 1 && 0 > n) as int;
+    *(p+3) = (n < 1 && 0 > n) as Int;
     *(p+4) = -2147483648 / -1;
-    *(p+5) = ((256 as bool) as int);
-    *(p+6) = (193 as char) as int;
+    *(p+5) = ((256 as Bool) as Int);
+    *(p+6) = (193 as Char) as Int;
   }`);
   run();
   assert.deepEqual(Array.from({length:7},(_,i)=>cpu.memory_read(3000+i*4)|0),[-3,-1,-4,1,-2147483648,1,65]);
 });
 
 test('statics, ASCII literals, arrays, implicit slice conversion, slicing and string arguments', () => {
-  const b=load(String.raw`static buf: &256 char = ['\0'; 256];
-    static cursor: uint = 0;
-    fn append(s: &char): () {
+  const b=load(String.raw`static buf: &256 Char = ['\0'; 256];
+    static cursor: UInt = 0;
+    fn append(s: &Char): () {
       let i = 0;
       while i < s.size {
         buf[cursor] = s[i];
@@ -147,8 +147,8 @@ test('statics, ASCII literals, arrays, implicit slice conversion, slicing and st
       }
     }
     fn main() {
-      let a: &2 char = ['A','B'];
-      let b: &3 char = "CDE";
+      let a: &2 Char = ['A','B'];
+      let b: &3 Char = "CDE";
       append(&a);
       append(&b);
       append(b[1..]);
@@ -160,41 +160,41 @@ test('statics, ASCII literals, arrays, implicit slice conversion, slicing and st
 });
 
 test('function pointers in arrays, callbacks across register boundary, slices and arrays returned by value', () => {
-  load(`fn add(n: int): int { n + 2 }
-    fn sub(n: int): int { n - 3 }
-    fn pick(): (int) -> int { add }
-    fn pair(x: int): &2 int { [x, x + 1] }
-    fn apply(a: int, b: int, s: &int, f: (int) -> int): &int {
+  load(`fn add(n: Int): Int { n + 2 }
+    fn sub(n: Int): Int { n - 3 }
+    fn pick(): (Int) -> Int { add }
+    fn pair(x: Int): &2 Int { [x, x + 1] }
+    fn apply(a: Int, b: Int, s: &Int, f: (Int) -> Int): &Int {
       s[0] = f(a + b + s[1]);
       s
     }
     fn main() {
-      let ops: &2 (int) -> int = [sub,pick()];
+      let ops: &2 (Int) -> Int = [sub,pick()];
       let data = pair(9);
       let copy = data;
       let view = apply(2, 4, &data, ops[1]);
-      *(3000 as *int) = ops[0](view[0]);
-      *(3004 as *int) = copy[0];
-      *(3008 as *int) = data[0];
+      *(3000 as *Int) = ops[0](view[0]);
+      *(3004 as *Int) = copy[0];
+      *(3008 as *Int) = data[0];
     }`);
   run();
   assert.deepEqual([3000,3004,3008].map(i=>cpu.memory_read(i)),[15,9,18]);
 });
 
 test('local repeat array and pointer to array', () => {
-  load(`fn set(a: *&256 uint) { (*a)[255] = 42; }
-    fn main() { let a = [9; 256]; set(&a); *(3000 as *uint) = a[0] + a[255]; }`);
+  load(`fn set(a: *&256 UInt) { (*a)[255] = 42; }
+    fn main() { let a = [9; 256]; set(&a); *(3000 as *UInt) = a[0] + a[255]; }`);
   run();
   assert.equal(cpu.memory_read(3000),51);
 });
 test('heap allocation splits, frees, coalesces in either order, preserves requested lengths', () => {
   for(const order of ['free(b); free(a); free(c);','free(c); free(a); free(b);']){
-    const result=load(`io light: lamp;
-      static counter: uint = 88;
+    const result=load(`io light: Lamp;
+      static counter: UInt = 88;
       fn main() {
         let a = alloc(4); let b = alloc(6); let c = alloc(8);
         a[0] = 5; b[0] = 6; c[0] = 7;
-        counter = counter + (a[0] as uint) + (b[0] as uint) + (c[0] as uint);
+        counter = counter + (a[0] as UInt) + (b[0] as UInt) + (c[0] as UInt);
         let start = a.ptr;
         ${order}
         let d = alloc(20);
@@ -207,15 +207,15 @@ test('heap allocation splits, frees, coalesces in either order, preserves reques
   }
 });
 test('bad frees and dynamic bounds stop on the compiler fault, not the program exit', () => {
-  for(const stmt of ['let p = alloc(5); free(p); free(p);','free(555 as *uint);','let a = [0; 3]; let i = 3; a[i] = 1;','let a = [0; 3]; let i = 3; let s = a[i..1];']){
+  for(const stmt of ['let p = alloc(5); free(p); free(p);','free(555 as *UInt);','let a = [0; 3]; let i = 3; a[i] = 1;','let a = [0; 3]; let i = 3; let s = a[i..1];']){
     const b=load('fn main() { '+stmt+' }');
     for(let i=0;i<1000;i++) if(cpu.step()!==1) break;
     assert.match(b.faults.get(cpu.pc()) ?? '',/free|bounds/);
   }
 });
 test('array lengths, invalid literals, missing returns and callback types are checked', () => {
-  for(const stmt of ['let v: bool = 1;', 'let v: int = 2147483648;', "let c = 'é';", "let c = 'ab';",
-    'let a: &2 uint = [1,2,3];', 'let a = [1,2]; a[2] = 9;', 'let f: (int) -> int = main;', 'if 1 {}']){
+  for(const stmt of ['let v: Bool = 1;', 'let v: Int = 2147483648;', "let c = 'é';", "let c = 'ab';",
+    'let a: &2 UInt = [1,2,3];', 'let a = [1,2]; a[2] = 9;', 'let f: (Int) -> Int = main;', 'if 1 {}']){
     assert.ok(compile('fn main(){ '+stmt+' }').error,stmt);
   }
   assert.ok(compile('fn bad(): ! {} fn main() {}').error);
@@ -223,16 +223,16 @@ test('array lengths, invalid literals, missing returns and callback types are ch
 });
 
 test('arrays crossing all argument registers are contiguous, passed by value, and can be returned indirectly', () => {
-  load(`fn transform(a: &5 uint): &5 uint {
+  load(`fn transform(a: &5 UInt): &5 UInt {
     a[1] = a[0] + a[2] + a[3] + a[4];
     a
   }
   fn main() {
-    let f: (&5 uint) -> &5 uint = transform;
+    let f: (&5 UInt) -> &5 UInt = transform;
     let a = [10, 3, 20, 30, 40];
     let b = f(a);
-    *(3000 as *uint) = b[1];
-    *(3004 as *uint) = a[1];
+    *(3000 as *UInt) = b[1];
+    *(3004 as *UInt) = a[1];
   }`);
   run();
   assert.equal(cpu.memory_read(3000),100);
@@ -240,10 +240,10 @@ test('arrays crossing all argument registers are contiguous, passed by value, an
 });
 
 test('interrupt handler shares a static buffer and heap with a diverging main', () => {
-  const b=load(String.raw`io key: textin = textin(on_key);
-    static buf: &16 char = ['\0'; 16];
-    fn on_key(): () {
-      let p = alloc(2).ptr as *char;
+  const b=load(String.raw`io key: TextIn = textIn(onKey);
+    static buf: &16 Char = ['\0'; 16];
+    fn onKey(): () {
+      let p = alloc(2).ptr as *Char;
       p[0] = *key; buf[1] = p[0]; free(p);
     }
     fn main(): ! {
@@ -262,29 +262,29 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   }
 });
 
-test('little-endian byte packing, sizeof, truncation and scaled pointers', () => {
+test('little-endian byte packing, sizeOf, truncation and scaled pointers', () => {
   load(`fn main() {
     let buf = alloc(4);
     *(buf.ptr + 0) = 0x11;
     *(buf.ptr + 1) = 0x22;
     *(buf.ptr + 2) = 0x33;
     *(buf.ptr + 3) = 0x44;
-    let word = *(buf.ptr as *uint);
-    let p = 4000 as *uint;
+    let word = *(buf.ptr as *UInt);
+    let p = 4000 as *UInt;
     *p = word;
-    *(p+1) = sizeof(&5 byte) + sizeof(char) + sizeof(bool) + sizeof(uint) + sizeof(*byte) + sizeof(&byte);
-    *(p+2) = ((word >> 8) as byte) as uint;
-    let x: byte = 255;
-    *(p+3) = (x + 2) as uint;
+    *(p+1) = sizeOf(&5 Byte) + sizeOf(Char) + sizeOf(Bool) + sizeOf(UInt) + sizeOf(*Byte) + sizeOf(&Byte);
+    *(p+2) = ((word >> 8) as Byte) as UInt;
+    let x: Byte = 255;
+    *(p+3) = (x + 2) as UInt;
     free(buf);
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[0x44332211,23,34,1]);
-  assert.match(compile('fn main(){ let x: byte = 256; }').error!.message,/out of range/);
+  assert.match(compile('fn main(){ let x: Byte = 256; }').error!.message,/out of range/);
 });
 
 test('a pointer cast does not realign an unaligned heap address', () => {
-  load('fn main(){ let buf = alloc(16); let p = (buf.ptr + 1) as *uint; *p = 42; }');
+  load('fn main(){ let buf = alloc(16); let p = (buf.ptr + 1) as *UInt; *p = 42; }');
   for (let i=0;i<500;i++) {
     const pc = cpu.pc();
     const status = cpu.step();
@@ -299,20 +299,20 @@ test('a pointer cast does not realign an unaligned heap address', () => {
 });
 
 test('packed nested arrays, byte arguments, slice length and aligned heap blocks', () => {
-  const b = load(`static values: &2 &3 byte = [[0,1,2],[3,4,5]];
-    static flags: &3 bool = [true,false,true];
-    static n: uint = sizeof(&5 char);
-    fn copy(a: &3 byte, x: byte, y: byte, z: byte): &3 byte {
+  const b = load(`static values: &2 &3 Byte = [[0,1,2],[3,4,5]];
+    static flags: &3 Bool = [true,false,true];
+    static n: UInt = sizeOf(&5 Char);
+    fn copy(a: &3 Byte, x: Byte, y: Byte, z: Byte): &3 Byte {
       a[2] = x+y+z;
       a
     }
     fn main() {
       let a = alloc(1);
       let b = alloc(5);
-      *(b.ptr as *uint) = n;
+      *(b.ptr as *UInt) = n;
       values[1] = copy(values[1], 1, 2, 6);
       let s = values[1][1..];
-      *(4000 as *uint) = s.size + (s[1] as uint) + *(b.ptr as *uint);
+      *(4000 as *UInt) = s.size + (s[1] as UInt) + *(b.ptr as *UInt);
       free(a);
       free(b);
     }`);
@@ -324,28 +324,28 @@ test('packed nested arrays, byte arguments, slice length and aligned heap blocks
 });
 
 test('inline asm expressions, ordered inputs, nested evaluations and statement blocks', () => {
-  const build = load(`static order: uint = 0;
-fn tick(n: uint): uint { order = order * 10 + n; n }
-fn rotate_left(value: uint, count: uint): uint {
+  const build = load(`static order: UInt = 0;
+fn tick(n: UInt): UInt { order = order * 10 + n; n }
+fn rotateLeft(value: UInt, count: UInt): UInt {
   asm(a = value, b = count) -> a {
     rol a, b
   }
 }
-fn write_byte(ptr: *byte, value: byte) {
+fn writeByte(ptr: *Byte, value: Byte) {
   asm(a = ptr, b = value) {
     mov byte [a], b
   }
 }
 fn main() {
   asm { disableint }
-  *(4000 as *uint) = rotate_left(0x80000001,1);
+  *(4000 as *UInt) = rotateLeft(0x80000001,1);
   let r = asm(e = tick(1), a = tick(2), b = asm(a = tick(3)) -> a { add a, 2 }) -> e {
     add e, a
     add e, b
   };
-  *(4004 as *uint) = r;
-  *(4008 as *uint) = order;
-  write_byte(4013 as *byte, 0xff);
+  *(4004 as *UInt) = r;
+  *(4008 as *UInt) = order;
+  writeByte(4013 as *Byte, 0xff);
 }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[3,8,123,0xff00]);
@@ -356,20 +356,20 @@ fn main() {
 });
 
 test('raw asm functions use the actual ABI without frame setup, including fourth argument and indirect calls', () => {
-  const b = load(`asm fn rotate_left(value: uint, count: uint): uint {
+  const b = load(`asm fn rotateLeft(value: UInt, count: UInt): UInt {
   rol a, b
   ret
 }
-asm fn fourth(a:uint,b:uint,c:uint,d:uint): uint {
+asm fn fourth(a:UInt,b:UInt,c:UInt,d:UInt): UInt {
   mov a, [sp + 4]
   ret
 }
 fn main() {
-  let f = rotate_left;
-  *(4000 as *uint) = f(7,3);
-  *(4004 as *uint) = fourth(0,0,0,99);
+  let f = rotateLeft;
+  *(4000 as *UInt) = f(7,3);
+  *(4004 as *UInt) = fourth(0,0,0,99);
 }`);
-  assert.match(b.assembly!,/fn_rotate_left:\n  rol a, b\n  ret/);
+  assert.match(b.assembly!,/fn_rotateLeft:\n  rol a, b\n  ret/);
   const fn = b.analysis!.functions.get('fourth')!;
   assert.equal(fn.end-fn.entry,8);
   assert.equal(b.locations[fn.entry].line,6);
@@ -393,9 +393,9 @@ test('local labels, multi-register pushes, literal braces, addresses and registe
       cmp a, 3
       jlt loop
     };
-    *(4000 as *uint) = x + y + n;
-    *(4004 as *uint) = asm -> a { mov a, '}' };
-    *(4008 as *uint) = asm -> a { mov a, ';' };
+    *(4000 as *UInt) = x + y + n;
+    *(4004 as *UInt) = asm -> a { mov a, '}' };
+    *(4008 as *UInt) = asm -> a { mov a, ';' };
   }`);
   run();
   assert.equal(cpu.register_d(),0);
@@ -426,19 +426,19 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
 });
 
 test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
-  assert.match(compile('fn main(){let s="abc" as &uint;}').error!.message,/&char.*&uint.*individually/);
-  assert.match(compile('fn main(){let s=alloc(3).ptr as &byte;}').error!.message,/no slice length/);
+  assert.match(compile('fn main(){let s="abc" as &UInt;}').error!.message,/&Char.*&UInt.*individually/);
+  assert.match(compile('fn main(){let s=alloc(3).ptr as &Byte;}').error!.message,/no slice length/);
   load(`fn main() {
     let src = "abc";
     let dest = alloc(src.size).ptr;
     memcp(src, dest, src.size);
-    *(4000 as *uint) = (*dest as uint) | ((*(dest+1) as uint) << 8) | ((*(dest+2) as uint) << 16);
+    *(4000 as *UInt) = (*dest as UInt) | ((*(dest+1) as UInt) << 8) | ((*(dest+2) as UInt) << 16);
     free(dest);
   }
-  fn memcp(src: &char, dest: *byte, size: uint) {
+  fn memcp(src: &Char, dest: *Byte, size: UInt) {
     let idx = 0;
     while idx < size {
-      *(dest + idx) = src[idx] as byte;
+      *(dest + idx) = src[idx] as Byte;
       idx = idx + 1;
     }
   }`);
@@ -447,10 +447,10 @@ test('slice cast diagnostics and copying from an ASCII slice into allocated byte
 });
 
 test('raw functions see zero-extended narrow arguments and work as an entry point', () => {
-  load(`asm fn extend(n: byte): uint { ret }
+  load(`asm fn extend(n: Byte): UInt { ret }
   fn main() {
     let junk = 0xffffffff;
-    *(4000 as *uint) = extend(17);
+    *(4000 as *UInt) = extend(17);
   }`);
   run();
   assert.equal(cpu.memory_read(4000),17);
@@ -466,20 +466,20 @@ test('raw functions see zero-extended narrow arguments and work as an entry poin
 });
 
 test('allocation returns the requested slice length and accepts converted elements', () => {
-  load(`fn memcp(src: &char, dest: &byte, size: uint) {
+  load(`fn memcp(src: &Char, dest: &Byte, size: UInt) {
     let idx = 0;
     while idx < size {
-      dest[idx] = src[idx] as byte;
+      dest[idx] = src[idx] as Byte;
       idx = idx + 1;
     }
   }
   fn main() {
     let src = "abc";
-    let dest = alloc(sizeof(char) * 3);
+    let dest = alloc(sizeOf(Char) * 3);
     memcp(src, dest, src.size);
-    *(4000 as *uint) = dest.size;
-    *(4004 as *uint) = (dest[2] as uint) + (*dest.ptr as uint);
-    *(4008 as *uint) = (dest.ptr as uint) % 4;
+    *(4000 as *UInt) = dest.size;
+    *(4004 as *UInt) = (dest[2] as UInt) + (*dest.ptr as UInt);
+    *(4008 as *UInt) = (dest.ptr as UInt) % 4;
     free(dest);
   }`);
   run();
@@ -493,7 +493,7 @@ test('panic halts at the originating line and skips subsequent side effects', ()
     ['let b = alloc(0);', /zero/i],
     ['let b = alloc(0xffffffff);', /memory/i]
   ] as const) {
-    const b=load('fn main(){\n  '+statement+'\n  *(4000 as *uint) = 100;\n}');
+    const b=load('fn main(){\n  '+statement+'\n  *(4000 as *UInt) = 100;\n}');
     let status=1;
     for(let i=0;i<2000 && status===1;i++) status=cpu.step();
     assert.equal(status,12,statement);
@@ -506,12 +506,12 @@ test('panic halts at the originating line and skips subsequent side effects', ()
 
 test('indirect allocation panics at the failing call when the heap fills', () => {
   const b=load(`fn main() {
-  let make: (uint) -> &byte = alloc;
+  let make: (UInt) -> &Byte = alloc;
   let first = make(70000);
   first[69999] = 77;
-  *(126000 as *uint) = first[69999] as uint;
+  *(126000 as *UInt) = first[69999] as UInt;
   let second = make(70000);
-  *(126000 as *uint) = 0;
+  *(126000 as *UInt) = 0;
 }`);
   let status=1;
   for(let i=0;i<2000 && status===1;i++) status=cpu.step();
@@ -523,7 +523,7 @@ test('indirect allocation panics at the failing call when the heap fills', () =>
 test('bounds panic before accessing rounded padding when storing a converted byte', () => {
   const b=load(`fn main() {
     let s = alloc(3);
-    s[3] = 'x' as byte;
+    s[3] = 'x' as Byte;
   }`);
   let status=1;
   for(let i=0;i<500 && status===1;i++) status=cpu.step();
@@ -550,29 +550,29 @@ test('panic diverges, validates messages and allows a user implementation',()=>{
 });
 
 test('array addresses stay pointers until a slice is expected, subslices alias the original storage',()=>{
-  const build=load(`fn view(p: *&3 char): &char { p }
-    fn set(s: &char) { s[2] = 'Z'; }
+  const build=load(`fn view(p: *&3 Char): &Char { p }
+    fn set(s: &Char) { s[2] = 'Z'; }
     fn main() {
-      let arr: &3 char = "abc";
+      let arr: &3 Char = "abc";
       let ptr = &arr;
-      let whole: &char = &arr;
+      let whole: &Char = &arr;
       let inferred = arr[..];
-      let tail: &char = arr[1..];
-      let base = arr as *char;
-      let sub = tail as *char;
+      let tail: &Char = arr[1..];
+      let base = arr as *Char;
+      let sub = tail as *Char;
       let slot = &arr[1];
       let indirect = &whole;
       set(&arr);
       sub[0] = 'B';
-      *(4000 as *uint) = (ptr as uint) - (base as uint);
-      *(4004 as *uint) = ((sub == slot) && (base == arr.ptr) && (sub == tail.ptr)) as uint;
-      *(4008 as *uint) = whole.size * 100 + inferred.size * 10 + tail.size;
-      *(4012 as *uint) = ((*ptr)[1] as uint) + (view(ptr)[2] as uint);
-      *(4016 as *uint) = (*indirect).size;
-      *(4020 as *uint) = sizeof(&char) + sizeof(*&3 char) + sizeof(&3 char);
+      *(4000 as *UInt) = (ptr as UInt) - (base as UInt);
+      *(4004 as *UInt) = ((sub == slot) && (base == arr.ptr) && (sub == tail.ptr)) as UInt;
+      *(4008 as *UInt) = whole.size * 100 + inferred.size * 10 + tail.size;
+      *(4012 as *UInt) = ((*ptr)[1] as UInt) + (view(ptr)[2] as UInt);
+      *(4016 as *UInt) = (*indirect).size;
+      *(4020 as *UInt) = sizeOf(&Char) + sizeOf(*&3 Char) + sizeOf(&3 Char);
     }`);
   const vars=Object.fromEntries(build.analysis!.main.variables.map(v=>[v.node.text,v.type.name]));
-  assert.deepEqual(vars,{arr:'&3 char',ptr:'*&3 char',whole:'&char',inferred:'&char',tail:'&char',base:'*char',sub:'*char',slot:'*char',indirect:'*&char'});
+  assert.deepEqual(vars,{arr:'&3 Char',ptr:'*&3 Char',whole:'&Char',inferred:'&Char',tail:'&Char',base:'*Char',sub:'*Char',slot:'*Char',indirect:'*&Char'});
   run();
   assert.deepEqual([4000,4004,4008,4012,4016,4020].map(a=>cpu.memory_read(a)),[0,1,332,156,3,15]);
 });
@@ -581,47 +581,47 @@ test('raw indexing scales by the pointee size and skips slice bounds checks',()=
   load(`fn main() {
     let a = [10,20,30,40];
     let s = a[1..2];
-    let p = s as *uint;
+    let p = s as *UInt;
     p[1] = p[0] + 5;
-    let dst = 4000 as *uint;
+    let dst = 4000 as *UInt;
     dst[0] = s.size;
     dst[1] = a.size;
     dst[2] = a[2];
-    dst[3] = (&p[1] as uint) - (a.ptr as uint);
-    let rows: &2 &3 byte = [[1,2,3],[4,5,6]];
-    let row = rows as *&3 byte;
+    dst[3] = (&p[1] as UInt) - (a.ptr as UInt);
+    let rows: &2 &3 Byte = [[1,2,3],[4,5,6]];
+    let row = rows as *&3 Byte;
     row[1][1] = 42;
-    dst[4] = rows[1][1] as uint;
+    dst[4] = rows[1][1] as UInt;
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012,4016].map(a=>cpu.memory_read(a)),[1,4,25,8,42]);
-  assert.match(compile('fn main(){ let p = 4000 as *uint; let s = p[..]; }').error!.message,/raw pointer/);
+  assert.match(compile('fn main(){ let p = 4000 as *UInt; let s = p[..]; }').error!.message,/raw pointer/);
 });
 
 test('textout is a fixed write-only array that can be passed as a slice or raw address',()=>{
-  const b=load(`io display: textout = textout(10);
-    fn memcp(src: *byte, dest: *byte, size: uint) {
+  const b=load(`io display: TextOut = textOut(10);
+    fn memcp(src: *Byte, dest: *Byte, size: UInt) {
       let idx = 0;
       while idx < size {
         dest[idx] = src[idx];
         idx = idx + 1;
       }
     }
-    fn mark(s: &char) { s[s.size - 1] = '!'; }
+    fn mark(s: &Char) { s[s.size - 1] = '!'; }
     fn main() {
       let src = "abc";
-      memcp(src.ptr as *byte, display.ptr as *byte, sizeof(char) * src.size);
+      memcp(src.ptr as *Byte, display.ptr as *Byte, sizeOf(Char) * src.size);
       display[3] = 'd';
       display.ptr[4] = 'e';
       mark(&display);
-      *(4000 as *uint) = display.size;
+      *(4000 as *UInt) = display.size;
     }`);
   const port=b.analysis!.ports.get('display')!;
-  assert.equal(b.analysis!.types.get(port.node)!.name,'&10 char');
+  assert.equal(b.analysis!.types.get(port.node)!.name,'&10 Char');
   run();
   assert.equal(cpu.memory_read(4000),10);
   assert.equal(String.fromCharCode(...[0,1,2,3,4,9].map(i=>cpu.text_byte(port.address+i,0))),'abcde!');
-  const prefix='io display: textout = textout(10); fn main(){ ';
+  const prefix='io display: TextOut = textOut(10); fn main(){ ';
   for(const stmt of ['let c = display[0];','let copy = display;'])
     assert.match(compile(prefix+stmt+' }').error!.message,/write only/);
   assert.match(compile(prefix+"display[10] = 'a'; }").error!.message,/bounds/);
@@ -637,28 +637,28 @@ test('field names parse generically and diagnostic spans point at the missing me
   assert.ok(b.ast);
   assert.equal(b.error!.at.start,source.indexOf('missing'));
   assert.equal(b.error!.at.end,b.error!.at.start+7);
-  assert.match(b.error!.message,/Value `src` of type `&char` has no field named `missing`.*size.*ptr/);
-  assert.match(compile('fn main(){ let n=1; let x=n.ptr; }').error!.message,/type `uint` has no field/);
-  assert.match(compile('fn main(){ let p = 10 as *char; let n=p.size; }').error!.message,/type `\*char` has no field/);
-  assert.match(compile('fn main(){ let a = [1,2]; let s: &byte = &a; }').error!.message,/Expected &byte/);
+  assert.match(b.error!.message,/Value `src` of type `&Char` has no field named `missing`.*size.*ptr/);
+  assert.match(compile('fn main(){ let n=1; let x=n.ptr; }').error!.message,/type `UInt` has no field/);
+  assert.match(compile('fn main(){ let p = 10 as *Char; let n=p.size; }').error!.message,/type `\*Char` has no field/);
+  assert.match(compile('fn main(){ let a = [1,2]; let s: &Byte = &a; }').error!.message,/Expected &Byte/);
 });
 
 test('existing field and range upgrades preserve array pointers, literals, comments and assembly',()=>{
-  const legacy = `fn count(s: &char): uint { s.len }
+  const legacy = `fn count(s: &Char): UInt { s.len }
 fn main() {
-  let a: &3 char = "abc";
-  let ptr: *&3 char = &a;
-  let v: &char = &a[1..];
-  let text = "*[char].len";
-  let n = 3 * [1,2][0]; // *[char].len
+  let a: &3 Char = "abc";
+  let ptr: *&3 Char = &a;
+  let v: &Char = &a[1..];
+  let text = "*[Char].len";
+  let n = 3 * [1,2][0]; // *[Char].len
   asm {
-    nop ; *[char].len
+    nop ; *[Char].len
   }
-  *(4000 as *uint) = count(v) + (*ptr).len;
+  *(4000 as *UInt) = count(v) + (*ptr).len;
 }`;
   const migrated=upgradeDeclarations(legacy);
   assert.equal(migrated,legacy.replace('s.len','s.size')
-    .replace('v: &char = &a','v: &char = a').replace('(*ptr).len','(*ptr).size'));
+    .replace('v: &Char = &a','v: &Char = a').replace('(*ptr).len','(*ptr).size'));
   assert.equal(upgradeDeclarations(migrated),migrated);
   assert.match(compile(legacy).error!.message,/no field named `len`/);
   load(migrated);
@@ -667,20 +667,20 @@ fn main() {
 });
 
 test('slice coercions work in reassignment, function returns, nested types and array element addresses',()=>{
-  load(`static word: *char = "Z" as *char;
-    fn borrow(p: *&2 uint): &uint { p }
+  load(`static word: *Char = "Z" as *Char;
+    fn borrow(p: *&2 UInt): &UInt { p }
     fn main(){
       let a = [[12,13],[20,21]];
-      let s: &uint = &a[0];
-      let f: (*&2 uint) -> &uint = borrow;
-      let views: &2 &uint = [s,f(&a[1])];
+      let s: &UInt = &a[0];
+      let f: (*&2 UInt) -> &UInt = borrow;
+      let views: &2 &UInt = [s,f(&a[1])];
       s = &a[1];
       s[0] = 42;
-      let out = 4000 as *uint;
+      let out = 4000 as *UInt;
       out[0] = views[0][0];
       out[1] = views[1][0];
       out[2] = views[1].size;
-      out[3] = *word as uint;
+      out[3] = *word as UInt;
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[12,42,2,90]);
@@ -688,19 +688,19 @@ test('slice coercions work in reassignment, function returns, nested types and a
 
 test('as checks each direct conversion against the directional cast matrix',()=>{
   const allowed: Record<string,string[]> = {
-    bool: ['uint','int','byte'],
-    byte: ['uint','int','char','bool'],
-    char: ['byte','uint','int'],
-    int: ['uint','byte','char','bool'],
-    uint: ['int','byte','char','bool','*uint','*char'],
-    '*uint': ['uint','*uint','*char'],
-    '*char': ['uint','*uint','*char'],
-    '&2 char': ['*char'],
-    '&char': ['*char'],
-    '(uint) -> uint': [],
+    Bool: ['UInt','Int','Byte'],
+    Byte: ['UInt','Int','Char','Bool'],
+    Char: ['Byte','UInt','Int'],
+    Int: ['UInt','Byte','Char','Bool'],
+    UInt: ['Int','Byte','Char','Bool','*UInt','*Char'],
+    '*UInt': ['UInt','*UInt','*Char'],
+    '*Char': ['UInt','*UInt','*Char'],
+    '&2 Char': ['*Char'],
+    '&Char': ['*Char'],
+    '(UInt) -> UInt': [],
   };
   for (const [from,targets] of Object.entries(allowed)) {
-    for (const to of [...Object.keys(allowed),'&byte','()','!']) {
+    for (const to of [...Object.keys(allowed),'&Byte','()','!']) {
       const b=compile('fn probe(v: '+from+') { v as '+to+'; } fn main() {}');
       const context=from+' as '+to;
       if (targets.includes(to)) {
@@ -714,17 +714,17 @@ test('as checks each direct conversion against the directional cast matrix',()=>
 });
 
 test('explicit intermediate casts preserve numeric and symbolic addresses',()=>{
-  load(`static text: *byte = "A" as *char as *byte;
-    static address: uint = true as uint as *uint as uint;
-    static words: &uint = 4000 as *&5 uint;
+  load(`static text: *Byte = "A" as *Char as *Byte;
+    static address: UInt = true as UInt as *UInt as UInt;
+    static words: &UInt = 4000 as *&5 UInt;
     fn main() {
-      let p = true as uint as *uint;
+      let p = true as UInt as *UInt;
       let src = "BC";
-      let bytes = src as *char as *byte;
-      words[0] = p as uint;
+      let bytes = src as *Char as *Byte;
+      words[0] = p as UInt;
       words[1] = address;
-      words[2] = *text as uint;
-      words[3] = bytes[1] as uint;
+      words[2] = *text as UInt;
+      words[3] = bytes[1] as UInt;
       words[4] = words.size;
     }`);
   run();
@@ -733,13 +733,13 @@ test('explicit intermediate casts preserve numeric and symbolic addresses',()=>{
 
 test('invalid casts fail before codegen in local and static initializers',()=>{
   for(const source of [
-    'fn main(){ let x = true as *uint; }',
-    'static p: *uint = true as *uint; fn main() {}',
-    'static p: *byte = "abc" as *byte; fn main() {}',
-    'fn main(){ let x = "abc" as &byte; }',
-    'fn main(){ let x = [1,2] as *byte; }',
-    'fn main(){ let x = () as uint; }',
-    'fn main(){ let x = panic() as uint; }'
+    'fn main(){ let x = true as *UInt; }',
+    'static p: *UInt = true as *UInt; fn main() {}',
+    'static p: *Byte = "abc" as *Byte; fn main() {}',
+    'fn main(){ let x = "abc" as &Byte; }',
+    'fn main(){ let x = [1,2] as *Byte; }',
+    'fn main(){ let x = () as UInt; }',
+    'fn main(){ let x = panic() as UInt; }'
   ]) {
     const b=compile(source);
     assert.match(b.error!.message,/Cannot cast/);
@@ -748,9 +748,9 @@ test('invalid casts fail before codegen in local and static initializers',()=>{
 });
 
 test('nested includes compile in order, with original offsets and one global namespace',()=>{
-  const main = '// @!include(/missing)\n  @!include(/lib/math) // hi\nfn main(){ *(4000 as *uint) = double(21); }';
-  const lib = '@!include(/lib/add.em)\nfn double(x: uint): uint { add(x,x) }';
-  const add = 'fn add(a: uint,b: uint): uint {\n  a+b\n}\n';
+  const main = '// @!include(/missing)\n  @!include(/lib/math) // hi\nfn main(){ *(4000 as *UInt) = double(21); }';
+  const lib = '@!include(/lib/add.em)\nfn double(x: UInt): UInt { add(x,x) }';
+  const add = 'fn add(a: UInt,b: UInt): UInt {\n  a+b\n}\n';
   const files = new Map([['/lib/math',lib],['/lib/add.em',add],['/unused','?']]);
   const b = load(main,files);
   run();
@@ -810,75 +810,75 @@ test('only referenced generic instances are emitted, reuse code and compare with
   const lib = maxSource+'\nfn unused<T>(a: T) { unknown(a); }';
   const b = load(`@!include(/math)
     fn main(){
-      *(4000 as *int) = max<int>(-1, 7);
-      *(4004 as *uint) = max<uint>(0xffffffff, 7);
-      *(4008 as *int) = max<int>(-3, -1);
+      *(4000 as *Int) = max<Int>(-1, 7);
+      *(4004 as *UInt) = max<UInt>(0xffffffff, 7);
+      *(4008 as *Int) = max<Int>(-3, -1);
     }`,new Map([['/math',lib]]));
   run();
   assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)|0),[7,-1,-1]);
-  const a = b.analysis!, signed = a.functions.get('max<int>')!, unsigned = a.functions.get('max<uint>')!;
+  const a = b.analysis!, signed = a.functions.get('max<Int>')!, unsigned = a.functions.get('max<UInt>')!;
   assert.equal(a.functions.size,3);
   assert.equal(a.templates.size,2);
   assert.equal(signed.sites.length,2);
   assert.notEqual(signed.entry,unsigned.entry);
-  assert.equal(signed.type.name,'(int, int) -> int');
-  assert.equal(unsigned.type.name,'(uint, uint) -> uint');
+  assert.equal(signed.type.name,'(Int, Int) -> Int');
+  assert.equal(unsigned.type.name,'(UInt, UInt) -> UInt');
   assert.equal(signed.template!.declared!.name,'T');
   assert.notEqual(signed.node.children[0],unsigned.node.children[0]);
   assert.equal(sourceSpan(b,b.locations[signed.entry]).file,'/math');
   assert.equal(b.assembly!.split('call '+signed.label).length,3);
 });
 test('generic recursion and forwarding resolve to a finite set of concrete functions',()=>{
-  const b = load(`fn main() { *(4000 as *uint) = sum<uint>(5); }
+  const b = load(`fn main() { *(4000 as *UInt) = sum<UInt>(5); }
     fn sum<T>(n: T): T { if n == 0 { 0 } else { n + again<T>(n-1) } }
     fn again<U>(x: U): U { sum<U>(x) }`);
   run();
   assert.equal(cpu.memory_read(4000),15);
   assert.equal(b.analysis!.functions.size,3);
-  assert.equal(b.analysis!.functions.get('sum<uint>')!.sites.length,2);
+  assert.equal(b.analysis!.functions.get('sum<UInt>')!.sites.length,2);
 });
-test('concrete types propagate through arrays, slices, pointers, casts, signatures and sizeof',()=>{
-  load(`static get: (&char) -> char = first<char>;
+test('concrete types propagate through arrays, slices, pointers, casts, signatures and sizeOf',()=>{
+  load(`static get: (&Char) -> Char = first<Char>;
     fn first<T>(a: &T): T { a[0] }
     fn apply<A,B>(value: A, f: (A) -> B): B { f(value) }
     fn id<T>(x: T): T { x }
     fn pair<T>(p: *T): &2 T { let a: &2 T = [*p; 2]; a }
-    fn bytes<T>(): uint { sizeof(&3 T) }
-    fn narrow<T>(n: uint): T { n as T }
+    fn bytes<T>(): UInt { sizeOf(&3 T) }
+    fn narrow<T>(n: UInt): T { n as T }
     fn main() {
-      let x = narrow<byte>(257);
-      let a = id<&2 byte>(pair<byte>(&x));
-      *(4000 as *uint) = a[1] as uint;
-      *(4004 as *uint) = bytes<char>() + bytes<int>();
-      *(4008 as *uint) = apply<&char,char>("hi",get) as uint;
-      let f = id<(uint) -> uint>(id<uint>);
-      *(4012 as *uint) = f(42);
+      let x = narrow<Byte>(257);
+      let a = id<&2 Byte>(pair<Byte>(&x));
+      *(4000 as *UInt) = a[1] as UInt;
+      *(4004 as *UInt) = bytes<Char>() + bytes<Int>();
+      *(4008 as *UInt) = apply<&Char,Char>("hi",get) as UInt;
+      let f = id<(UInt) -> UInt>(id<UInt>);
+      *(4012 as *UInt) = f(42);
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[1,15,104,42]);
 });
 test('generic diagnostics preserve file locations and reject unbounded expansion',()=>{
-  const invalid = compile('@!include(/lib)\nfn main() { max<bool>(true,false); }',new Map([['/lib',maxSource]]));
-  assert.match(invalid.error!.message,/\/lib · Line 1.*max<bool>.*Cannot compare bool/);
+  const invalid = compile('@!include(/lib)\nfn main() { max<Bool>(true,false); }',new Map([['/lib',maxSource]]));
+  assert.match(invalid.error!.message,/\/lib · Line 1.*max<Bool>.*Cannot compare Bool/);
   for (const [src,pattern] of [
     ['fn main<T>(){}',/generic entry point/],
     ['fn f<T,T>(){} fn main(){}',/Duplicate type parameter/],
     ['fn f<T>(){} fn main(){ f(); }',/Specify type arguments/],
     ['fn f<T>(){} fn main(){ f<missing>(); }',/Unknown type argument missing/],
     ['fn f<T>(){} fn main(){ f<>(); }',/Expected a type argument/],
-    ['fn f<T>(){} fn main(){ f<uint,byte>(); }',/expects 1 type argument/],
+    ['fn f<T>(){} fn main(){ f<UInt,Byte>(); }',/expects 1 type argument/],
     ['fn f<T>(){} fn main(){ f<()>(); }',/must have storage/],
-    ['fn f(){} fn main(){ f<uint>(); }',/not a generic function/],
-    ['fn f<T>(x:T){} fn main(){ f<uint>(true); }',/Expected uint, got bool/],
-    ['fn f<T>(){ f<*T>(); } fn main(){ f<uint>(); }',/specialization limit/],
-    ['fn f<T>(){ f<(T,T) -> T>(); } fn main(){ f<uint>(); }',/grows too large/],
-    ['fn f<T>(){ sizeof(&100000 T); } fn main(){ f<uint>(); }',/does not fit/],
+    ['fn f(){} fn main(){ f<UInt>(); }',/not a generic function/],
+    ['fn f<T>(x:T){} fn main(){ f<UInt>(true); }',/Expected UInt, got Bool/],
+    ['fn f<T>(){ f<*T>(); } fn main(){ f<UInt>(); }',/specialization limit/],
+    ['fn f<T>(){ f<(T,T) -> T>(); } fn main(){ f<UInt>(); }',/grows too large/],
+    ['fn f<T>(){ sizeOf(&100000 T); } fn main(){ f<UInt>(); }',/does not fit/],
     ['fn f<T>(){} fn main(){ let x: T = 0; }',/Expected a type/]
   ] as const) assert.match(compile(src).error!.message,pattern,src);
 });
 test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
   load(`fn main(){ let a = 1; let b = 3; let p = &b;
-    if a < b && a < *p && a < (b >> 1) + 1 { *(4000 as *uint) = 7; }
+    if a < b && a < *p && a < (b >> 1) + 1 { *(4000 as *UInt) = 7; }
   }`);
   run();
   assert.equal(cpu.memory_read(4000),7);
@@ -886,8 +886,8 @@ test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
 
 test('named and zero-sized values have concrete layouts and pass by value',()=>{
   const b = load(`struct Flag
-    struct Pair { first: uint, last: byte }
-    struct Data { flag: Flag, pair: Pair, words: &2 uint, next: *Data }
+    struct Pair { first: UInt, last: Byte }
+    struct Data { flag: Flag, pair: Pair, words: &2 UInt, next: *Data }
     fn id<T>(x:T): T { x }
     fn change(d: Data): Data { d.pair.first = d.pair.first + 1; d.words[1] = 22; d }
     fn main(){
@@ -897,10 +897,10 @@ test('named and zero-sized values have concrete layouts and pass by value',()=>{
       let a = change(id<Data>(d));
       let p = &a.pair.last;
       *p = 44;
-      *(4000 as *uint) = sizeof(Flag);
-      *(4004 as *uint) = sizeof(Data);
-      *(4008 as *uint) = d.pair.first + d.words[1];
-      *(4012 as *uint) = a.pair.first + a.words[1] + (a.pair.last as uint);
+      *(4000 as *UInt) = sizeOf(Flag);
+      *(4004 as *UInt) = sizeOf(Data);
+      *(4008 as *UInt) = d.pair.first + d.words[1];
+      *(4012 as *UInt) = a.pair.first + a.words[1] + (a.pair.last as UInt);
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[0,20,19,75]);
@@ -909,24 +909,24 @@ test('named and zero-sized values have concrete layouts and pass by value',()=>{
 test('tuple expressions, typed singletons, generics and arrays of records',()=>{
   load(`fn swap<A,B>(p:(A,B)): (B,A) { (p.1,p.0) }
     fn main() {
-      let one: (int,) = (-3,);
+      let one: (Int,) = (-3,);
       let a = (one.0, 8,);
-      let b = [swap<int,uint>(a); 2];
+      let b = [swap<Int,UInt>(a); 2];
       b[1].0 = 12;
-      *(4000 as *uint) = b[0].0 + b[1].0;
-      *(4004 as *int) = b[1].1;
-      *(4008 as *uint) = (1,2,3,4,5,6,7,8).7;
-      *(4012 as *uint) = (42);
+      *(4000 as *UInt) = b[0].0 + b[1].0;
+      *(4004 as *Int) = b[1].1;
+      *(4008 as *UInt) = (1,2,3,4,5,6,7,8).7;
+      *(4012 as *UInt) = (42);
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)|0),[20,-3,8,42]);
 });
-const choiceDecl = 'enum Choice { none, a(uint), b { b: uint }, both { a: uint, b: uint }, }';
+const choiceDecl = 'enum Choice { none, a(UInt), b { b: UInt }, both { a: UInt, b: UInt }, }';
 test('switch narrows a snapshot, handles every enum payload and returns expressions',()=>{
-  const b = load(`io button: switch = switch(_);
+  const b = load(`io button: Switch = switch(_);
     @!include(/choice)
     static zero: Choice = Choice::none;
-    fn value(choice: Choice): uint {
+    fn value(choice: Choice): UInt {
       let original = &choice;
       switch choice {
         Choice::none -> 0,
@@ -938,24 +938,24 @@ test('switch narrows a snapshot, handles every enum payload and returns expressi
         }
       }
     }
-    fn maybe(c: Choice): uint { switch c { Choice::a -> c.0, _ -> 99 } }
+    fn maybe(c: Choice): UInt { switch c { Choice::a -> c.0, _ -> 99 } }
     fn main() {
       let c = Choice::both { b: 2, a: 3 };
-      *(4000 as *uint) = value(zero) + value(Choice::a(5)) + value(Choice::b { b: 6 }) + value(c);
-      *(4004 as *uint) = maybe(c);
-      *(4008 as *uint) = sizeof(Choice);
+      *(4000 as *UInt) = value(zero) + value(Choice::a(5)) + value(Choice::b { b: 6 }) + value(c);
+      *(4004 as *UInt) = maybe(c);
+      *(4008 as *UInt) = sizeOf(Choice);
     }`,new Map([['/choice',choiceDecl]]));
   run();
   assert.equal(b.analysis!.records.size,1);
   assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)),[16,99,12]);
 });
 test('static aggregate constants pack byte arrays inside word-aligned fields and support forward types',()=>{
-  load(`struct Outer { inner: Inner, letter: char }
+  load(`struct Outer { inner: Inner, letter: Char }
     static outer: Outer = Outer { letter:'Z', inner:Inner { text:"abc", n:45 } };
-    struct Inner { text: &3 char, n: uint }
+    struct Inner { text: &3 Char, n: UInt }
     fn main(){
-      *(4000 as *uint) = outer.inner.text[1] as uint;
-      *(4004 as *uint) = outer.inner.n + (outer.letter as uint);
+      *(4000 as *UInt) = outer.inner.text[1] as UInt;
+      *(4004 as *UInt) = outer.inner.n + (outer.letter as UInt);
     }`);
   run();
   assert.deepEqual([4000,4004].map(n=>cpu.memory_read(n)),[98,135]);
@@ -965,32 +965,32 @@ test('a let initializer sees the old local and shadowing retains distinct storag
     let a = 12;
     let p = &a;
     let a = a + 1;
-    { let a = "banana"; *(4000 as *uint) = a.size; }
-    *(4004 as *uint) = a;
+    { let a = "banana"; *(4000 as *UInt) = a.size; }
+    *(4004 as *UInt) = a;
     let a = "banana";
-    *(4008 as *uint) = *p + a.size;
+    *(4008 as *UInt) = *p + a.size;
   }`);
   run();
   assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)),[6,13,18]);
   const vars = b.analysis!.main.variables.filter(v=>v.node.text==='a');
   assert.equal(vars[0].until,vars[1].from);
   assert.equal(vars[1].until,vars[3].from);
-  assert.match(compile('fn f(x:uint,x:uint){} fn main(){}').error!.message,/Duplicate parameter/);
+  assert.match(compile('fn f(x:UInt,x:UInt){} fn main(){}').error!.message,/Duplicate parameter/);
 });
 test('invalid layouts, fields and switch arms fail before assembly',()=>{
   for (const [source,pattern] of [
     ['struct Bad { x: Bad } fn main(){}',/Recursive value/],
-    ['struct Bad { x:uint,x:byte } fn main(){}',/Duplicate field/],
+    ['struct Bad { x:UInt,x:Byte } fn main(){}',/Duplicate field/],
     ['enum Bad { a, a } fn main(){}',/Duplicate variant/],
-    ['struct A { x:uint } fn main(){ let a = A {}; }',/Missing fields/],
-    ['struct A { x:uint } fn main(){ A {x: false}; }',/Expected uint/],
-    ['struct A(uint) fn main(){}',/named fields/],
+    ['struct A { x:UInt } fn main(){ let a = A {}; }',/Missing fields/],
+    ['struct A { x:UInt } fn main(){ A {x: false}; }',/Expected UInt/],
+    ['struct A(UInt) fn main(){}',/named fields/],
     ['fn main(){ (1,).1; }',/no field/],
     ['fn main(){ (1,2,3,4,5,6,7,8,9); }',/at most 8/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); c.0; }',/narrow/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.0 }; }',/Missing switch arms/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.b, _ -> 0 }; }',/no field/],
-    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> true, _ -> 0 }; }',/Expected bool/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> true, _ -> 0 }; }',/Expected Bool/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { _ -> 0, Choice::a -> 1 }; }',/Unreachable/]
   ] as const) assert.match(compile(source).error!.message,pattern,source);
 });
@@ -1008,29 +1008,29 @@ test('generic records share layouts across nested applications, functions, point
       }
     }
     fn main(){
-      let inner = wrap<uint>(17);
-      let outer:Box<Box<uint>>=wrap<Box<uint>>(inner);
-      let item:Maybe<Box<uint>> = Maybe<Box<uint>>::some(outer.item);
-      *(4000 as *uint) = get<Box<uint>>(item,inner).item;
-      *(4004 as *uint) = sizeof(Box<&3 uint>);
-      *(4008 as *uint) = get<uint>(Maybe<uint>::pair { a:4, b:9 },0);
-      *(4012 as *uint) = sizeof(Marker<int>);
+      let inner = wrap<UInt>(17);
+      let outer:Box<Box<UInt>>=wrap<Box<UInt>>(inner);
+      let item:Maybe<Box<UInt>> = Maybe<Box<UInt>>::some(outer.item);
+      *(4000 as *UInt) = get<Box<UInt>>(item,inner).item;
+      *(4004 as *UInt) = sizeOf(Box<&3 UInt>);
+      *(4008 as *UInt) = get<UInt>(Maybe<UInt>::pair { a:4, b:9 },0);
+      *(4012 as *UInt) = sizeOf(Marker<Int>);
     }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[17,12,9,0]);
-  assert.ok(b.analysis!.functions.has('wrap<Box<uint>>'));
+  assert.ok(b.analysis!.functions.has('wrap<Box<UInt>>'));
   for (const [source,pattern] of [
     ['struct X<T>{ a:T } fn main(){ let x:X = X {a:0}; }',/expects 1/],
-    ['struct X<T>{ a:T } fn main(){ X<uint>{a:true}; }',/Expected uint/],
-    ['struct X<T>{ a:X<T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
-    ['struct X<T>{ a:X<*T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
+    ['struct X<T>{ a:T } fn main(){ X<UInt>{a:true}; }',/Expected UInt/],
+    ['struct X<T>{ a:X<T> } fn main(){ sizeOf(X<UInt>); }',/Recursive/],
+    ['struct X<T>{ a:X<*T> } fn main(){ sizeOf(X<UInt>); }',/Recursive/],
   ] as const) assert.match(compile(source).error!.message,pattern);
 });
 
 test('byte allocations and both generic method forms operate on the original receiver',()=>{
   const b=load(`struct Vec<T> {
   elements: &T,
-  size: uint,
+  size: UInt,
 }
 
 impl Vec<T> {
@@ -1047,24 +1047,24 @@ impl Vec<T> {
 fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
-  let v = Vec<byte>::new(alloc(2));
+  let v = Vec<Byte>::new(alloc(2));
   defer v.free();
   v.elements[0] = 12;
   v.elements[1] = 30;
-  *(4000 as *uint) = (v.first() + v.last()) as uint;
+  *(4000 as *UInt) = (v.first() + v.last()) as UInt;
 }
 `);
   run();
   assert.equal(cpu.memory_read(4000),42);
-  assert.ok(b.analysis!.functions.has('Vec<byte>::free'));
-  assert.ok(b.analysis!.functions.has('Vec<byte>::last'));
+  assert.ok(b.analysis!.functions.has('Vec<Byte>::free'));
+  assert.ok(b.analysis!.functions.has('Vec<Byte>::last'));
 });
 
 test('defer preserves results and runs in reverse order on all normal exits',()=>{
   load(`
-struct Item { x:uint }
-fn Item.set(self,x:uint){ self.x=x; }
-fn append(n:uint){ *(8000 as *uint) = *(8000 as *uint)*10+n; }
+struct Item { x:UInt }
+fn Item.set(self,x:UInt){ self.x=x; }
+fn append(n:UInt){ *(8000 as *UInt) = *(8000 as *UInt)*10+n; }
 fn value():Item {
   let v=Item{x:12};
   defer append(4);
@@ -1080,7 +1080,7 @@ fn main(){
     break;
   }
   let x=value();
-  *(8004 as *uint)=x.x;
+  *(8004 as *UInt)=x.x;
   let a=6;
   defer append(a);
   let a=5;
@@ -1092,13 +1092,13 @@ fn main(){
 });
 
 test('only byte allocation is built in, and null is an ordinary name',()=>{
-  assert.match(compile('fn main(){alloc<uint>(1);}').error!.message,/not a generic function/);
-  assert.match(compile('fn main(){let p:*uint=null;}').error!.message,/Unknown variable null/);
+  assert.match(compile('fn main(){alloc<UInt>(1);}').error!.message,/not a generic function/);
+  assert.match(compile('fn main(){let p:*UInt=null;}').error!.message,/Unknown variable null/);
   assert.match(compile('fn alloc(){} fn main(){}').error!.message,/reserved/);
-  load('fn null():uint{42} fn main(){*(4000 as *uint)=null();}');
+  load('fn null():UInt{42} fn main(){*(4000 as *UInt)=null();}');
   run();
   assert.equal(cpu.memory_read(4000),42);
-  const failed=load('fn main(){free(0 as *byte);}');
+  const failed=load('fn main(){free(0 as *Byte);}');
   let status=1;
   for(let i=0;i<500 && status===1;i++) status=cpu.step();
   assert.equal(status,12);
@@ -1106,53 +1106,53 @@ test('only byte allocation is built in, and null is an ordinary name',()=>{
 });
 
 test('an included generic alloc can call the byte allocator',()=>{
-  const lib='fn alloc<T>(n:uint): &byte { alloc(n + 1) }';
-  load('@!include(/mem)\nfn main(){let f=alloc<uint>; let b=f(3); defer free(b); *(4000 as *uint)=b.size;}',new Map([['/mem',lib]]));
+  const lib='fn alloc<T>(n:UInt): &Byte { alloc(n + 1) }';
+  load('@!include(/mem)\nfn main(){let f=alloc<UInt>; let b=f(3); defer free(b); *(4000 as *UInt)=b.size;}',new Map([['/mem',lib]]));
   run();
   assert.equal(cpu.memory_read(4000),4);
 });
 
 test('reject concrete impls and invalid cleanup or receiver signatures',()=>{
   for(const src of [
-    'struct V<T> impl V<uint>{fn f(self){}} fn main(){}',
+    'struct V<T> impl V<UInt>{fn f(self){}} fn main(){}',
     'struct V<T> impl V{fn f(self){}} fn main(){}',
-    'struct V impl V {fn f(x:uint,self){}} fn main(){}',
-    'struct V impl V {fn f(self:uint){}} fn main(){}',
+    'struct V impl V {fn f(x:UInt,self){}} fn main(){}',
+    'struct V impl V {fn f(self:UInt){}} fn main(){}',
     'struct V impl V {fn new():Self{Self}} fn main(){let v=V; v.new();}',
     'fn main(){defer 1;}',
-    'fn f(n:uint){} fn main(){defer f({return;});}',
+    'fn f(n:UInt){} fn main(){defer f({return;});}',
   ]) assert.ok(compile(src).error,src);
 });
 
 
 test('qualified and dot calls have the same receiver address, code and effects',()=>{
-  const common=`struct Vec<T>{ value:T, count:uint }
+  const common=`struct Vec<T>{ value:T, count:UInt }
     impl Vec<T>{
       fn new(x:T):Self{Self{value:x,count:0}}
       fn first(self):T {self.value}
     }
-    fn Vec<T>.update(self, n:T, i:uint, j:uint){self.value=n; self.count=i+j;}
+    fn Vec<T>.update(self, n:T, i:UInt, j:UInt){self.value=n; self.count=i+j;}
     fn main(){
-      let v=Vec<uint>::new(1);
+      let v=Vec<UInt>::new(1);
       v.update(23,10,32);
-      *(4000 as *uint) = v.first();
-      *(4004 as *uint) = v.count;
+      *(4000 as *UInt) = v.first();
+      *(4004 as *UInt) = v.count;
     }`;
   const dot=load(common);
   run();
-  const qualified=load(common.replace('v.update(', 'Vec<uint>::update(v,').replace('v.first()', 'Vec<uint>::first(v)'));
+  const qualified=load(common.replace('v.update(', 'Vec<UInt>::update(v,').replace('v.first()', 'Vec<UInt>::first(v)'));
   assert.deepEqual(qualified.program!.words,dot.program!.words);
   run();
   assert.equal(cpu.memory_read(4000),23);
   assert.equal(cpu.memory_read(4004),42);
-  assert.match(compile(common.replace('v.first()', 'Vec<int>::first(v)')).error!.message,/Expected/);
+  assert.match(compile(common.replace('v.first()', 'Vec<Int>::first(v)')).error!.message,/Expected/);
   assert.ok(compile('struct S fn S.other(x:*S){} fn main(){ let s=S; S::other(s); }').error);
 });
 
 test('pointer receivers and Self keep their declared type in nested method calls',()=>{
-  load(`struct Counter { value:uint }
+  load(`struct Counter { value:UInt }
     impl Counter {
-      fn add(self,n:uint) { self.value=self.value+n; }
+      fn add(self,n:UInt) { self.value=self.value+n; }
       fn bump(self){Self::add(self,1); self.add(1);}
     }
     fn main(){
@@ -1160,7 +1160,7 @@ test('pointer receivers and Self keep their declared type in nested method calls
       let p=&c;
       p.bump();
       Counter::bump(c);
-      *(4000 as *uint)=p.value;
+      *(4000 as *UInt)=p.value;
     }`);
   run();
   assert.equal(cpu.memory_read(4000),8);
@@ -1168,11 +1168,11 @@ test('pointer receivers and Self keep their declared type in nested method calls
 
 test('shared dependencies expand once in either order with original source locations',()=>{
   const files = new Map([
-    ['/std/mem','fn mem(): uint { 21 }'],
-    ['/std/string','@!include(/std/mem)\nfn string(): uint { mem() }'],
+    ['/std/mem','fn mem(): UInt { 21 }'],
+    ['/std/string','@!include(/std/mem)\nfn string(): UInt { mem() }'],
   ]);
   for (const paths of [['/std/mem','/std/string'],['/std/string','/std/mem']]) {
-    const main = paths.map(p=>'@!include('+p+')\n').join('')+'fn main(){ *(4000 as *uint) = string() + mem(); }';
+    const main = paths.map(p=>'@!include('+p+')\n').join('')+'fn main(){ *(4000 as *UInt) = string() + mem(); }';
     const b = load(main,files);
     run();
     assert.equal(cpu.memory_read(4000),42);
@@ -1213,9 +1213,9 @@ test('includes between declarations ignore delimiters in strings, comments and a
     '}',
     'struct Flag<T>',
     '  @!include(/lib)',
-    'fn main(){ *(4000 as *uint) = answer(); }',
+    'fn main(){ *(4000 as *UInt) = answer(); }',
   ].join('\n');
-  const b = load(main,new Map([['/lib','fn answer():uint { 42 }']]));
+  const b = load(main,new Map([['/lib','fn answer():UInt { 42 }']]));
   run();
   assert.equal(cpu.memory_read(4000),42);
   assert.equal(sourceSpan(b,b.analysis!.main.node).line,8);
@@ -1232,14 +1232,14 @@ function sourceStep(mode: StepMode, build: ReturnType<typeof load>) {
 
 test('line stepping skips nested calls, enters indirect calls and returns to the caller',()=>{
   const source = [
-    'asm fn raw(x:uint):uint { ret }',
-    'fn twice(x:uint):uint {',
+    'asm fn raw(x:UInt):UInt { ret }',
+    'fn twice(x:UInt):UInt {',
     '  raw(x+x)',
     '}',
     'fn main(){',
     '  let f = twice;',
     '  let x = f(21);',
-    '  *(4000 as *uint) = x;',
+    '  *(4000 as *UInt) = x;',
     '}',
   ].join('\n');
   const start = ()=>{
@@ -1272,7 +1272,7 @@ test('line stepping skips nested calls, enters indirect calls and returns to the
 });
 
 test('same-line recursion steps out exactly one frame',()=>{
-  const b=load('fn recurse(n:uint):uint { if n==0 {1} else { recurse(n-1) } }\nfn main(){\n let x=recurse(3);\n}');
+  const b=load('fn recurse(n:UInt):UInt { if n==0 {1} else { recurse(n-1) } }\nfn main(){\n let x=recurse(3);\n}');
   assert.equal(sourceStep('over',b),3);
   assert.equal(sourceStep('into',b),1);
   assert.equal(sourceStep('into',b),1);
@@ -1284,8 +1284,8 @@ test('same-line recursion steps out exactly one frame',()=>{
 });
 
 test('five equivalent method lambda forms, mutation through a pointer and ordinary loop conditions', () => {
-  const b = load(`struct String { chars: &char }
-fn String.foreach(self, action: (*char) -> ()) {
+  const b = load(`struct String { chars: &Char }
+fn String.foreach(self, action: (*Char) -> ()) {
   let idx = 0;
   while idx < self.chars.size {
     action(self.chars.ptr + idx);
@@ -1294,11 +1294,11 @@ fn String.foreach(self, action: (*char) -> ()) {
 }
 fn main() {
   let str = String { chars: "ab" };
-  str.foreach({ c: *char -> *c = 'a' });
-  str.foreach() { c: *char -> *c = 'b' }
-  str.foreach { c: *char -> *c = 'c' }
+  str.foreach({ c: *Char -> *c = 'a' });
+  str.foreach() { c: *Char -> *c = 'b' }
+  str.foreach { c: *Char -> *c = 'c' }
   str.foreach { c -> *c = 'd' }
-  str.foreach { *it = ((*it as uint) + 1) as char }
+  str.foreach { *it = ((*it as UInt) + 1) as Char }
   if str.chars[1] != 'e' { panic(); }
 }`);
   const lambdas = [...b.analysis!.functions.values()].filter(fn=>fn.node.kind==='Lambda');
@@ -1309,16 +1309,16 @@ fn main() {
 
 test('contextual parameters, generic callbacks, explicit returns and trailing calls with arguments', () => {
   load(`fn apply<T>(x: T, f: (T) -> T): T { f(x) }
-fn choose(f: (uint, uint) -> bool): bool { f(4, 9) }
+fn choose(f: (UInt, UInt) -> Bool): Bool { f(4, 9) }
 fn main() {
-  let add = { a: uint, b: uint -> a + b };
-  let pred: (uint) -> bool = { it > 2 };
-  let f = { x: uint -> if x == 0 { return 7; } x };
-  let n = apply<uint>(add(2, 3)) { x -> x * 2 };
-  let m = apply<uint>(n, { it + 1 });
+  let add = { a: UInt, b: UInt -> a + b };
+  let pred: (UInt) -> Bool = { it > 2 };
+  let f = { x: UInt -> if x == 0 { return 7; } x };
+  let n = apply<UInt>(add(2, 3)) { x -> x * 2 };
+  let m = apply<UInt>(n, { it + 1 });
   if pred(m) {
-    if (choose { a, b: uint -> a < b }) {
-      *(24000 as *uint) = m + f(0);
+    if (choose { a, b: UInt -> a < b }) {
+      *(24000 as *UInt) = m + f(0);
     }
   }
 }`);
@@ -1327,30 +1327,30 @@ fn main() {
 });
 
 test('lambda frames support generics, statics, zero arguments, locals, defers and returned pointers', () => {
-  load(`static inc: (uint) -> uint = { it + 1 };
-static counter: uint = 0;
+  load(`static inc: (UInt) -> UInt = { it + 1 };
+static counter: UInt = 0;
 fn bump() { counter = inc(counter); }
 fn identity<T>(): (T) -> T { { value: T -> let copy = value; copy } }
-fn run(f: () -> uint): uint { f() }
+fn run(f: () -> UInt): UInt { f() }
 fn main() {
-  let a = identity<uint>();
-  let b = identity<byte>();
+  let a = identity<UInt>();
+  let b = identity<Byte>();
   let outer = { -> 4 };
   let result = run { defer bump(); return 8; };
   let block = { let n = 1; n + 2 };
-  *(24000 as *uint) = a(result) + outer() + counter + block + (b(5) as uint);
+  *(24000 as *UInt) = a(result) + outer() + counter + block + (b(5) as UInt);
 }`);
   run();
   assert.equal(cpu.memory_read(24000),21);
 });
 
 test('implicit lambdas in deferred arguments and nested return types keep distinct scopes', () => {
-  load(`fn invoke(f: (uint) -> ()) { f(3); }
+  load(`fn invoke(f: (UInt) -> ()) { f(3); }
 fn main() {
-  let factory: () -> (uint) -> uint = { { it + 2 } };
+  let factory: () -> (UInt) -> UInt = { { it + 2 } };
   let f = factory();
-  *(24000 as *uint) = f(5);
-  defer invoke({ *(24000 as *uint) = *(24000 as *uint) + it; return; });
+  *(24000 as *UInt) = f(5);
+  defer invoke({ *(24000 as *UInt) = *(24000 as *UInt) + it; return; });
 }`);
   run();
   assert.equal(cpu.memory_read(24000),10);
@@ -1359,17 +1359,17 @@ fn main() {
 test('lambda diagnostics and scope boundaries', () => {
   for (const [body,reason] of [
     ['let f = { x -> x };', /Cannot infer type/],
-    ['let n = 4; let f: (uint) -> uint = { it + n };', /cannot capture local n/],
-    ['let f: (uint, uint) -> uint = { it };', /Implicit it/],
-    ['let f: (uint) -> uint = { -> 1 };', /Expected 1 lambda parameter/],
-    ['let f: (uint) -> bool = { it + 1 };', /Expected bool/],
-    ['let f: (uint) -> uint = { x: byte -> x };', /Expected uint/],
-    ['let f = { x: uint -> if x == 0 { return true; } x };', /Expected bool/],
+    ['let n = 4; let f: (UInt) -> UInt = { it + n };', /cannot capture local n/],
+    ['let f: (UInt, UInt) -> UInt = { it };', /Implicit it/],
+    ['let f: (UInt) -> UInt = { -> 1 };', /Expected 1 lambda parameter/],
+    ['let f: (UInt) -> Bool = { it + 1 };', /Expected Bool/],
+    ['let f: (UInt) -> UInt = { x: Byte -> x };', /Expected UInt/],
+    ['let f = { x: UInt -> if x == 0 { return true; } x };', /Expected Bool/],
     ['while true { let f = { -> break; }; }', /outside a loop/],
-    ['let x = 2; let f = { x: uint, x: uint -> x };', /Duplicate parameter/],
+    ['let x = 2; let f = { x: UInt, x: UInt -> x };', /Duplicate parameter/],
     ['other { 2 };', /final function pointer/],
   ] as const) {
-    const r = compile('fn other(n: uint) {} fn main() { '+body+' }');
+    const r = compile('fn other(n: UInt) {} fn main() { '+body+' }');
     assert.match(r.error?.message ?? '',reason,body);
   }
 });
@@ -1377,12 +1377,12 @@ test('lambda diagnostics and scope boundaries', () => {
 test('repo aliases follow the declaring repository, local roots and canonical include guards',()=>{
   const a='https://example.org/first.git', b='https://example.net/second.git';
   const files = new Map([
-    ['/mem','fn local():uint { 100 }'],
-    [a+'#/mem','fn first():uint { 20 }'],
-    [b+'#/mem','fn second():uint { 3 }'],
+    ['/mem','fn local():UInt { 100 }'],
+    [a+'#/mem','fn first():UInt { 20 }'],
+    [b+'#/mem','fn second():UInt { 3 }'],
     [a+'#/api','@!repo(lib, '+b+')\n@!include(/mem)\n@!include(lib/mem)']
   ]);
-  const body = '@!include(/mem)\n@!repo(lib, '+a+')\n@!repo(lib, '+a+')\n@!repo(alias, '+a+')\n@!include(lib/api)\n@!include(alias/mem)\nfn main(){ *(24000 as *uint)=local()+first()+second(); }';
+  const body = '@!include(/mem)\n@!repo(lib, '+a+')\n@!repo(lib, '+a+')\n@!repo(alias, '+a+')\n@!include(lib/api)\n@!include(alias/mem)\nfn main(){ *(24000 as *UInt)=local()+first()+second(); }';
   const result = load(body,files);
   run();
   assert.equal(cpu.memory_read(24000),123);
@@ -1391,7 +1391,7 @@ test('repo aliases follow the declaring repository, local roots and canonical in
   assert.equal(compile(body,new Map([['/mem','']])).missing,a+'#/api');
   files.set(b+'#/mem','@!repo(back, '+a+')\n@!include(back/api)');
   assert.match(compile(body,files).error!.message,/Include cycle/);
-  files.set(b+'#/mem','fn second():uint { missing }');
+  files.set(b+'#/mem','fn second():UInt { missing }');
   assert.equal(compile(body,files).error!.at.file,b+'#/mem');
 });
 
@@ -1411,36 +1411,36 @@ test('inferred functions share specializations with explicit calls and use numer
     fn identity<T>(x:T):T {x}
     fn zero<T>():T {0}
     fn main(){
-      let small:byte = 6;
+      let small:Byte = 6;
       let n=max(3,small);
       let neg=max(3,-2);
-      let s:int=max(1,8);
-      let v:byte=zero();
-      let p:(uint)->uint=identity;
-      *(4000 as *uint)=p(identity(40))+identity<uint>(2);
-      *(4004 as *uint)=(n as uint)+(neg as uint)+(s as uint)+(v as uint);
+      let s:Int=max(1,8);
+      let v:Byte=zero();
+      let p:(UInt)->UInt=identity;
+      *(4000 as *UInt)=p(identity(40))+identity<UInt>(2);
+      *(4004 as *UInt)=(n as UInt)+(neg as UInt)+(s as UInt)+(v as UInt);
     }`);
   run();
   assert.deepEqual([4000,4004].map(x=>cpu.memory_read(x)),[42,17]);
   const f=b.analysis!.functions;
-  assert.equal(f.get('identity<uint>')!.sites.length,3);
-  assert.equal(f.get('max<int>')!.sites.length,2);
-  assert.ok(f.has('max<byte>') && f.has('zero<byte>'));
+  assert.equal(f.get('identity<UInt>')!.sites.length,3);
+  assert.equal(f.get('max<Int>')!.sites.length,2);
+  assert.ok(f.has('max<Byte>') && f.has('zero<Byte>'));
 });
 
 test('generic inference checks arguments once, independently of runtime order',()=>{
-  const b=load(`static calls:uint=0;
-    fn record(x:uint):uint {calls=calls*10+x; x}
+  const b=load(`static calls:UInt=0;
+    fn record(x:UInt):UInt {calls=calls*10+x; x}
     fn left<T>(x:T,y:T):T { x }
     fn apply<A,B>(v:A,f:(A)->B):B { f(v) }
     fn main(){
       let n = left(apply(record(1)){ it+1 },record(2));
-      *(4000 as *uint)=calls*10+n;
+      *(4000 as *UInt)=calls*10+n;
     }`);
   run();
   assert.equal(cpu.memory_read(4000),122);
   assert.equal([...b.analysis!.functions.values()].filter(f=>f.node.kind==='Lambda').length,1);
-  assert.equal(b.analysis!.functions.get('apply<uint, uint>')!.sites.length,1);
+  assert.equal(b.analysis!.functions.get('apply<UInt, UInt>')!.sites.length,1);
 });
 
 test('generic callbacks, implicit it, typed lambdas and generic function references',()=>{
@@ -1449,13 +1449,13 @@ test('generic callbacks, implicit it, typed lambdas and generic function referen
     fn reverse<A,B>(f:(A)->B,v:A):B { f(v) }
     fn main(){
       let n=apply(3){ it>1 };
-      let v=apply(8){ a:byte -> a as uint };
+      let v=apply(8){ a:Byte -> a as UInt };
       let c=reverse({ x -> x+1 },v);
-      *(4000 as *uint)=apply(c,id)+(n as uint);
+      *(4000 as *UInt)=apply(c,id)+(n as UInt);
     }`);
   run();
   assert.equal(cpu.memory_read(4000),10);
-  for (const name of ['apply<uint, bool>','apply<byte, uint>','reverse<uint, uint>','id<uint>'])
+  for (const name of ['apply<UInt, Bool>','apply<Byte, UInt>','reverse<UInt, UInt>','id<UInt>'])
     assert.ok(b.analysis!.functions.has(name),name);
 });
 
@@ -1475,15 +1475,15 @@ test('infer generic records and associated functions inside another specializati
       let b=Box::new(Box {item:12});
       let c=wrap(b);
       let d=Box::get(c);
-      let none:Maybe<uint>=Maybe::none;
-      let marker:Flag<bool>=Flag;
+      let none:Maybe<UInt>=Maybe::none;
+      let marker:Flag<Bool>=Flag;
       let m=Maybe::pair {y:d.get().item,x:1};
-      *(4000 as *uint)=read(none,3)+read(m,1)+read(Maybe::some(4),9);
+      *(4000 as *UInt)=read(none,3)+read(m,1)+read(Maybe::some(4),9);
     }`);
   run();
   assert.equal(cpu.memory_read(4000),19);
-  assert.ok(b.analysis!.functions.has('Box<Box<uint>>::new'));
-  assert.ok(b.analysis!.functions.has('wrap<Box<Box<uint>>>'));
+  assert.ok(b.analysis!.functions.has('Box<Box<UInt>>::new'));
+  assert.ok(b.analysis!.functions.has('wrap<Box<Box<UInt>>>'));
 });
 
 test('infer array, tuple, pointer and slice types with the existing array borrow conversion',()=>{
@@ -1494,23 +1494,23 @@ test('infer array, tuple, pointer and slice types with the existing array borrow
       let a=[10,11];
       let v=head(&a);
       let t=select((true,&v));
-      *(4000 as *uint)=t+first(a)+(head("A") as uint);
+      *(4000 as *UInt)=t+first(a)+(head("A") as UInt);
     }`);
   run();
   assert.equal(cpu.memory_read(4000),85);
-  assert.ok(b.analysis!.functions.has('select<bool, uint>'));
+  assert.ok(b.analysis!.functions.has('select<Bool, UInt>'));
 });
 
 test('inference errors at the call site, and concrete type annotations remain required',()=>{
   for(const [src,re] of [
-    ['fn f<T>():uint { sizeof(T) } fn main(){f();}',/Cannot infer T.*f<T>/],
+    ['fn f<T>():UInt { sizeOf(T) } fn main(){f();}',/Cannot infer T.*f<T>/],
     ['fn id<T>(x:T):T{x} fn main(){let f=id;}',/Cannot infer T/],
     ['enum E<T>{none} fn main(){let a=E::none;}',/Cannot infer T/],
     ['fn dup<T>(x:(T,T)){} fn main(){dup((true,1));}',/Conflicting types for T/],
-    ['fn f<T>(x:T,y:T){} fn main(){f(true,1);}',/Expected bool, got uint/],
+    ['fn f<T>(x:T,y:T){} fn main(){f(true,1);}',/Expected Bool, got UInt/],
     ['fn f<T>(x:T){} fn main(){f();}',/expects 1/],
     ['struct Box<T>{v:T} fn main(){let b:Box = Box {v:0};}',/expects 1/],
-    ['fn f<T>(x:T):T{x} fn main(){let a:byte=f(256);}',/out of range/],
+    ['fn f<T>(x:T):T{x} fn main(){let a:Byte=f(256);}',/out of range/],
   ] as const) assert.match(compile(src).error?.message ?? '',re,src);
   const err=compile('@!include(/lib)\nfn main(){}',new Map([['/lib','fn empty<T>(){}\nfn g(){empty();}']])).error!;
   assert.match(err.message,/\/lib · Line 2.*Cannot infer T/);
@@ -1520,13 +1520,13 @@ test('sequence type syntax is separate from address expressions and array litera
   for(const [statement, message] of [
     ['let bad = &3;', /addressable value/],
     ['let bad: &3 = [0;3];', /Expected a type/],
-    ['let bad: &0 byte = [0];', /Array length/],
-    ['sizeof(&3 ());', /element type with storage/],
-    ['let old: [uint; 2] = [1,2];', /Fixed arrays use &5 T/],
-    ['let old: &[char] = "ab";', /Slice types use &T/],
-    ['let bad: &3 uint = [1,2];', /Expected &3 uint, got &2 uint/],
+    ['let bad: &0 Byte = [0];', /Array length/],
+    ['sizeOf(&3 ());', /element type with storage/],
+    ['let old: [UInt; 2] = [1,2];', /Fixed arrays use &5 T/],
+    ['let old: &[Char] = "ab";', /Slice types use &T/],
+    ['let bad: &3 UInt = [1,2];', /Expected &3 UInt, got &2 UInt/],
   ] as const) assert.match(compile('fn main(){'+statement+'}').error?.message ?? '',message,statement);
-  load('fn main(){let p: *&3 uint = &[7;3]; let x: &uint = p; *(4000 as *uint) = x[1];}');
+  load('fn main(){let p: *&3 UInt = &[7;3]; let x: &UInt = p; *(4000 as *UInt) = x[1];}');
   run();
   assert.equal(cpu.memory_read(4000),7);
 });
@@ -1534,25 +1534,25 @@ test('sequence type syntax is separate from address expressions and array litera
 test('inline parents, grouped imports, qualified records, generic methods and two file layouts',()=>{
   const src=`mod moduleA {
     mod module1;
-    struct SomeType { n: uint }
+    struct SomeType { n: UInt }
     fn id<T>(x:T):T{x}
   }
   use moduleA::{module1::{SomeType1, read as get}, SomeType};
   fn main(){
     let x=SomeType {n:20};
     let y=SomeType1::new(moduleA::id(22));
-    *(4000 as *uint)=get(x)+y.read();
+    *(4000 as *UInt)=get(x)+y.read();
   }`;
   const child=`use super::SomeType;
     struct SomeType1<T> { n:T }
     impl SomeType1<T> {fn new(n:T):Self{ Self{n} } fn read(self):T{self.n}}
-    fn read(v:SomeType):uint{v.n}`;
+    fn read(v:SomeType):UInt{v.n}`;
   for (const path of ['/moduleA/module1.mbr','/moduleA/module1.ember','/moduleA/module1/mod.mbr','/moduleA/module1/mod.ember']){
     const b=load(src,new Map([[path,child]]));
     assert.deepEqual([...b.included],[path]);
     assert.equal(sourceSpan(b,b.analysis!.functions.get('moduleA::module1::read')!.node).file,path);
-    assert.ok(b.analysis!.functions.has('moduleA::module1::SomeType1<uint>::read'));
-    assert.ok(b.analysis!.functions.has('moduleA::id<uint>'));
+    assert.ok(b.analysis!.functions.has('moduleA::module1::SomeType1<UInt>::read'));
+    assert.ok(b.analysis!.functions.has('moduleA::id<UInt>'));
     run();
     assert.equal(cpu.memory_read(4000),42);
   }
@@ -1560,43 +1560,43 @@ test('inline parents, grouped imports, qualified records, generic methods and tw
 
 test('namespaces isolate records and mutable statics and honor local shadowing',()=>{
   load(`mod a {
-    static x:uint=19;
-    struct Box{n:uint}
+    static x:UInt=19;
+    struct Box{n:UInt}
     fn read():Box{ x=x+1; Box { n:x } }
   }
   mod b {
     use crate::a::read as first;
-    static x:uint=21;
-    struct Box{n:uint}
+    static x:UInt=21;
+    struct Box{n:UInt}
     fn read():Box{ Box{n:x+first().n} }
   }
   use b::*;
-  fn one():uint{1}
+  fn one():UInt{1}
   fn main(){
     let one=0;
     let f=read;
     let read=1;
     let b:Box=f();
-    *(4000 as *uint)=b.n+crate::one()+one;
-    *(4004 as *uint)=a::x+x+read;
+    *(4000 as *UInt)=b.n+crate::one()+one;
+    *(4004 as *UInt)=a::x+x+read;
   }`);
   run();
   assert.deepEqual([4000,4004].map(p=>cpu.memory_read(p)),[42,42]);
 });
 
 test('external module dependencies and library roots have their own crate and cannot declare IO',()=>{
-  const files=new Map([['/lib.ember','mod mem; use mem::read; fn value():uint{41}'],
-    ['/mem/mod.mbr','fn read():uint{crate::value()+1}']]);
+  const files=new Map([['/lib.ember','mod mem; use mem::read; fn value():UInt{41}'],
+    ['/mem/mod.mbr','fn read():UInt{crate::value()+1}']]);
   const checked=compile('',files);
   assert.ifError(checked.error);
   assert.equal(checked.library,'/lib.ember');
   assert.equal(checked.program,undefined);
   assert.ok(checked.analysis!.functions.has('mem::read'));
-  const src='use lib::read; fn value():uint{0} fn main(){ *(4000 as *uint)=read(); }';
+  const src='use lib::read; fn value():UInt{0} fn main(){ *(4000 as *UInt)=read(); }';
   load(src,files);
   run();
   assert.equal(cpu.memory_read(4000),42);
-  files.set('/mem/mod.mbr','// device\nio lamp1: lamp;\nfn read():uint{0}');
+  files.set('/mem/mod.mbr','// device\nio lamp1: Lamp;\nfn read():UInt{0}');
   for(const root of ['',src]){
     const error=compile(root,files).error!;
     assert.equal(error.at.file,'/mem/mod.mbr');
@@ -1628,14 +1628,14 @@ test('module diagnostics reject missing, duplicate, ambiguous and leaked names',
 });
 
 test('qualified enum arms, module handlers and imports work in the expression inspector',()=>{
-  const src=`io key: switch = switch(driver::handler);
+  const src=`io key: Switch = switch(driver::handler);
     mod driver {
       enum Choice<T> {none, one(T)}
       fn handler(){}
-      fn answer():Choice<uint>{Choice::one(42)}
+      fn answer():Choice<UInt>{Choice::one(42)}
     }
     use driver::answer;
-    fn main(){ let item=answer(); *(4000 as *uint)=switch item {
+    fn main(){ let item=answer(); *(4000 as *UInt)=switch item {
         driver::Choice::one -> item.0, driver::Choice::none -> 0
     }; }`;
   load(src);
@@ -1645,40 +1645,47 @@ test('qualified enum arms, module handlers and imports work in the expression in
   assert.ok(compile(src,new Map(),'driver::answer()').program);
 });
 
-test('library heap spans aligned RAM after all statics without a runtime allocator',()=>{
-  const lib='static heap: &byte; fn alloc(n:uint):&byte {heap[..n]}';
-  const build=load(`io display:textout=textout(3);
-    use lib::{heap,alloc};
-    static n:uint=23;
+test('heap() is a function returning all aligned storage after the program image',()=>{
+  const lib='fn alloc(n:UInt):&Byte {heap()[..n]}';
+  const build=load(`io display:TextOut=textOut(3);
+    use lib::alloc;
+    static n:UInt=23;
+    static getHeap: () -> &Byte = heap;
     fn main(){
       let b=alloc(1);
-      b[0]=n as byte;
-      heap[heap.size-1]=42;
+      b[0]=n as Byte;
+      let all=getHeap();
+      all[heap().size-1]=42;
       display[0]='A';
     }`,new Map([['/lib.mbr',lib]]));
-  const p=build.program!;
-  const base=p.words.length*4;
-  const descriptor=p.symbols.get(build.analysis!.globalLabels.get('lib::heap')!.toUpperCase())!;
-  assert.equal(descriptor,base-8);
-  assert.equal(cpu.memory_read(descriptor),base);
-  assert.equal(cpu.memory_read(descriptor+4),126972-base);
-  assert.doesNotMatch(build.assembly!,/^__(alloc|free|heap):/m);
+  const base=build.program!.words.length*4;
+  assert.doesNotMatch(build.assembly!,/^__(alloc|free):/m);
   run();
   assert.equal(cpu.memory_byte(base),23);
   assert.equal(cpu.memory_byte(126971),42);
   assert.equal(cpu.text_byte(126973,0),65);
 });
 
-test('a linked heap has one owner and cannot overlap the legacy allocator',()=>{
+test('heap() takes no arguments and cannot share RAM with the built-in allocator',()=>{
   for(const [source,re] of [
-    ['static heap:&uint; fn main(){}',/static heap: &byte/],
-    ['static other:&byte; fn main(){}',/Expected =/],
-    ['mod a{static heap:&byte;} mod b{static heap:&byte;} fn main(){}',/Only one/],
-    ['static heap:&byte; fn main(){alloc(1);}',/Import its alloc/],
-    ['static heap:&byte; fn main(){free(heap);}',/Import its free/],
-    ['static heap:&byte; fn main(){let f=alloc;}',/Import its alloc/]
+    ['static heap:&Byte; fn main(){}',/Expected =/],
+    ['fn main(){heap(1);}',/argument|Expected 0/],
+    ['fn main(){heap<Byte>();}',/not a generic/],
+    ['fn main(){heap();alloc(1);}',/Cannot mix/],
+    ['fn main(){free(heap());}',/Cannot mix/],
+    ['fn main(){let f=alloc;heap();}',/Cannot mix/]
   ] as const) assert.match(compile(source).error?.message ?? '',re,source);
-  const b=load('static heap:uint=42; fn main(){let s=alloc(heap);free(s);}');
+  const b=load('static heap:UInt=42; fn main(){let s=alloc(heap);free(s);}');
   assert.ok(b.analysis!.helpers.has('alloc'));
+  run();
+});
+
+test('built-in types are PascalCase and user identifiers retain their spelling',()=>{
+  for(const legacy of ['uint','int','char','byte','bool']) {
+    assert.ok(compile('fn f(x:'+legacy+'){} fn main(){}').error,legacy);
+  }
+  assert.match(compile('io display: textout = textOut(8); fn main(){}').error!.message,/TextOut/);
+  assert.match(compile('io display: TextOut = textout(8); fn main(){}').error!.message,/textOut/);
+  load('fn main(){let byte:Byte=1; let uint:UInt=sizeOf(Byte); if byte as UInt != uint {panic();}}');
   run();
 });

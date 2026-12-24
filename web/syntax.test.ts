@@ -11,14 +11,14 @@ function colors(line: string, mode: 'assembly' | 'source') {
 }
 
 test('source syntax keeps coloring after invalid input without changing compiler errors', () => {
-  const line = '\tfn fact(n: uint) -> uint { ? return n * fact(0xA); } // <script>\n';
+  const line = '\tfn fact(n: UInt) -> UInt { ? return n * fact(0xA); } // <script>\n';
   assert.deepEqual(colors(line,'source'), [
-    ['fn','keyword'],['fact','symbol'],['uint','type'],['->','operator'],['uint','type'],
+    ['fn','keyword'],['fact','symbol'],['UInt','type'],['->','operator'],['UInt','type'],
     ['return','keyword'],['*','operator'],['fact','symbol'],['0xA','number'],['// <script>','comment'],
   ]);
   assert.throws(()=>lex(line), /Unexpected character/);
-  assert.deepEqual(colors('io key: textin = textin(_);','source'),[
-    ['io','keyword'],['textin','type'],['=','operator'],['textin','type'],['_','keyword'],
+  assert.deepEqual(colors('io key: TextIn = textIn(_);','source'),[
+    ['io','keyword'],['TextIn','type'],['=','operator'],['textIn','symbol'],['_','keyword'],
   ]);
 });
 
@@ -56,7 +56,7 @@ test('embedded asm switches highlighters even on a shared line',()=>{
 });
 
 test('slice types and fields highlight in Ember source',()=>{
-  const parts=colors('let s: &char = a[..]; s.ptr[s.size - 1]', 'source');
+  const parts=colors('let s: &Char = a[..]; s.ptr[s.size - 1]', 'source');
   assert.ok(parts.some(([s,c])=>s==='&' && c==='operator'));
   assert.deepEqual(parts.filter(([s])=>s==='ptr'||s==='size'),[['ptr','symbol'],['size','symbol']]);
 });
@@ -69,7 +69,7 @@ test('include directives respect Ember strings, comments and raw assembly',()=>{
 });
 
 test('Ember generic declarations and calls color function names and parameters',()=>{
-  const parts = colors('fn id<T>(x: T): T { x } id<uint>(1)','source');
+  const parts = colors('fn id<T>(x: T): T { x } id<UInt>(1)','source');
   assert.deepEqual(parts.filter(([name])=>name==='id' || name==='T'),[
     ['id','symbol'],['T','type'],['T','type'],['T','type'],['id','symbol']
   ]);

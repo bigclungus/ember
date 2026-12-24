@@ -73,15 +73,23 @@ pub fn value(s: &str) -> bool {
 impl Default for Types {
     fn default() -> Self {
         let mut ts = Self(Map::new());
-        for k in ["uint", "int", "byte", "char", "bool", "()", "!"] {
+        for (name, k) in [
+            ("UInt", "uint"),
+            ("Int", "int"),
+            ("Byte", "byte"),
+            ("Char", "char"),
+            ("Bool", "bool"),
+            ("()", "()"),
+            ("!", "!"),
+        ] {
             let mut t = Ty {
-                name: k.into(),
+                name: name.into(),
                 kind: k,
                 ready: true,
                 ..Default::default()
             };
             t.packed = t.narrow();
-            t.size = value(k) as u32;
+            t.size = value(name) as u32;
             t.bytes = if t.packed { 1 } else { t.size * 4 };
             ts.add(t);
         }

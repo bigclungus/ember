@@ -45,7 +45,7 @@ fn main() {
     buf[1] = 0x22;
     buf[2] = 0x33;
     buf[3] = 0x44;
-    let word = *(buf.ptr as *uint); // 0x44332211
+    let word = *(buf.ptr as *UInt); // 0x44332211
     free(buf);
 }
 ```
@@ -64,7 +64,7 @@ Applications start in `main.mbr` or `main.ember` and need a root `fn main()`. Th
 // /main.mbr
 mod moduleA {
     mod module1;
-    struct SomeType { n: uint }
+    struct SomeType { n: UInt }
 }
 use moduleA::{module1::SomeType1, SomeType};
 
@@ -78,8 +78,8 @@ fn main() {
 ```ember
 // /moduleA/module1.mbr
 use super::SomeType;
-struct SomeType1 { n: uint }
-fn add(a: SomeType, b: SomeType1): uint { a.n + b.n }
+struct SomeType1 { n: UInt }
+fn add(a: SomeType, b: SomeType1): UInt { a.n + b.n }
 ```
 
 - `mod name { ... }` defines an inline module. `mod name;` loads exactly one of `name.mbr`, `name.ember`, `name/mod.mbr` or `name/mod.ember`. Children live under the parent module's directory for either layout. If more than one file matches, the diagnostic lists the conflicting paths.
@@ -94,7 +94,7 @@ fn add(a: SomeType, b: SomeType1): uint { a.n + b.n }
 Use **New file** to create `/lib/math` with this content.
 
 ```ember
-fn double(x: uint): uint { x + x }
+fn double(x: UInt): UInt { x + x }
 ```
 
 Then put the following in `/main`.
@@ -131,12 +131,12 @@ Expand fields to follow pointers or view array and slice elements. Addresses are
 ### Ember example
 
 ```ember
-io key: textin = textin(on_key);
-io display: textout = textout(32);
-io button: switch = switch(_);
-io light: lamp;
+io key: TextIn = textIn(onKey);
+io display: TextOut = textOut(32);
+io button: Switch = switch(_);
+io light: Lamp;
 
-fn on_key() {
+fn onKey() {
     let c = *key;
     display[0] = if c == '\n' { ' ' } else { c };
 }
@@ -150,6 +150,8 @@ fn main() {
 
 ### Functions and values
 
+Use PascalCase for types and camelCase for functions and fields. The compiler checks the exact spelling of built-ins. User-defined names follow these conventions by choice.
+
 Use `fn name(parameters): result` for declarations. The default result is `()`. A final expression without a semicolon is the value of a block. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
 ### Structs, tuples and enums
@@ -157,7 +159,7 @@ Use `fn name(parameters): result` for declarations. The default result is `()`. 
 `struct Ready` defines a distinct zero-byte type. Struct and enum constructors infer type arguments from their fields, payloads and expected result type. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
 
 ```ember
-io display: textout = textout(2);
+io display: TextOut = textOut(2);
 
 struct Ready
 struct Pair<T> { first: T, second: T, state: Ready }
@@ -180,7 +182,7 @@ fn main() {
 
 This prints `b!`. Each `let` creates a new binding after evaluating the initializer. Pointers to a previous local still point to its own slot. Inner blocks restore outer names on exit.
 
-- Tuples support one to eight elements. Use `(x,)` for a singleton and `(uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
+- Tuples support one to eight elements. Use `(x,)` for a singleton and `(UInt,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
 - Switch on a named enum value. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
 - Fields start on word boundaries and consume whole words, except zero-sized values, which take no space. Arrays still pack narrow elements. Enum storage starts with a four-byte tag numbered from zero in declaration order, then enough space for the largest payload.
 - Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.
@@ -195,25 +197,25 @@ fn max<T>(a: T, b: T): T {
 fn main() {
   let unsigned = max(2, 7);
   let signed = max(-3, 1);
-  let narrow = max<byte>(2, 7);
-  let compare: (int, int) -> int = max;
+  let narrow = max<Byte>(2, 7);
+  let compare: (Int, Int) -> Int = max;
   let again = compare(-2, -1);
 }
 ```
 
-Ember infers type arguments at each use from the arguments and the expected result, including the expected signature of a function pointer. Given `fn apply<A, B>(x: A, f: (A) -> B): B { f(x) }`, the call `apply(3) { it > 1 }` infers `A = uint` and `B = bool`.
+Ember infers type arguments at each use from the arguments and the expected result, including the expected signature of a function pointer. Given `fn apply<A, B>(x: A, f: (A) -> B): B { f(x) }`, the call `apply(3) { it > 1 }` infers `A = UInt` and `B = Bool`.
 
-When a use leaves a parameter unknown, supply the type arguments or annotate the result. For example, use `Choice<char>::none` or `let empty: Choice<char> = Choice::none;`. Type annotations themselves still require all arguments. Inference uses the current expression, so a later use of `empty` cannot supply the missing type.
+When a use leaves a parameter unknown, supply the type arguments or annotate the result. For example, use `Choice<Char>::none` or `let empty: Choice<Char> = Choice::none;`. Type annotations themselves still require all arguments. Inference uses the current expression, so a later use of `empty` cannot supply the missing type.
 
 Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. Entry points (`main` and IO handlers) must be concrete.
 
-Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
+Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
 Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version. Generated EmberASM marks each function with its concrete signature and a matching end comment. These comments also appear in `emberc --emit asm` output.
 
 ### Associated functions and cleanup
 
-The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<uint>` are rejected.
+The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<UInt>` are rejected.
 
 Call a constructor with `let v = Vec::new(alloc(4));`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
@@ -226,12 +228,12 @@ Cleanup is explicit. There is no automatic destruction, ownership analysis or in
 A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops, `return` and `defer` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
 
 ```ember
-fn apply(n: uint, f: (uint) -> uint): uint { f(n) }
+fn apply(n: UInt, f: (UInt) -> UInt): UInt { f(n) }
 
 fn main() {
-    let add = { x: uint, y: uint -> x + y };
-    let positive: (uint) -> bool = { it > 0 };
-    let a = apply(3, { x: uint -> x + 1 });
+    let add = { x: UInt, y: UInt -> x + y };
+    let positive: (UInt) -> Bool = { it > 0 };
+    let a = apply(3, { x: UInt -> x + 1 });
     let b = apply(3) { x -> x + 1 };
     let c = apply(3) { it + 1 };
 }
@@ -244,11 +246,11 @@ A final lambda can follow the argument list. If it is the only argument, `visit(
 ### Function pointers
 
 ```ember
-static samples: &3 int = [-5, 2, 3];
+static samples: &3 Int = [-5, 2, 3];
 
-fn twice(n: int): int { n * 2 }
+fn twice(n: Int): Int { n * 2 }
 
-fn map(items: &int, transform: (int) -> int): () {
+fn map(items: &Int, transform: (Int) -> Int): () {
     let i = 0;
     while i < items.size {
         items[i] = transform(items[i]);
@@ -257,39 +259,39 @@ fn map(items: &int, transform: (int) -> int): () {
 }
 
 fn main(): () {
-    let f: (int) -> int = twice;
+    let f: (Int) -> Int = twice;
     map(samples[0..2], f);
 }
 ```
 
-- `sizeof(T)` returns a byte count as a `uint`. A `byte`, `bool` or ASCII `char` takes one byte. A `uint`, `int`, pointer or function pointer takes four. A slice takes eight. Arrays pack elements at their actual size. A pointer advances by the size of its element.
-- `byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `byte` takes the low eight bits.
-- `uint` and `int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
-- Comparisons and logical operators yield `bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as bool` for numeric conditions.
-- A `char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `char` keeps the low seven bits. Lamps and switches are `*bool`. Text input is `*char`. A `textout(N)` is a write-only `&N char`. Use `display[0] = c` to write one character. A direct read is a compile error. A read through a pointer alias faults on the CPU. Device rules still apply, including the display’s rejection of newline.
+- `sizeOf(T)` returns a byte count as a `UInt`. A `Byte`, `Bool` or ASCII `Char` takes one byte. A `UInt`, `Int`, pointer or function pointer takes four. A slice takes eight. Arrays pack elements at their actual size. A pointer advances by the size of its element.
+- `Byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `Byte` takes the low eight bits.
+- `UInt` and `Int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
+- Comparisons and logical operators yield `Bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as Bool` for numeric conditions.
+- A `Char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `Char` keeps the low seven bits. Lamps and switches are `*Bool`. Text input is `*Char`. A `textOut(N)` is a write-only `&N Char`. Use `display[0] = c` to write one character. A direct read is a compile error. A read through a pointer alias faults on the CPU. Device rules still apply, including the display’s rejection of newline.
 - A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*&N T` points to a fixed array. A `&T` is an address and element count. Pass `&a` to a slice parameter or use `a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.size` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
-- A string literal normally produces a `&char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
-- Use `&x` for an address, `*p` for dereferencing, `1000 as *uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
+- A string literal normally produces a `&Char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 Char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
+- Use `&x` for an address, `*p` for dereferencing, `1000 as *UInt` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
 ### Array, slice and pointer syntax
 
-In a type, `&T` is a slice and `&5 T` is an array of five elements. The count must be a positive integer literal. Read nested types from left to right. For example, `&3 &4 uint` is an array of three rows of four integers each. A slice of those rows has type `& &4 uint`. In an expression, `&x` takes the address of a value, so `&3` is invalid.
+In a type, `&T` is a slice and `&5 T` is an array of five elements. The count must be a positive integer literal. Read nested types from left to right. For example, `&3 &4 UInt` is an array of three rows of four integers each. A slice of those rows has type `& &4 UInt`. In an expression, `&x` takes the address of a value, so `&3` is invalid.
 
 ```ember
 fn main() {
-    let arr: &3 char = "abc";
-    let address = &arr;            // *&3 char
-    let whole: &char = &arr;       // size 3, same storage
-    let tail = arr[1..];           // &char, size 2
-    let first = arr as *char;      // arr.ptr
-    let second = tail as *char;    // tail.ptr, also &arr[1]
+    let arr: &3 Char = "abc";
+    let address = &arr;            // *&3 Char
+    let whole: &Char = &arr;       // size 3, same storage
+    let tail = arr[1..];           // &Char, size 2
+    let first = arr as *Char;      // arr.ptr
+    let second = tail as *Char;    // tail.ptr, also &arr[1]
     second[0] = 'B';               // arr now contains aBc
 }
 ```
 
 An address of type `*&N T` converts to `&T` where a slice is expected, including arguments, assignments and return values. Use `arr[..]` to infer a slice without a type annotation. Slices are mutable views. The upper bound of a range is exclusive.
 
-Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` points at the first element. For bytes, multiply the count by `sizeof(T)`. Indexing a raw pointer as `p[i]` is equivalent to `*(p + i)`. Only array and slice indexing check the element count. The CPU still checks address alignment, memory range and device permissions.
+Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` points at the first element. For bytes, multiply the count by `sizeOf(T)`. Indexing a raw pointer as `p[i]` is equivalent to `*(p + i)`. Only array and slice indexing check the element count. The CPU still checks address alignment, memory range and device permissions.
 
 For older programs, replace `&[T]` with `&T` and `[T; 5]` with `&5 T` in type positions. Array literals, repeated values like `[0; 5]`, indexing and ranges keep their brackets.
 
@@ -299,17 +301,17 @@ Ember checks each `as` independently. Only the following direct conversions are 
 
 | Source | Allowed destinations |
 | --- | --- |
-| `bool` | `uint`, `int`, `byte` |
-| `byte` | `uint`, `int`, `char`, `bool` |
-| `char` | `byte`, `uint`, `int` |
-| `int` | `uint`, `byte`, `char`, `bool` |
-| `uint` | `int`, `byte`, `char`, `bool`, `*T` |
-| `*T` | `uint`, `*U` |
+| `Bool` | `UInt`, `Int`, `Byte` |
+| `Byte` | `UInt`, `Int`, `Char`, `Bool` |
+| `Char` | `Byte`, `UInt`, `Int` |
+| `Int` | `UInt`, `Byte`, `Char`, `Bool` |
+| `UInt` | `Int`, `Byte`, `Char`, `Bool`, `*T` |
+| `*T` | `UInt`, `*U` |
 | `&N T`, `&T` | `*T` |
 
-Use `uint` for numeric addresses. For example, `true as *uint` fails to compile. Writing `true as uint as *uint` explicitly produces address 1. Dereferencing that pointer faults because a word needs four-byte alignment.
+Use `UInt` for numeric addresses. For example, `true as *UInt` fails to compile. Writing `true as UInt as *UInt` explicitly produces address 1. Dereferencing that pointer faults because a word needs four-byte alignment.
 
-Arrays and slices can yield a pointer to their exact element type. To reinterpret a raw address, use `src.ptr as *byte` or `src as *char as *byte` for a character slice. This drops bounds information. To keep bounds checks, convert each element as in the copy loop below. Equal element widths do not permit a cast between slices.
+Arrays and slices can yield a pointer to their exact element type. To reinterpret a raw address, use `src.ptr as *Byte` or `src as *Char as *Byte` for a character slice. This drops bounds information. To keep bounds checks, convert each element as in the copy loop below. Equal element widths do not permit a cast between slices.
 
 The implicit conversion from `*&N T` to `&T` still works where a slice is expected.
 
@@ -321,52 +323,52 @@ fn main() {
     let dest = alloc(src.size);
     let i = 0;
     while i < src.size {
-        dest[i] = src[i] as byte;
+        dest[i] = src[i] as Byte;
         i = i + 1;
     }
     free(dest);
 }
 ```
 
-`alloc(count): &byte` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. The built-in allocator takes a byte count and panics on failure. A project can define its own generic `fn alloc<T>` alongside it. Calls without type arguments still use the built-in allocator.
+`alloc(count): &Byte` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. The built-in allocator takes a byte count and panics on failure. A project can define its own generic `fn alloc<T>` alongside it. Calls without type arguments still use the built-in allocator.
 
 Call `free(buf)` once on the original allocation. The original raw address also works. Address zero is ordinary memory and is invalid as an argument to `free`. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
 
 `panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Zero-byte requests, exhausted memory and bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 
-A library can take ownership of all remaining RAM by declaring `static heap: &byte;` once. The linker places the slice descriptor after code, literals and initialized statics. The slice begins at the next word and ends at the aligned start of IO or the stack. The library owns every byte of the payload, including any allocator metadata. Import its allocation functions explicitly. Calling the built-in allocator in the same program is a compile error.
+`heap(): &Byte` returns the same writable slice on every call. It starts after code, literals and initialized statics and ends at the aligned start of IO or the stack. It reserves no metadata. A library allocator can use this entire region. Import its allocation functions explicitly. The compiler rejects programs that also use the built-in `alloc` or `free`.
 
 The compiler links the built-in allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
 
 ### Embedded EmberASM
 
 ```ember
-fn rotate_left(value: uint, count: uint): uint {
+fn rotateLeft(value: UInt, count: UInt): UInt {
     asm(a = value, b = count) -> a {
         rol a, b
     }
 }
 
-fn write_byte(ptr: *byte, value: byte) {
+fn writeByte(ptr: *Byte, value: Byte) {
     asm(a = ptr, b = value) {
         mov byte [a], b
     }
 }
 
-asm fn rotate_raw(value: uint, count: uint): uint {
+asm fn rotateRaw(value: UInt, count: UInt): UInt {
     rol a, b
     ret
 }
 
 fn main() {
     asm { disableint }
-    let bits = rotate_left(1, 4);
-    *(4000 as *uint) = rotate_raw(bits, 2);
-    write_byte(4001 as *byte, 0xff);
+    let bits = rotateLeft(1, 4);
+    *(4000 as *UInt) = rotateRaw(bits, 2);
+    writeByte(4001 as *Byte, 0xff);
 }
 ```
 
-Inline inputs are single-word scalars or pointers. Ember evaluates them left to right, then loads the specified registers A through E. Use each input register once. The optional `-> reg` reads a register as a `uint`. Use `as` to convert it. Without an output the block produces `()`. A, B, C and status flags can change. The compiler saves D and E when the block uses them as inputs or destinations.
+Inline inputs are single-word scalars or pointers. Ember evaluates them left to right, then loads the specified registers A through E. Use each input register once. The optional `-> reg` reads a register as a `UInt`. Use `as` to convert it. Without an output the block produces `()`. A, B, C and status flags can change. The compiler saves D and E when the block uses them as inputs or destinations.
 
 Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Declare I/O in Ember. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
 

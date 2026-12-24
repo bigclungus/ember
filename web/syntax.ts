@@ -9,7 +9,6 @@ interface Run { text: string; color?: Color }
 const source = new RegExp(sourceToken, 'g');
 // The assembler doesn't escape quotes. An unfinished literal ends at the newline.
 const assembly = /;[^\n]*|"[^"\n]*"?|'[^'\n]*'?|@[a-z]+(?::[a-z]*)?|%[a-z_]\w*|[a-z_]\w*:?|0x[\da-f]+|0b[01]+|\d+|[#\[\]+-]/gi;
-const devices = new Set(['lamp','switch','textin','textout']);
 
 function sourceColor(text: string, line: string, end: number): Color | undefined {
   if (text.startsWith('@!include') || text.startsWith('@!repo')) return 'directive';
@@ -18,7 +17,6 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (text[0] === '"' || text[0] === "'") return 'string';
   if (text === 'switch' && /^\s+[a-z_]\w*\s*\{/i.test(line.slice(end))) return 'keyword';
   if (/^[A-Z]/.test(text)) return 'type';
-  if (['byte','uint','int','char','bool'].includes(text) || devices.has(text)) return 'type';
   if ((text === 'size' || text === 'ptr') && line[end-text.length-1] === '.') return 'symbol';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*(?:\(|<[^\n]*>\s*\()/.test(line.slice(end))) return 'symbol';
