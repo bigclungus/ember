@@ -18,6 +18,7 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (text === 'switch' && /^\s+[a-z_]\w*\s*\{/i.test(line.slice(end))) return 'keyword';
   if (/^[A-Z]/.test(text)) return 'type';
   if ((text === 'size' || text === 'ptr') && line[end-text.length-1] === '.') return 'symbol';
+  if (text === 'sizeOf') return 'symbol';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*(?:\(|<[^\n]*>\s*\()/.test(line.slice(end))) return 'symbol';
   if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';

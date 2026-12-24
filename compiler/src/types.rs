@@ -74,7 +74,7 @@ impl Default for Types {
     fn default() -> Self {
         let mut ts = Self(Map::new());
         for (name, k) in [
-            ("UInt", "uint"),
+            ("Uint", "uint"),
             ("Int", "int"),
             ("Byte", "byte"),
             ("Char", "char"),

@@ -1,6 +1,6 @@
 io display: TextOut = textOut(2);
 
-struct Vec<T> { elements: &T, size: UInt }
+struct Vec<T> { elements: &T, size: Uint }
 impl Vec<T> {
   fn new(elements: &T): Self {
     Self { elements, size: elements.size }

@@ -2,9 +2,9 @@ use ember_compiler::compile;
 use ember_cpu::{Cpu, EncodedInstruction, Instruction};
 use std::{fs, process::Command};
 
-const SOURCE: &str = "@!include(/math)\nfn main(){ *(4000 as *UInt) = id<UInt>(factorial(5)); }";
+const SOURCE: &str = "@!include(/math)\nfn main(){ *(4000 as *Uint) = id<Uint>(factorial(5)); }";
 const MATH: &str =
-    "fn id<T>(n:T):T {n}\nfn factorial(n:UInt):UInt { if n <= 1 {1} else {n * factorial(n - 1)} }";
+    "fn id<T>(n:T):T {n}\nfn factorial(n:Uint):Uint { if n <= 1 {1} else {n * factorial(n - 1)} }";
 
 #[test]
 fn run_native_image() {
@@ -12,7 +12,7 @@ fn run_native_image() {
     assert!(b.error.is_none(), "{:?}", b.error);
     let p = b.program.unwrap();
     let analysis = b.analysis.unwrap();
-    assert!(analysis.functions.contains_key("id<UInt>"));
+    assert!(analysis.functions.contains_key("id<Uint>"));
     assert_eq!(
         ember_asm::assemble(&b.assembly.unwrap()).unwrap().words,
         p.words
@@ -107,14 +107,14 @@ fn typed_methods_and_cleanup() {
 #[test]
 fn shared_dependency_is_read_once_per_build() {
     let main =
-        "@!include(/std/string)\n@!include(/std/mem)\nfn main(){ *(4000 as *UInt) = string(); }";
+        "@!include(/std/string)\n@!include(/std/mem)\nfn main(){ *(4000 as *Uint) = string(); }";
     for value in [11, 42] {
         let mut reads = Vec::new();
         let build = compile(main, |path| {
             reads.push(path.to_owned());
             match path {
-                "/std/string" => Some("@!include(/std/mem)\nfn string():UInt { mem() }".into()),
-                "/std/mem" => Some(format!("fn mem():UInt {{ {value} }}")),
+                "/std/string" => Some("@!include(/std/mem)\nfn string():Uint { mem() }".into()),
+                "/std/mem" => Some(format!("fn mem():Uint {{ {value} }}")),
                 _ => None,
             }
         });
@@ -135,8 +135,8 @@ fn only_file_scope_can_request_an_include() {
         ("struct S {", "}"),
         ("enum E {", "a }"),
         ("struct S\nimpl S {", "}"),
-        ("static x: UInt =", "1;"),
-        ("struct S { field: [UInt;", "4] }"),
+        ("static x: Uint =", "1;"),
+        ("struct S { field: [Uint;", "4] }"),
     ] {
         let source = format!("{prefix}\n  @!include(/snippet)\n{suffix}");
         let build = compile(&source, |_| {
@@ -154,9 +154,9 @@ fn only_file_scope_can_request_an_include() {
 fn function_comments_preserve_addresses_and_map_to_declarations() {
     let source = r#"io button: Switch = switch(on_press);
 fn on_press() {}
-asm fn identity(n: UInt): UInt { ret }
+asm fn identity(n: Uint): Uint { ret }
 fn id<T>(x: T): T { x }
-fn main() { let x = id<UInt>(identity(42)); }"#;
+fn main() { let x = id<Uint>(identity(42)); }"#;
     let build = compile(source, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
     let program = build.program.unwrap();
@@ -164,8 +164,8 @@ fn main() { let x = id<UInt>(identity(42)); }"#;
     assert_eq!(rows.len(), build.lines.len());
     assert_eq!(rows.len(), program.addresses.len());
     assert!(rows.contains(&"; === interrupt wrapper for on_press ==="));
-    assert!(rows.contains(&"; === asm fn identity(n: UInt): UInt ==="));
-    assert!(rows.contains(&"; === fn id<UInt>(x: UInt): UInt ==="));
+    assert!(rows.contains(&"; === asm fn identity(n: Uint): Uint ==="));
+    assert!(rows.contains(&"; === fn id<Uint>(x: Uint): Uint ==="));
     for (name, f) in build.analysis.unwrap().functions {
         let label = format!("{}:", f.label);
         let start = rows.iter().position(|r| *r == label).unwrap() - 1;
@@ -209,8 +209,8 @@ fn infer_across_nested_calls_and_record_fields() {
             let d=pick(Cell { item:3 },Cell { item:x });
             let e=pick([4,4],[x,x]);
             let f=pick(&[x,x],&[3,4]);
-            *(4000 as *UInt)=(a as UInt)+(b as UInt)+(c as UInt)
-              +(d.item as UInt)+(e[0] as UInt)+((*f)[0] as UInt);
+            *(4000 as *Uint)=(a as Uint)+(b as Uint)+(c as Uint)
+              +(d.item as Uint)+(e[0] as Uint)+((*f)[0] as Uint);
         }"#;
     let build = compile(source, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
@@ -228,13 +228,13 @@ fn inferred_calls_preserve_recursion_and_binding_shadowing() {
         fn sum<T>(n:T):T { if n == 0 { 0 } else { n + sum(n - 1) } }
         fn main(){
             let value = sum(5);
-            let sum = { x:UInt -> x + 1 };
-            *(4000 as *UInt) = sum(value);
+            let sum = { x:Uint -> x + 1 };
+            *(4000 as *Uint) = sum(value);
         }"#;
     let build = compile(source, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
     assert_eq!(
-        build.analysis.unwrap().functions["sum<UInt>"].sites.len(),
+        build.analysis.unwrap().functions["sum<Uint>"].sites.len(),
         2
     );
     assert_eq!(
@@ -248,22 +248,22 @@ fn nested_sequence_types_keep_their_layout_and_address_semantics() {
     let source = r#"
         fn head<T>(s: &T): T { s[0] }
         fn main() {
-            let matrix: &3 &4 UInt = [[1,2,3,4];3];
-            let rows: & &4 UInt = matrix[..];
-            let p: *& &4 UInt = &rows;
-            let item: *UInt = &matrix[0][3];
+            let matrix: &3 &4 Uint = [[1,2,3,4];3];
+            let rows: & &4 Uint = matrix[..];
+            let p: *& &4 Uint = &rows;
+            let item: *Uint = &matrix[0][3];
             *item = 42;
             let names: &2 &Char = ["hello","world"];
             let words: &&Char = names[..];
             let ok = head(words)[0] == 'h' && words[1][0] == 'w';
-            *(4000 as *UInt) = head(*p)[3];
-            *(4004 as *UInt) = sizeOf(&3 &4 UInt) + sizeOf(& &4 UInt);
-            *(4008 as *UInt) = sizeOf(&2 &Char) + (ok as UInt);
+            *(4000 as *Uint) = head(*p)[3];
+            *(4004 as *Uint) = sizeOf<&3 &4 Uint>() + sizeOf<& &4 Uint>();
+            *(4008 as *Uint) = sizeOf<&2 &Char>() + (ok as Uint);
         }"#;
     let build = compile(source, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
     let a = build.analysis.unwrap();
-    assert!(a.functions.contains_key("head<&4 UInt>"));
+    assert!(a.functions.contains_key("head<&4 Uint>"));
     assert!(a.functions.contains_key("head<&Char>"));
     let cpu = execute(build.program.unwrap());
     assert_eq!(cpu.memory.read(4000).unwrap(), 42);
@@ -273,12 +273,12 @@ fn nested_sequence_types_keep_their_layout_and_address_semantics() {
 
 #[test]
 fn library_check_accepts_static_callbacks_without_an_entry_point() {
-    let src = "static inc:(UInt)->UInt={it+1}; fn answer():UInt{inc(41)}";
+    let src = "static inc:(Uint)->Uint={it+1}; fn answer():Uint{inc(41)}";
     let checked = ember_compiler::check_library(src, |_| None);
     assert!(checked.error.is_none(), "{:?}", checked.error);
     assert!(checked.program.is_none());
     let b = compile(
-        "use lib::answer; fn main(){*(4000 as *UInt)=answer();}",
+        "use lib::answer; fn main(){*(4000 as *Uint)=answer();}",
         |path| (path == "/lib.mbr").then(|| src.into()),
     );
     assert!(b.error.is_none(), "{:?}", b.error);
@@ -294,7 +294,7 @@ fn cli_module_and_library_roots() {
         "mod outer {mod inner;} use outer::inner::value;",
     )
     .unwrap();
-    fs::write(dir.join("outer/inner/mod.ember"), "fn value():UInt{42}").unwrap();
+    fs::write(dir.join("outer/inner/mod.ember"), "fn value():Uint{42}").unwrap();
     fs::write(
         dir.join("main.ember"),
         "use lib::value; fn main(){let v=value();}",

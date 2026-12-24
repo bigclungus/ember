@@ -73,7 +73,7 @@ test('malformed hosts, ambiguous paths, symlinks, truncated trees and API errors
 
 test('module imports read a pinned library root and its child across both extensions',async t=>{
   const src='@!repo(pkg, '+repo+')\nuse pkg::mem::answer; fn main(){ let x=answer(); }';
-  const files=['mod mem;','fn answer():UInt{42}'];
+  const files=['mod mem;','fn answer():Uint{42}'];
   const paths=['lib.ember','mem/mod.mbr'];
   const treeFiles=files.map((s,i)=>({...entry,path:paths[i],size:Buffer.byteLength(s),sha:String(i).repeat(40)}));
   const calls:string[]=[];

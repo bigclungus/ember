@@ -7,7 +7,7 @@ import { instance } from './toolchain.js';
 test('inspect a constructor from a dependency, including its pointer and slice layout',()=>{
   const lib = 'https://github.com/owner/lib.git';
   const main = '@!repo(dep, '+lib+')\n@!include(dep/std/string)\nfn main(){loop {}}';
-  const files = new Map([[lib+'#/std/string', `struct String { chars:&Char, ptr:*Char, len:UInt }
+  const files = new Map([[lib+'#/std/string', `struct String { chars:&Char, ptr:*Char, len:Uint }
     fn String.new(s:&Char): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
   const v = evaluate(main,files,'String::new("abcd")');
   const fields = describe(v,v.type,v.address).shape!.fields;
@@ -22,7 +22,7 @@ test('inspect a constructor from a dependency, including its pointer and slice l
 });
 
 test('value CPU has its own memory and fresh initialized statics, even without main',()=>{
-  const program='static count: UInt = 40; fn next(): UInt { count=count+1; *(24000 as *UInt)=count; count }';
+  const program='static count: Uint = 40; fn next(): Uint { count=count+1; *(24000 as *Uint)=count; count }';
   const live = cpuExports(instance);
   const before = [live.pc(),live.register_sp(),live.memory_read(24000)];
   for (let i=0;i<2;i++) {
@@ -34,7 +34,7 @@ test('value CPU has its own memory and fresh initialized statics, even without m
 });
 
 test('inspect nested generic structs, enum variants, invalid pointers and arrays',()=>{
-  const main='enum Maybe { None, Some(UInt) } struct Box<T> { item:T }';
+  const main='enum Maybe { None, Some(Uint) } struct Box<T> { item:T }';
   const v = evaluate(main,new Map(),'Box<Maybe> { item: Maybe::Some(19) }');
   const item = v.type.shapes[0].fields[0];
   const shape = describe(v,item.type,v.address+item.offset).shape!;
@@ -48,7 +48,7 @@ test('inspect nested generic structs, enum variants, invalid pointers and arrays
 });
 
 test('inspection checks a single expression and stops on runtime errors and loops',()=>{
-  const main='fn forever(): UInt { loop {} } fn fail(): UInt { panic("oops") }';
+  const main='fn forever(): Uint { loop {} } fn fail(): Uint { panic("oops") }';
   for (const [expr, expected] of [
     ['1; 2', /single expression/], ['unknown', /<value>.*Line 1.*Unknown variable/],
     ['1 / 0',/Division by zero/], ['forever()',/100,000 instructions/], ['fail()',/oops/],

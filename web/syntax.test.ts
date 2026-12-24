@@ -11,9 +11,9 @@ function colors(line: string, mode: 'assembly' | 'source') {
 }
 
 test('source syntax keeps coloring after invalid input without changing compiler errors', () => {
-  const line = '\tfn fact(n: UInt) -> UInt { ? return n * fact(0xA); } // <script>\n';
+  const line = '\tfn fact(n: Uint) -> Uint { ? return n * fact(0xA); } // <script>\n';
   assert.deepEqual(colors(line,'source'), [
-    ['fn','keyword'],['fact','symbol'],['UInt','type'],['->','operator'],['UInt','type'],
+    ['fn','keyword'],['fact','symbol'],['Uint','type'],['->','operator'],['Uint','type'],
     ['return','keyword'],['*','operator'],['fact','symbol'],['0xA','number'],['// <script>','comment'],
   ]);
   assert.throws(()=>lex(line), /Unexpected character/);
@@ -69,7 +69,10 @@ test('include directives respect Ember strings, comments and raw assembly',()=>{
 });
 
 test('Ember generic declarations and calls color function names and parameters',()=>{
-  const parts = colors('fn id<T>(x: T): T { x } id<UInt>(1)','source');
+  assert.deepEqual(colors('sizeOf<Uint>()','source'),[
+    ['sizeOf','symbol'],['<','operator'],['Uint','type'],['>','operator']
+  ]);
+  const parts = colors('fn id<T>(x: T): T { x } id<Uint>(1)','source');
   assert.deepEqual(parts.filter(([name])=>name==='id' || name==='T'),[
     ['id','symbol'],['T','type'],['T','type'],['T','type'],['id','symbol']
   ]);

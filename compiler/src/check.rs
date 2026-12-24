@@ -757,7 +757,7 @@ impl Checker<'_> {
                     self.a.types.insert(arg, ty);
                 }
                 if !op.is_empty() {
-                    result = "UInt".into()
+                    result = "Uint".into()
                 }
             }
             "Block" => {
@@ -770,9 +770,9 @@ impl Checker<'_> {
                 }
                 self.env.pop();
             }
-            "Sizeof" => result = "UInt".into(),
+            "Sizeof" => result = "Uint".into(),
             "Number" => {
-                result = if hint_ty.numeric() { hint } else { "UInt" }.into();
+                result = if hint_ty.numeric() { hint } else { "Uint" }.into();
                 if ember_asm::number(op).is_err()
                     || n.num()
                         > match result.as_str() {
@@ -848,7 +848,7 @@ impl Checker<'_> {
                     if op == "heap" {
                         self.b.types.signature(vec![], &bytes)
                     } else if op == "alloc" {
-                        self.b.types.signature(vec!["UInt".into()], &bytes)
+                        self.b.types.signature(vec!["Uint".into()], &bytes)
                     } else {
                         self.b.types.signature(vec![bytes], "()")
                     }
@@ -1079,8 +1079,8 @@ impl Checker<'_> {
  ("array"|"slice","pointer")=>format!(" Use .ptr for a pointer to the first element (*{}).",t.element),
  ("slice","slice")=>" Convert the elements individually.".into(),
  ("array","slice") if t.element==target.element=>" Use a range such as array[..] to create a slice.".into(),
- (_,"pointer") if t.numeric()||t.narrow()=>" Only UInt can be used as a numeric address.".into(),
- ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to UInt.".into(),
+ (_,"pointer") if t.numeric()||t.narrow()=>" Only Uint can be used as a numeric address.".into(),
+ ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to Uint.".into(),
  _=>String::new()};
                     return Err(n
                         .span
@@ -1097,7 +1097,7 @@ impl Checker<'_> {
                     return Err(n.span.err("Expected a constant"));
                 }
                 if op == "-" && left.kind == "Number" && left.num() == 2147483648 {
-                    self.a.types.insert(x, "UInt".into());
+                    self.a.types.insert(x, "Uint".into());
                     result = "Int".into()
                 } else {
                     if op == "*"
@@ -1302,7 +1302,7 @@ impl Checker<'_> {
                     self.a.fields.insert(id, f.clone());
                 } else if matches!(t.kind, "slice" | "array") && matches!(op, "size" | "ptr") {
                     result = if op == "size" {
-                        "UInt".into()
+                        "Uint".into()
                     } else {
                         self.b.types.ptr(&t.element.clone())
                     }
@@ -1342,9 +1342,9 @@ impl Checker<'_> {
                 if !matches!(t.kind, "array" | "slice" | "pointer") {
                     return Err(left.span.err("Expected an array, slice or pointer"));
                 }
-                self.require(y, scope, "UInt")?;
+                self.require(y, scope, "Uint")?;
                 if z != 0 {
-                    self.require(z, scope, "UInt")?
+                    self.require(z, scope, "Uint")?
                 }
                 let num = |i: Id| (self.b.nodes[i].kind == "Number").then(|| self.b.nodes[i].num());
                 if let Some(lo) = num(y)
@@ -1377,7 +1377,7 @@ impl Checker<'_> {
                         y,
                         scope,
                         if shift || add && self.b.types[&a].is("pointer") {
-                            "UInt"
+                            "Uint"
                         } else {
                             &a
                         },
@@ -1399,13 +1399,13 @@ impl Checker<'_> {
                     self.expect(y, &b, &a)?;
                     result = "Bool".into()
                 } else if add && t.is("pointer") {
-                    self.expect(y, &b, "UInt")?;
+                    self.expect(y, &b, "Uint")?;
                     result = a
                 } else {
                     if !t.numeric() {
                         return Err(left.span.err("Expected an integer"));
                     }
-                    self.expect(y, &b, if shift { "UInt" } else { &a })?;
+                    self.expect(y, &b, if shift { "Uint" } else { &a })?;
                     result = a
                 }
             }

@@ -260,7 +260,7 @@ impl Parser<'_> {
             let k = self.next().path().to_owned();
             return self.named(&k, at);
         }
-        if matches!(self.text(), "UInt" | "Int" | "Byte" | "Bool" | "Char")
+        if matches!(self.text(), "Uint" | "Int" | "Byte" | "Bool" | "Char")
             || self.params.iter().any(|p| p == self.text())
         {
             return Ok(self.next().text);
@@ -1009,11 +1009,18 @@ impl Parser<'_> {
             return Ok(id);
         }
         if self.eat("sizeOf") {
+            let args = self.type_args()?;
+            let [ty] = args.as_slice() else {
+                return Err(at.err("sizeOf expects one type argument. Use sizeOf<T>()"));
+            };
             self.need("(")?;
-            let t = self.ty()?;
-            self.need(")")?;
-            let n = self.node(at, "Sizeof", &t, vec![]);
-            return Ok(self.declare(n, t));
+            if !self.eat(")") {
+                return Err(self
+                    .at()
+                    .err("sizeOf takes no value arguments. Use sizeOf<T>()"));
+            }
+            let n = self.node(at, "Sizeof", ty, vec![]);
+            return Ok(self.declare(n, ty.clone()));
         }
         if self.peek().kind == "number" || matches!(self.text(), "true" | "false") {
             let t = self.next();
@@ -1095,7 +1102,7 @@ impl Parser<'_> {
             let obvious = first.text == "Self" && self.owner.is_some()
                 || matches!(
                     first.text.as_str(),
-                    "UInt" | "Bool" | "Char" | "Byte" | "Int" | ">"
+                    "Uint" | "Bool" | "Char" | "Byte" | "Int" | ">"
                 )
                 || self.records.contains(first.path())
                 || first.kind == "identifier"
