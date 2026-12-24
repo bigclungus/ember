@@ -259,12 +259,30 @@ impl Generator<'_> {
             self.append(id, &name, self.ascii(id), true)?
         }
         for (name, id) in self.a.globals.clone() {
+            if self.a.heap == Some(id) {
+                continue;
+            }
             self.append(
                 id,
                 &self.a.global_labels[&name].clone(),
                 self.constant(self.b.nodes[id].x())?,
                 self.ty(id).packed,
             )?
+        }
+        // Last datum in the image is the slice descriptor. Its payload is
+        // uninitialized RAM, with no allocator metadata owned by the linker.
+        if let Some(id) = self.a.heap {
+            let start = self.pc + 8;
+            let Some(bytes) = self.a.limit.checked_sub(start) else {
+                return Err(self.b.nodes[id].span.err("No room for the heap descriptor"));
+            };
+            let label = self.a.global_labels[&self.b.nodes[id].text].clone();
+            self.append(
+                id,
+                &label,
+                vec![start.to_string(), bytes.to_string()],
+                false,
+            )?;
         }
         if !self.a.helpers.is_empty() {
             if self.pc + 12 > self.a.limit {

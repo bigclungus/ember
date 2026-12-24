@@ -7,6 +7,7 @@ pub struct Analysis {
     pub records: Map<String, Id>,
     pub ports: Map<String, Port>,
     pub globals: Map<String, Id>,
+    pub heap: Option<Id>,
     pub global_labels: Map<String, String>,
     pub types: Map<Id, String>,
     pub bindings: Map<Id, Id>,
@@ -177,6 +178,9 @@ impl Checker<'_> {
                     }
                 }
                 "Static" => {
+                    if n.children.is_empty() && self.a.heap.replace(id).is_some() {
+                        return Err(n.span.err("Only one module can declare the heap"));
+                    }
                     if !value(&n.declared) {
                         return Err(n.span.err("A static needs storage"));
                     }
@@ -357,6 +361,9 @@ impl Checker<'_> {
     fn check_statics(&mut self, root: Id) -> Result<()> {
         self.static_init = true;
         for g in self.a.globals.values().copied().collect::<Vec<_>>() {
+            if self.a.heap == Some(g) {
+                continue;
+            }
             let global = self.b.nodes[g].clone();
             self.require(global.x(), root, &global.declared)?;
         }
@@ -834,6 +841,11 @@ impl Checker<'_> {
                 } else if let Some(f) = self.a.functions.get(op) {
                     f.ty.clone()
                 } else if matches!(op, "alloc" | "free") {
+                    if self.a.heap.is_some() {
+                        return Err(n.span.err(format!(
+                            "The heap is managed by a library. Import its {op} function"
+                        )));
+                    }
                     self.a.helpers.insert(op.into());
                     let bytes = self.b.types.slice("byte");
                     if op == "alloc" {

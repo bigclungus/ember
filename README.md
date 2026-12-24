@@ -334,7 +334,9 @@ Call `free(buf)` once on the original allocation. The original raw address also 
 
 `panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Zero-byte requests, exhausted memory and bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 
-The compiler links the allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
+A library can take ownership of all remaining RAM by declaring `static heap: &byte;` once. The linker places the slice descriptor after code, literals and initialized statics. The slice begins at the next word and ends at the aligned start of IO or the stack. The library owns every byte of the payload, including any allocator metadata. Import its allocation functions explicitly. Calling the built-in allocator in the same program is a compile error.
+
+The compiler links the built-in allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
 
 ### Embedded EmberASM
 

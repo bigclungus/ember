@@ -1644,3 +1644,41 @@ test('qualified enum arms, module handlers and imports work in the expression in
   assert.ok(compile(src,new Map(),'answer()').program);
   assert.ok(compile(src,new Map(),'driver::answer()').program);
 });
+
+test('library heap spans aligned RAM after all statics without a runtime allocator',()=>{
+  const lib='static heap: &byte; fn alloc(n:uint):&byte {heap[..n]}';
+  const build=load(`io display:textout=textout(3);
+    use lib::{heap,alloc};
+    static n:uint=23;
+    fn main(){
+      let b=alloc(1);
+      b[0]=n as byte;
+      heap[heap.size-1]=42;
+      display[0]='A';
+    }`,new Map([['/lib.mbr',lib]]));
+  const p=build.program!;
+  const base=p.words.length*4;
+  const descriptor=p.symbols.get(build.analysis!.globalLabels.get('lib::heap')!.toUpperCase())!;
+  assert.equal(descriptor,base-8);
+  assert.equal(cpu.memory_read(descriptor),base);
+  assert.equal(cpu.memory_read(descriptor+4),126972-base);
+  assert.doesNotMatch(build.assembly!,/^__(alloc|free|heap):/m);
+  run();
+  assert.equal(cpu.memory_byte(base),23);
+  assert.equal(cpu.memory_byte(126971),42);
+  assert.equal(cpu.text_byte(126973,0),65);
+});
+
+test('a linked heap has one owner and cannot overlap the legacy allocator',()=>{
+  for(const [source,re] of [
+    ['static heap:&uint; fn main(){}',/static heap: &byte/],
+    ['static other:&byte; fn main(){}',/Expected =/],
+    ['mod a{static heap:&byte;} mod b{static heap:&byte;} fn main(){}',/Only one/],
+    ['static heap:&byte; fn main(){alloc(1);}',/Import its alloc/],
+    ['static heap:&byte; fn main(){free(heap);}',/Import its free/],
+    ['static heap:&byte; fn main(){let f=alloc;}',/Import its alloc/]
+  ] as const) assert.match(compile(source).error?.message ?? '',re,source);
+  const b=load('static heap:uint=42; fn main(){let s=alloc(heap);free(s);}');
+  assert.ok(b.analysis!.helpers.has('alloc'));
+  run();
+});

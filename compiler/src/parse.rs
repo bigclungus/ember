@@ -521,10 +521,17 @@ impl Parser<'_> {
                 let name = self.global_name()?;
                 self.need(":")?;
                 let ty = self.ty()?;
-                self.need("=")?;
-                let x = self.expr(1)?;
+                let init = if self.text() == ";" && name.rsplit("::").next() == Some("heap") {
+                    if ty != "&byte" {
+                        return Err(at.err("Declare the heap as static heap: &byte;"));
+                    }
+                    vec![]
+                } else {
+                    self.need("=")?;
+                    vec![self.expr(1)?]
+                };
                 self.need(";")?;
-                let n = self.node(at, "Static", name, vec![x]);
+                let n = self.node(at, "Static", name, init);
                 decls.push(self.declare(n, ty));
                 continue;
             }
