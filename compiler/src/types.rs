@@ -191,7 +191,13 @@ impl Types {
         if let Some(v) = map.get(name) {
             return Ok(v.clone());
         }
-        if name.is_empty() || !self[name].symbolic {
+        // Partial substitutions keep unbound parameters and unapplied
+        // constructor names intact until their use site supplies evidence.
+        if name.is_empty()
+            || !self[name].symbolic
+            || self[name].is("parameter")
+            || !self[name].params.is_empty()
+        {
             return Ok(name.into());
         }
         let t = self[name].clone();

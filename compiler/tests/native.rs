@@ -193,3 +193,52 @@ fn main() { let x = id<uint>(identity(42)); }"#;
     assert_eq!(stripped.words, program.words);
     assert_eq!(stripped.symbols, program.symbols);
 }
+
+#[test]
+fn infer_across_nested_calls_and_record_fields() {
+    let source = r#"
+        fn id<T>(x:T):T {x}
+        fn pick<T>(a:T, b:T):T {a}
+        fn make<T>():T {0}
+        struct Cell<T>{ item:T }
+        fn main(){
+            let x:byte = 5;
+            let a=pick(1,id(x));
+            let b=pick(id(2),id(x));
+            let c=pick(make(),id(x));
+            let d=pick(Cell { item:3 },Cell { item:x });
+            let e=pick([4,4],[x,x]);
+            let f=pick(&[x,x],&[3,4]);
+            *(4000 as *uint)=(a as uint)+(b as uint)+(c as uint)
+              +(d.item as uint)+(e[0] as uint)+((*f)[0] as uint);
+        }"#;
+    let build = compile(source, |_| None);
+    assert!(build.error.is_none(), "{:?}", build.error);
+    let a = build.analysis.unwrap();
+    assert_eq!(a.functions["pick<byte>"].sites.len(), 3);
+    assert!(a.functions.contains_key("pick<Cell<byte>>"));
+    assert!(a.functions.contains_key("pick<[byte; 2]>"));
+    let cpu = execute(build.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 15);
+}
+
+#[test]
+fn inferred_calls_preserve_recursion_and_binding_shadowing() {
+    let source = r#"
+        fn sum<T>(n:T):T { if n == 0 { 0 } else { n + sum(n - 1) } }
+        fn main(){
+            let value = sum(5);
+            let sum = { x:uint -> x + 1 };
+            *(4000 as *uint) = sum(value);
+        }"#;
+    let build = compile(source, |_| None);
+    assert!(build.error.is_none(), "{:?}", build.error);
+    assert_eq!(
+        build.analysis.unwrap().functions["sum<uint>"].sites.len(),
+        2
+    );
+    assert_eq!(
+        execute(build.program.unwrap()).memory.read(4000).unwrap(),
+        16
+    );
+}

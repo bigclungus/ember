@@ -15,10 +15,10 @@ impl Vec<T> {
 fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
-  let v = Vec<byte>::new(alloc(2));
+  let v = Vec::new(alloc(2));
   defer v.free();
   v.elements[0] = 'o' as byte;
   v.elements[1] = 'k' as byte;
-  display[0] = Vec<byte>::first(v) as char;
+  display[0] = Vec::first(v) as char;
   display[1] = v.last() as char;
 }

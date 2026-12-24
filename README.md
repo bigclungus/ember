@@ -121,7 +121,7 @@ Use `fn name(parameters): result` for declarations. The default result is `()`. 
 
 ### Structs, tuples and enums
 
-`struct Ready` defines a distinct zero-byte type. Named structs and enums accept explicit type arguments. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
+`struct Ready` defines a distinct zero-byte type. Struct and enum constructors infer type arguments from their fields, payloads and expected result type. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
 
 ```ember
 io display: textout = textout(2);
@@ -133,8 +133,8 @@ enum Choice<T> { none, one(T), both { items: Pair<T> } }
 fn main() {
   let a = 12;
   let a = "banana";
-  let pair = Pair<char> { first: a[0], second: '!', state: Ready };
-  let choice = Choice<char>::both { items: pair };
+  let pair = Pair { first: a[0], second: '!', state: Ready };
+  let choice = Choice::both { items: pair };
   let chars = switch choice {
     Choice::none -> ('?', '?'),
     Choice::one -> (choice.0, '!'),
@@ -160,14 +160,19 @@ fn max<T>(a: T, b: T): T {
 }
 
 fn main() {
-  let unsigned = max<uint>(2, 7);
-  let signed = max<int>(-3, 1);
-  let compare: (int, int) -> int = max<int>;
+  let unsigned = max(2, 7);
+  let signed = max(-3, 1);
+  let narrow = max<byte>(2, 7);
+  let compare: (int, int) -> int = max;
   let again = compare(-2, -1);
 }
 ```
 
-Specify type arguments explicitly, including when taking a function pointer. Multiple parameters use `fn apply<A, B>(x: A, f: (A) -> B): B { f(x) }`. Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. Entry points (`main` and IO handlers) must be concrete.
+Ember infers type arguments at each use from the arguments and the expected result, including the expected signature of a function pointer. Given `fn apply<A, B>(x: A, f: (A) -> B): B { f(x) }`, the call `apply(3) { it > 1 }` infers `A = uint` and `B = bool`.
+
+When a use leaves a parameter unknown, supply the type arguments or annotate the result. For example, use `Choice<char>::none` or `let empty: Choice<char> = Choice::none;`. Type annotations themselves still require all arguments. Inference uses the current expression, so a later use of `empty` cannot supply the missing type.
+
+Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. Entry points (`main` and IO handlers) must be concrete.
 
 Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
@@ -177,7 +182,7 @@ Open **Mono** to inspect the concrete trees, their EmberASM labels, address rang
 
 The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<uint>` are rejected.
 
-Call a constructor with `let v = Vec<byte>::new(alloc(4));`. The calls `v.first()` and `Vec<byte>::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
+Call a constructor with `let v = Vec::new(alloc(4));`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
 Use `defer v.free();` to call the cleanup method on leaving the enclosing block. A defer takes a call returning unit. Calls run in reverse declaration order on fallthrough, return, break and continue. The expression is evaluated at exit using the original bindings, including mutations made since the defer was declared. Shadowing introduces a distinct binding. Return values are evaluated before cleanup. Panics and CPU traps halt immediately.
 
@@ -344,7 +349,6 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 - Explore additional Git hosts and offline library storage.
 - Prototype a language server and execution outside the browser.
 - Explore generic constraints.
-- Allow type arguments to be omitted when the compiler can infer them.
 - Backlog items include modules, visibility rules and imports.
 - Backlog: `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 

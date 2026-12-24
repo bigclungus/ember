@@ -996,8 +996,12 @@ impl Parser<'_> {
         if self.records.contains(&name) || name == "Self" && self.owner.is_some() {
             let ty = if name == "Self" && self.owner.is_some() {
                 self.owner.clone().unwrap()
-            } else {
+            } else if self.text() == "<" {
                 self.named(&name, at)?
+            } else {
+                // An expression can infer a record's arguments from fields,
+                // method arguments or context. Type positions still use named().
+                name.clone()
             };
             let owner = &self.b.types[&ty];
             if self.text() == "." || self.text() == "::" && !owner.is("enum") {

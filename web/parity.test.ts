@@ -11,7 +11,7 @@ test('native emberc and WASM agree on the complete build and include diagnostics
   const root = mkdtempSync(join(tmpdir(),'ember-'));
   try {
     const file = join(root,'main.ember');
-    const main = '@!include(/math)\nfn main(){ display[0] = id<char>(\'A\'); }';
+    const main = '@!include(/math)\nfn main(){ display[0] = id(\'A\'); }';
     const math = 'io display: textout = textout(2);\nfn id<T>(x:T):T {x}';
     writeFileSync(file,main);
     writeFileSync(join(root,'math'),math);

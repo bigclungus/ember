@@ -303,7 +303,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         for (const instance of t.specializations) showLayout(decl,instance);
       }
       if (!b.analysis.templates.size && stage.children.length===1)
-        stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id<uint>(42) to inspect its concrete version.'));
+        stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id(42) to inspect its concrete version.'));
       for (const [name,template] of b.analysis.templates) {
         const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
         const [owner,method] = name.split('::');

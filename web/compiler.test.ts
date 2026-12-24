@@ -1020,7 +1020,7 @@ test('generic records share layouts across nested applications, functions, point
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[17,12,9,0]);
   assert.ok(b.analysis!.functions.has('wrap<Box<uint>>'));
   for (const [source,pattern] of [
-    ['struct X<T>{ a:T } fn main(){ X {a:0}; }',/expects 1/],
+    ['struct X<T>{ a:T } fn main(){ let x:X = X {a:0}; }',/expects 1/],
     ['struct X<T>{ a:T } fn main(){ X<uint>{a:true}; }',/Expected uint/],
     ['struct X<T>{ a:X<T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
     ['struct X<T>{ a:X<*T> } fn main(){ sizeof(X<uint>); }',/Recursive/],
@@ -1404,4 +1404,114 @@ test('repo declarations are top level and reject redefinitions and traversal',()
   assert.match(compile('@!include(lib/mem)\n'+main).error!.message,/Unknown repository alias/);
   assert.match(compile(first+'@!include(lib/../mem)\n'+main).error!.message,/absolute project path/);
   assert.ok(compile('// '+first+'fn main(){let s="@!repo(lib, https://example.org/a.git)";}').program);
+});
+
+test('inferred functions share specializations with explicit calls and use numeric context',()=>{
+  const b=load(maxSource+`
+    fn identity<T>(x:T):T {x}
+    fn zero<T>():T {0}
+    fn main(){
+      let small:byte = 6;
+      let n=max(3,small);
+      let neg=max(3,-2);
+      let s:int=max(1,8);
+      let v:byte=zero();
+      let p:(uint)->uint=identity;
+      *(4000 as *uint)=p(identity(40))+identity<uint>(2);
+      *(4004 as *uint)=(n as uint)+(neg as uint)+(s as uint)+(v as uint);
+    }`);
+  run();
+  assert.deepEqual([4000,4004].map(x=>cpu.memory_read(x)),[42,17]);
+  const f=b.analysis!.functions;
+  assert.equal(f.get('identity<uint>')!.sites.length,3);
+  assert.equal(f.get('max<int>')!.sites.length,2);
+  assert.ok(f.has('max<byte>') && f.has('zero<byte>'));
+});
+
+test('generic inference checks arguments once, independently of runtime order',()=>{
+  const b=load(`static calls:uint=0;
+    fn record(x:uint):uint {calls=calls*10+x; x}
+    fn left<T>(x:T,y:T):T { x }
+    fn apply<A,B>(v:A,f:(A)->B):B { f(v) }
+    fn main(){
+      let n = left(apply(record(1)){ it+1 },record(2));
+      *(4000 as *uint)=calls*10+n;
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),122);
+  assert.equal([...b.analysis!.functions.values()].filter(f=>f.node.kind==='Lambda').length,1);
+  assert.equal(b.analysis!.functions.get('apply<uint, uint>')!.sites.length,1);
+});
+
+test('generic callbacks, implicit it, typed lambdas and generic function references',()=>{
+  const b=load(`fn id<T>(x:T):T {x}
+    fn apply<A,B>(v:A,f:(A)->B):B { f(v) }
+    fn reverse<A,B>(f:(A)->B,v:A):B { f(v) }
+    fn main(){
+      let n=apply(3){ it>1 };
+      let v=apply(8){ a:byte -> a as uint };
+      let c=reverse({ x -> x+1 },v);
+      *(4000 as *uint)=apply(c,id)+(n as uint);
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),10);
+  for (const name of ['apply<uint, bool>','apply<byte, uint>','reverse<uint, uint>','id<uint>'])
+    assert.ok(b.analysis!.functions.has(name),name);
+});
+
+test('infer generic records and associated functions inside another specialization',()=>{
+  const b=load(`struct Box<T> { item:T }
+    struct Flag<T>
+    enum Maybe<T> { none, some(T), pair { x:T, y:T } }
+    impl Box<T> {
+      fn new(item:T):Self { Self {item} }
+      fn get(self):T {self.item}
+    }
+    fn wrap<T>(item:T): Box<T> { Box {item} }
+    fn read<T>(v:Maybe<T>,other:T):T {
+      switch v {Maybe::some -> v.0, Maybe::pair -> v.y, _ -> other}
+    }
+    fn main(){
+      let b=Box::new(Box {item:12});
+      let c=wrap(b);
+      let d=Box::get(c);
+      let none:Maybe<uint>=Maybe::none;
+      let marker:Flag<bool>=Flag;
+      let m=Maybe::pair {y:d.get().item,x:1};
+      *(4000 as *uint)=read(none,3)+read(m,1)+read(Maybe::some(4),9);
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),19);
+  assert.ok(b.analysis!.functions.has('Box<Box<uint>>::new'));
+  assert.ok(b.analysis!.functions.has('wrap<Box<Box<uint>>>'));
+});
+
+test('infer array, tuple, pointer and slice types with the existing array borrow conversion',()=>{
+  const b=load(`fn head<T>(s:&[T]):T {s[0]}
+    fn first<T>(a:[T;2]):T { a[0] }
+    fn select<A,B>(x:(A,*B)):B { *x.1 }
+    fn main(){
+      let a=[10,11];
+      let v=head(&a);
+      let t=select((true,&v));
+      *(4000 as *uint)=t+first(a)+(head("A") as uint);
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),85);
+  assert.ok(b.analysis!.functions.has('select<bool, uint>'));
+});
+
+test('inference errors at the call site, and concrete type annotations remain required',()=>{
+  for(const [src,re] of [
+    ['fn f<T>():uint { sizeof(T) } fn main(){f();}',/Cannot infer T.*f<T>/],
+    ['fn id<T>(x:T):T{x} fn main(){let f=id;}',/Cannot infer T/],
+    ['enum E<T>{none} fn main(){let a=E::none;}',/Cannot infer T/],
+    ['fn dup<T>(x:(T,T)){} fn main(){dup((true,1));}',/Conflicting types for T/],
+    ['fn f<T>(x:T,y:T){} fn main(){f(true,1);}',/Expected bool, got uint/],
+    ['fn f<T>(x:T){} fn main(){f();}',/expects 1/],
+    ['struct Box<T>{v:T} fn main(){let b:Box = Box {v:0};}',/expects 1/],
+    ['fn f<T>(x:T):T{x} fn main(){let a:byte=f(256);}',/out of range/],
+  ] as const) assert.match(compile(src).error?.message ?? '',re,src);
+  const err=compile('@!include(/lib)\nfn main(){}',new Map([['/lib','fn empty<T>(){}\nfn g(){empty();}']])).error!;
+  assert.match(err.message,/\/lib · Line 2.*Cannot infer T/);
 });

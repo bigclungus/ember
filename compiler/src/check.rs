@@ -1,4 +1,5 @@
 use super::*;
+mod infer;
 #[derive(Default, Serialize, Debug)]
 pub struct Analysis {
     pub functions: Map<String, Function>,
@@ -550,6 +551,12 @@ impl Checker<'_> {
     // A noncapturing lambda is a function with its own stack frame. Check
     // it immediately, since the surrounding expression may need its result.
     fn lambda(&mut self, id: Id, hint: &Ty) -> Result<String> {
+        // A generic callback may have concrete inputs but an unknown
+        // result. Infer that result from the body just like a free lambda.
+        let mut hint = hint.clone();
+        if hint.is("function") && self.b.types[&hint.result].symbolic {
+            hint.result.clear();
+        }
         let mut n = self.b.nodes[id].clone();
         if n.kind == "Block" {
             n.form = "";
@@ -591,13 +598,19 @@ impl Checker<'_> {
         for (i, &p) in params.iter().enumerate() {
             let arg = &mut self.b.nodes[p];
             if arg.declared.is_empty() {
-                arg.declared = hint.args.get(i).cloned().ok_or_else(|| {
-                    arg.span.err(format!(
+                arg.declared = hint
+                    .args
+                    .get(i)
+                    .filter(|t| !self.b.types[t].symbolic)
+                    .cloned()
+                    .ok_or_else(|| {
+                        arg.span.err(format!(
                         "Cannot infer type of {}. Annotate the parameter or the function pointer",
                         arg.text
                     ))
-                })?;
+                    })?;
             } else if let Some(expected) = hint.args.get(i)
+                && !self.b.types[expected].symbolic
                 && expected != &arg.declared
             {
                 return Err(arg
@@ -759,7 +772,12 @@ impl Checker<'_> {
                     .get(op)
                     .filter(|_| binding.is_none() && (op != "alloc" || !n.type_args.is_empty()))
                 {
-                    self.specialize(id, template, n.type_args.clone())?
+                    let args = if n.type_args.is_empty() {
+                        self.infer_function(id, template, scope, hint, None)?
+                    } else {
+                        n.type_args.clone()
+                    };
+                    self.specialize(id, template, args)?
                 } else if !n.type_args.is_empty() {
                     return Err(n.span.err(format!("{op} is not a generic function")));
                 } else if let Some(var) = binding {
@@ -875,9 +893,17 @@ impl Checker<'_> {
                     if unknown {
                         return Err(left.span.err(format!("Unknown function {name}")));
                     }
-                    let callee = match self.method(x, scope)? {
-                        Some(ty) => ty,
-                        None => self.expr(x, scope, "")?,
+                    let callee = if let Some(template) = self.implicit_template(&left) {
+                        let args =
+                            self.infer_function(x, template, scope, hint, Some(&n.children[1..]))?;
+                        let ty = self.specialize(x, template, args)?;
+                        self.a.types.insert(x, ty.clone());
+                        ty
+                    } else {
+                        match self.method(x, scope)? {
+                            Some(ty) => ty,
+                            None => self.expr(x, scope, "")?,
+                        }
                     };
                     let implicit = self.a.receivers.contains_key(&x) as usize;
                     let f = self.b.types[&callee].clone();
@@ -917,7 +943,7 @@ impl Checker<'_> {
                         .iter()
                         .zip(f.args.into_iter().skip(implicit))
                     {
-                        let actual = self.expr(arg, scope, &want)?;
+                        let actual = self.argument(arg, scope, &want)?;
                         if arg == y && explicit && self.b.types[&want].element == actual {
                             self.a.receivers.insert(x, arg);
                             continue;
@@ -1041,7 +1067,11 @@ impl Checker<'_> {
                     let t = self.check(
                         x,
                         scope,
-                        if op == "-" { "int" } else { "" },
+                        match op {
+                            "-" => "int",
+                            "&" if hint_ty.is("pointer") => &hint_ty.element,
+                            _ => "",
+                        },
                         if op == "&" { Address } else { Read },
                     )?;
                     result = match op {
@@ -1086,7 +1116,7 @@ impl Checker<'_> {
                 result = self.b.types.array(&elem, count)
             }
             "Construct" => {
-                result = n.declared.clone();
+                result = self.infer_record(&n, scope, hint)?;
                 let t = &self.b.types[&result];
                 let shape = t
                     .shapes
@@ -1114,7 +1144,9 @@ impl Checker<'_> {
                     })?;
                     self.a.fields.insert(init, f.clone());
                     self.a.types.insert(init, f.ty.clone());
-                    self.require(arg.x(), scope, &f.ty)?;
+                    let expr = arg.x();
+                    let actual = self.argument(expr, scope, &f.ty)?;
+                    self.expect(expr, &actual, &f.ty)?;
                 }
                 if !missing.is_empty() {
                     return Err(n.span.err(format!(
@@ -1331,8 +1363,14 @@ impl Checker<'_> {
             _ => return Err(n.span.err(format!("Unexpected expression {}", n.kind))),
         }
         self.b.types.layout(&result, n.span)?;
+        Ok(self.coerce(id, result, hint))
+    }
+
+    fn coerce(&mut self, id: Id, mut result: String, hint: &str) -> String {
         let t = &self.b.types[&result];
-        if t.is("pointer") && hint_ty.is("slice") {
+        if t.is("pointer")
+            && let Some(hint_ty) = self.b.types.0.get(hint).filter(|ty| ty.is("slice"))
+        {
             let inner = &self.b.types[&t.element];
             if inner.is("array") && hint_ty.element == inner.element {
                 self.a.decay.insert(id, inner.length);
@@ -1340,6 +1378,6 @@ impl Checker<'_> {
             }
         }
         self.a.types.insert(id, result.clone());
-        Ok(result)
+        result
     }
 }
