@@ -11,6 +11,9 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     });
     let (mut headers, mut depth, mut asm) = (vec![], 0i32, false);
     let mut continued_line = None;
+    let mut doc_lines = Vec::new();
+    let mut last_doc = 0;
+    let mut line_start = true;
     let mut rest = source;
     let mut loc = Span {
         start: 0,
@@ -32,7 +35,14 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             &rest[..ch.len_utf8()]
         };
         loc.end = loc.start + text.encode_utf16().count();
-        if !body && text == "\\" {
+        if !body && line_start && text.starts_with("///") && !text.starts_with("////") {
+            if last_doc + 1 != loc.line {
+                doc_lines.clear();
+            }
+            let line = text[3..].trim_end_matches('\r');
+            doc_lines.push(line.strip_prefix(' ').unwrap_or(line));
+            last_doc = loc.line;
+        } else if !body && text == "\\" {
             // Escape exactly one physical newline. A further blank line
             // still terminates a complete statement.
             let tail = rest[1..].trim_start_matches([' ', '\t']);
@@ -78,8 +88,15 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                     _ => "operator",
                 }
             };
+            let docs = if !body && line_start && last_doc + 1 == loc.line {
+                doc_lines.join("\n")
+            } else {
+                String::new()
+            };
+            doc_lines.clear();
             tokens.push(Token {
                 kind,
+                docs,
                 continued: continued_line.take() == Some(loc.line),
                 end_line: None,
                 global: None,
@@ -87,8 +104,12 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                 span: loc,
             });
         }
+        if !text.trim().is_empty() {
+            line_start = false;
+        }
         for ch in text.chars() {
             if ch == '\n' {
+                line_start = true;
                 loc.line += 1;
                 loc.col = 1
             } else {
@@ -100,6 +121,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     }
     tokens.push(Token {
         kind: "end",
+        docs: String::new(),
         continued: false,
         end_line: None,
         global: None,
@@ -137,6 +159,32 @@ impl Build {
             .max(e.at.start);
         e.at.line = row.line;
         e.file = Some(row.file.clone());
+    }
+}
+// Include expansion can put unrelated physical lines next to one another.
+// Keep only the contiguous suffix immediately above the item in its own file.
+pub(crate) fn bound_docs(tokens: &mut [Token], origins: &[Origin]) {
+    if origins.is_empty() {
+        return;
+    }
+    for t in tokens.iter_mut().filter(|t| !t.docs.is_empty()) {
+        let mut i = t.span.line - 1;
+        let mut start = t.docs.len() + 1;
+        for line in t.docs.rsplit('\n') {
+            if i == 0
+                || origins[i - 1].file != origins[i].file
+                || origins[i - 1].line + 1 != origins[i].line
+            {
+                break;
+            }
+            start -= line.len() + 1;
+            i -= 1;
+        }
+        if start > t.docs.len() {
+            t.docs.clear();
+        } else if start != 0 {
+            t.docs.drain(..start);
+        }
     }
 }
 pub fn valid_path(s: &str) -> bool {
@@ -576,6 +624,7 @@ pub(crate) fn append_module(
     for t in &mut tokens {
         shift(&mut t.span);
     }
+    bound_docs(&mut tokens, &b.origins);
     b.tokens.pop();
     b.tokens.extend_from_slice(&tokens);
     tokens.pop();

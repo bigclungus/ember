@@ -166,7 +166,19 @@ pub(crate) fn resolve(
         m.scopes[""].declare(&name, &name, at)?;
         m.collect(b, read, &name, &name, &remote, "", tokens, 1)?;
     }
-    m.imports(b)?;
+    let result = m.imports(b);
+    for (scope, s) in &m.scopes {
+        for (name, target) in s
+            .exports
+            .iter()
+            .chain(s.names.iter().filter(|_| scope.is_empty()))
+        {
+            if let Some(&at) = b.definitions.get(target) {
+                b.definitions.entry(join(scope, name)).or_insert(at);
+            }
+        }
+    }
+    result?;
     Ok(m)
 }
 
@@ -247,6 +259,7 @@ impl Modules {
                             return Err(name.span.err(format!("Duplicate module {child}")));
                         }
                         s.declare(&name.text, &child, name.span)?;
+                        b.definitions.insert(child.clone(), name.span);
                         let path = format!("{dir}/{}", name.text);
                         // A module declared by a remote include belongs to that
                         // repository even if the include is in the local root.
@@ -332,6 +345,7 @@ impl Modules {
                                     return Err(name.span.err(format!("Duplicate name {key}")));
                                 }
                                 s.declare(&name.text, &key, name.span)?;
+                                b.definitions.insert(key, name.span);
                             }
                         }
                     }

@@ -6,6 +6,18 @@
 
 [Open Ember IDE](https://apps.clung.us/ember/ide) for a Monaco workspace backed by the same Rust compiler, assembler and CPU as the playground. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
 
+Write consecutive `///` lines directly above a declaration. Use a bare `///` for a paragraph break. Hover a name or expand a completion to read docs from the current sources, including libraries. On touchscreens, put the cursor on the name and tap the book in the editing strip. The command palette also has **Show documentation at cursor**.
+
+```ember
+/// Returns twice [n].
+///
+/// See [triple] for the `n * 3` version.
+fn twice(n: Uint) = n + n
+fn triple(n: Uint) = n * 3
+```
+
+Brackets link to a declaration when the IDE can resolve it. Backticks only format code. A blank source line or an ordinary comment separates docs from a declaration. Library authors only need to distribute their source.
+
 Click the gutter or press F9 to toggle a breakpoint. F5 starts or resumes debugging. Step over with F10, into a call with F11 and out with Shift+F11. Use EmberASM above the editor to view generated instructions or save an editable copy. Value evaluates an expression on an isolated CPU. Memory accepts addresses and labels.
 
 The first visit copies any existing playground drafts. The IDE then autosaves a separate workspace in this browser. Clearing site storage removes browser files. Download files you want to keep elsewhere.
@@ -467,7 +479,12 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 - Prototype a language server and execution outside the browser.
 - Explore generic constraints.
 - Add visibility rules for module items.
-- Backlog: `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
+
+### Backlog
+
+- Support `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
+- Revisit `io` devices now that Ember has outgrown the original device model.
+- Explore automatic freeing of locals.
 
 ## Instructions
 

@@ -1,7 +1,7 @@
 import type { StdLibrary } from './ide-stdlib.js';
 import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
-import { definition, registerLanguages, symbols, type Model, type SymbolInfo } from './ide-language.js';
+import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
   browserProject,
   storageKey,
@@ -563,7 +563,7 @@ function drawFiles() {
   document.title = nameOf(active) + ' · Ember IDE';
   const outline = $('outline');
   outline.replaceChildren();
-  for (const s of index.filter((s) => s.model === files.get(active) && s.kind !== 'let'))
+  for (const s of index.filter((s) => s.model === files.get(active) && s.kind !== 'let' && !s.declName))
     outline.append(
       row(
         s.kind === 'fn' ? 'symbol-method' : s.kind === 'label' ? 'symbol-key' : 'symbol-class',
@@ -937,6 +937,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     item.classList.add('bad');
     problems.append(item);
   }
+  let checked: Build | undefined;
   let message = '',
     waiting = false;
   try {
@@ -948,6 +949,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     } else {
       const data = project();
       const build = compile(data.main, data.files);
+      checked = build;
       if (build.missing && !library.files.has(build.missing)) {
         waiting = true;
         message = 'Loading ' + libraryName(build.missing);
@@ -1005,11 +1007,10 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     $('count').classList.toggle('bad', n > 0);
     if (!n && !loading) problems.append(element('div', 'muted', 'No problems in the current build.'));
     for (const [p, model] of files) m.editor.setModelMarkers(model, 'ember', markers.get(p) ?? []);
-    index = [...files]
-      .filter(([p]) => p !== generated || active === generated)
-      .filter(([, model]) => !stdIndex.has(model))
-      .flatMap(([, model]) => symbols(model))
-      .concat(...stdIndex.values());
+    const sources = new Map([...files].filter(([p, model]) =>
+      (p !== generated || active === generated) && !stdIndex.has(model),
+    ));
+    index = projectSymbols(sources, entry, checked).concat(...stdIndex.values());
     drawFiles();
     if (n) message = n + ' error' + (n === 1 ? '' : 's');
     status(message, n > 0);
@@ -1444,6 +1445,17 @@ redo.onclick = () => {
   editor.focus();
   editor.trigger('toolbar', 'redo', null);
 };
+const docs = element('button', '');
+docs.id = 'edit-docs';
+docs.title = 'Show documentation at cursor';
+docs.setAttribute('aria-label', docs.title);
+docs.append(icon('book'));
+docs.onmousedown = (e) => e.preventDefault();
+docs.onclick = () => {
+  editor.focus();
+  editor.trigger('toolbar', 'editor.action.showHover', undefined);
+};
+$('symbols').append(docs);
 on('shade', closeDrawers);
 on('panels', () => {
   closeChat();

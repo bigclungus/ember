@@ -26,7 +26,7 @@ test('stdlib keeps module and impl scope, generic signatures and source position
     'std::collections::Vec::size', 'std::Bytes',
   ]);
   const push = items[2];
-  assert.equal(push.docs, 'Append one. Mutates the vector.');
+  assert.equal(push.docs, 'Append one.\nMutates the vector.');
   assert.equal(push.line, 6);
   assert.equal(push.col, 8);
   assert.equal(items[3].detail, 'fn size(self)');

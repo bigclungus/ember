@@ -1,6 +1,7 @@
 import type * as M from 'monaco-editor';
 import { ops, registers } from './assembler.js';
-import { keywords } from './language.js';
+import { keywords, lex, type Span, type Tree } from './language.js';
+import { ENTRY, sourceSpan, type Build } from './compiler.js';
 
 export type Model = M.editor.ITextModel;
 export type SymbolInfo = {
@@ -12,6 +13,7 @@ export type SymbolInfo = {
   kind: string;
   qualified?: string;
   aliases?: string[];
+  declName?: string;
   docs?: string;
   path?: string;
 };
@@ -43,39 +45,258 @@ const words = [
   'heap',
   'panic',
 ];
+// Lex independently so docs still work in unfinished buffers and modules
+// which the current entry doesn't compile. Comments never enter ASM bodies.
+type Headers = Map<string, Map<string, { line: number; col: number }>>;
+const symbolCache = new WeakMap<Model, { version: number; items: SymbolInfo[]; headers: Headers }>();
+const references = new WeakMap<Model, Map<string, string>>();
 export function symbols(model: Model): SymbolInfo[] {
-  const asm = model.getLanguageId() === 'emberasm';
-  const result: SymbolInfo[] = [];
-  model.getLinesContent().forEach((line, i) => {
-    const m = asm
-      ? line.match(/^\s*(?:@[\w:]+\s+([\w]+)|([\w]+):)/)
-      : line.match(
-          /^\s*(?:(?:infix|asm)\s+)*(fn|struct|enum|typealias|mod|static|io|let)\s+(?:mut\s+)?(?:[\w<>]+\.)?(\w+)/,
-        );
-    if (!m) return;
-    const name = m[2] || m[1];
-    result.push({
-      model,
-      line: i + 1,
-      col: m[0].lastIndexOf(name) + 1,
-      name,
-      kind: asm ? 'label' : m[1],
-      detail: line.trim().split('{')[0].trim(),
+  const version = model.getVersionId();
+  const old = symbolCache.get(model);
+  if (old?.version === version) return old.items;
+  const items: SymbolInfo[] = [];
+  const headers: Headers = new Map();
+  if (model.getLanguageId() === 'emberasm') {
+    model.getLinesContent().forEach((line, i) => {
+      const m = line.match(/^\s*(?:@[\w:]+\s+([\w]+)|([\w]+):)/);
+      if (!m) return;
+      const name = m[2] || m[1];
+      items.push({
+        model,
+        line: i + 1,
+        col: m[0].lastIndexOf(name) + 1,
+        name,
+        kind: 'label',
+        detail: line.trim(),
+      });
     });
-  });
-  return result;
+  } else {
+    const text = model.getValue(),
+      ts = lex(text, [], true);
+    for (let i = 0; i < ts.length; i++) {
+      const t = ts[i],
+        kind = t.text;
+      if (
+        t.kind !== 'keyword' ||
+        !['fn', 'struct', 'enum', 'typealias', 'static', 'mod', 'io', 'let'].includes(kind)
+      )
+        continue;
+      let first = i;
+      if (kind === 'fn') while (first && ['infix', 'asm'].includes(ts[first - 1].text)) first--;
+      let j = i + 1;
+      if (ts[j]?.text === 'mut') j++;
+      let owner: string | undefined;
+      if (kind === 'fn') {
+        let k = j + 1;
+        if (ts[k]?.text === '<') while (k < ts.length && !['(', '{', ';', '.'].includes(ts[k].text)) k++;
+        if (ts[k]?.text === '.') {
+          owner = ts[j].text;
+          j = k + 1;
+        }
+      }
+      const name = ts[j];
+      if (name?.kind !== 'identifier') continue;
+      const params = new Map<string, { line: number; col: number }>();
+      if (['fn', 'struct', 'enum', 'typealias'].includes(kind)) {
+        let depth = 0;
+        for (let k = j + 1; k < ts.length; k++) {
+          const p = ts[k];
+          if (['{', ';', '=', '}'].includes(p.text) || (!depth && k > j + 1 && ts[k - 1].text !== '>')) break;
+          if (p.text === '(' || p.text === '<') depth++;
+          else if (p.text === ')' || p.text === '>') depth--;
+          else if (p.text === '>>') depth -= 2;
+          else if (depth === 1 && ['(', ',', '<'].includes(ts[k - 1].text) && p.kind === 'identifier')
+            params.set(p.text, { line: p.line, col: p.col });
+          if (depth <= 0 && p.text !== '>') break;
+        }
+      }
+      if (params.size) headers.set(name.line + ':' + name.col, params);
+      const start = ts[first];
+      const head = text
+        .slice(start.start, Math.max(name.end, start.start + 640))
+        .split(kind === 'typealias' ? /[;\n]/ : /[;{\n]/)[0];
+      const detail = (kind === 'fn' ? head.split('=')[0] : head).trim();
+      items.push({
+        model,
+        line: name.line,
+        col: name.col,
+        name: name.text,
+        kind,
+        detail,
+        docs: start.docs,
+        qualified: owner ? owner + '::' + name.text : undefined,
+      });
+    }
+  }
+  symbolCache.set(model, { version, items, headers });
+  return items;
 }
 
+// Attach the resolver's paths (including renamed imports and re-exports)
+// to the exact definition, never to a same-named item in another file.
+export function projectSymbols(files: Map<string, Model>, entry: string, build?: Build) {
+  const result: SymbolInfo[] = [];
+  const locations = new Map<string, SymbolInfo>();
+  for (const [path, model] of files) {
+    references.set(model, new Map());
+    for (const s of symbols(model)) {
+      const copy = { ...s, path };
+      result.push(copy);
+      locations.set(path + '#' + s.line + ':' + s.col, copy);
+    }
+  }
+  if (!build) return result;
+  const original = (at: Span) => {
+    const span = sourceSpan(build, at);
+    return { ...span, path: span.file && span.file !== ENTRY ? span.file : entry };
+  };
+  // Use checked receiver types to distinguish identically named methods
+  // and fields. Fall back to source names while a file is being edited.
+  const types = build.analysis?.types;
+  if (types)
+    for (const n of types.keys()) {
+      const field = n.kind === 'Field' && n.field;
+      if (!field && n.kind !== 'Name') continue;
+      const owner = field && types.get(n.children[0])?.name.replace(/^\*+|<.*>/g, '');
+      const key = owner ? owner + '::' + n.text : n.text;
+      if (!key.includes('::')) continue;
+      const at = original(field || n),
+        model = files.get(at.path);
+      if (model) references.get(model)?.set(at.line + ':' + at.col, key);
+    }
+  for (const [key, span] of Object.entries(build.definitions)) {
+    const { path, line, col } = original(span);
+    const s = locations.get(path + '#' + line + ':' + col);
+    if (!s) continue;
+    const name = key.split('::').pop()!;
+    if (name !== s.name) result.push({ ...s, declName: s.name, name, qualified: key, aliases: [] });
+    else if (!s.qualified) s.qualified = key;
+    else (s.aliases ??= []).push(key);
+  }
+  function member(n: Tree, owner: string) {
+    const { path, line, col } = original(n),
+      model = files.get(path);
+    const qualified = owner + '::' + n.text;
+    if (model && (n.kind === 'Member' || n.kind === 'Variant') && !/^\d+$/.test(n.text)) {
+      result.push({
+        model,
+        name: n.text,
+        path,
+        line,
+        col,
+        kind: n.kind,
+        docs: n.docs,
+        qualified,
+        detail: model
+          .getLineContent(line)
+          .slice(col - 1)
+          .split(/[,}]/)[0]
+          .trim(),
+      });
+    }
+    for (const c of n.children) member(c, qualified);
+  }
+  for (const n of build.ast?.children ?? []) {
+    if (n.kind === 'Struct' || n.kind === 'Enum') for (const c of n.children) member(c, n.text);
+    if (n.kind === 'Function' && n.text.includes('::')) {
+      const { path, line } = original(n);
+      const s = result.find(
+        (s) => s.path === path && s.line === line && s.kind === 'fn' && n.text.endsWith('::' + s.name),
+      );
+      if (s) s.qualified = n.text.replace(/<[^>]*>/g, '');
+    }
+  }
+  return result;
+}
 function qualifier(model: Model, line: number, start: number) {
-  return model.getLineContent(line).slice(0, start - 1).match(/(?:\w+::)+$/)?.[0];
+  return model
+    .getLineContent(line)
+    .slice(0, start - 1)
+    .match(/(?:\w+::)+$/)?.[0];
 }
 function matches(s: SymbolInfo, prefix: string) {
-  return [s.qualified, ...(s.aliases ?? [])].some(q =>
-    q === prefix + s.name || q?.endsWith('::' + prefix + s.name));
+  return [s.qualified, ...(s.aliases ?? [])].some(
+    (q) => q === prefix + s.name || q?.endsWith('::' + prefix + s.name),
+  );
 }
 const labelFor = (s: SymbolInfo) => s.aliases?.[0] ?? s.qualified;
-const docFor = (s: SymbolInfo) => [labelFor(s), s.docs, s.path && s.path + ':' + s.line]
-  .filter(Boolean).join('\n\n');
+const docCommand = 'ember.openDocumentationTarget';
+type Target = Pick<SymbolInfo, 'model' | 'line' | 'col'>;
+
+// Parameters and type parameters are private to the declaration. Keep them
+// out of global completion results, including for the bundled library.
+function parameter(s: SymbolInfo, name: string): Target | undefined {
+  const { model } = s;
+  symbols(model);
+  const header = symbolCache.get(model)?.headers.get(s.line + ':' + s.col);
+  const at = header?.get(name);
+  if (at) return { model, ...at };
+}
+
+function reference(index: SymbolInfo[], s: SymbolInfo, ref: string): Target | undefined {
+  const path = ref.replace(/<[^>]+>/g, '').replaceAll('.', '::');
+  const parts = path.split('::');
+  const local = parameter(s, parts[0]);
+  if (local && parts.length === 1) return local;
+  const name = parts.at(-1)!;
+  const defs = index.filter((item) => item.name === name && item.kind !== 'let' && item.kind !== 'label');
+  const sameFile = defs.filter((item) => item.model === s.model);
+  const scope = (s.qualified ?? '').split('::');
+  if (parts[0] === 'self' || parts[0] === 'Self') {
+    const member = defs.find((d) => hasPath(d, [...scope.slice(0, -1), ...parts.slice(1)].join('::')));
+    if (member) return member;
+  }
+  while (scope.length) {
+    const key = [...scope, ...parts].join('::');
+    const match = defs.find((d) => hasPath(d, key));
+    if (match) return match;
+    scope.pop();
+  }
+  if (parts.length > 1) {
+    const full = defs.find((d) => hasPath(d, path)) ?? defs.find((d) => d.qualified?.endsWith('::' + path));
+    if (full) return full;
+    // A built-in property like src.size has no separate declaration.
+    if (local) return local;
+    if (parts[0] === 'self' || parts[0] === 'Self') return sameFile[0];
+    return;
+  }
+  return sameFile.length === 1
+    ? sameFile[0]
+    : (defs.find((d) => hasPath(d, name)) ?? (defs.length === 1 ? defs[0] : undefined));
+}
+
+// Only the command below is enabled. It accepts a position in an already
+// indexed model, never a URL, path, editor action or arbitrary command.
+export function documentation(index: SymbolInfo[], s: SymbolInfo): M.IMarkdownString {
+  const source = s.docs ?? '';
+  const value = source.replace(
+    /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`{1,2})[^\n]*?\2|\\.|!\[|\[([a-zA-Z_]\w*(?:<[\w, ]+>)?(?:(?:::|\.)\w+(?:<[\w, ]+>)?)*)\](?![(:])/g,
+    (raw, _fence, _inline, ref: string | undefined) => {
+      if (raw === '![') return '\\![';
+      if (!ref) return raw;
+      const t = reference(index, s, ref);
+      if (!t) return raw;
+      const args = encodeURIComponent(JSON.stringify([t.model.id, t.line, t.col]));
+      return '[' + ref + '](command:' + docCommand + '?' + args + ')';
+    },
+  );
+  return {
+    value,
+    isTrusted: { enabledCommands: [docCommand] },
+    supportHtml: false,
+    supportThemeIcons: false,
+  };
+}
+function hasPath(s: SymbolInfo, key: string) {
+  return s.qualified === key || s.aliases?.includes(key);
+}
+function docFor(index: SymbolInfo[], s: SymbolInfo) {
+  const md = documentation(index, s);
+  const value = [labelFor(s), md.value, s.path && '`' + s.path.replaceAll('`', '') + ':' + s.line + '`']
+    .filter(Boolean)
+    .join('\n\n');
+  return { ...md, value };
+}
 
 export function definition(index: SymbolInfo[], model: Model, pos: M.IPosition) {
   const id = model.getLanguageId();
@@ -84,15 +305,26 @@ export function definition(index: SymbolInfo[], model: Model, pos: M.IPosition) 
   if (!token) return;
   const word = token.word;
   const prefix = !asm && qualifier(model, pos.lineNumber, token.startColumn);
-  const defs = index.filter(s => s.model.getLanguageId() === id).filter((s) =>
-    asm ? s.name.toLowerCase() === word.toLowerCase() : s.name === word,
-  );
+  const defs = index
+    .filter((s) => s.model.getLanguageId() === id)
+    .filter((s) => (asm ? s.name.toLowerCase() === word.toLowerCase() : s.name === word));
+  const resolved = references.get(model)?.get(pos.lineNumber + ':' + token.startColumn);
+  if (resolved) {
+    const found = defs.find((s) => hasPath(s, resolved));
+    if (found) return found;
+  }
   if (prefix) {
-    const match = defs.find(s => matches(s, prefix));
+    const match = defs.find((s) => hasPath(s, prefix + word)) ?? defs.find((s) => matches(s, prefix));
     if (match || prefix.startsWith('std::')) return match;
   }
-  const local = defs.filter(s => s.model === model && s.line <= pos.lineNumber).at(-1);
-  return local ?? defs.find(s => !s.qualified) ?? defs.find(s => s.aliases?.length) ?? defs[0];
+  const local = defs.filter((s) => s.model === model && !s.declName && s.line <= pos.lineNumber).at(-1);
+  return (
+    local ??
+    defs.find((s) => s.qualified === word || s.aliases?.includes(word)) ??
+    defs.find((s) => !s.qualified) ??
+    defs.find((s) => s.aliases?.length) ??
+    defs[0]
+  );
 }
 
 export function registerLanguages(
@@ -100,6 +332,19 @@ export function registerLanguages(
   index: () => SymbolInfo[],
   open: (model: Model, line: number, col: number) => void,
 ) {
+  m.editor.registerCommand(docCommand, (_, id, line, col) => {
+    const model = index().find((s) => s.model.id === id)?.model;
+    if (
+      model &&
+      Number.isInteger(line) &&
+      Number.isInteger(col) &&
+      line > 0 &&
+      line <= model.getLineCount() &&
+      col > 0 &&
+      col <= model.getLineMaxColumn(line)
+    )
+      open(model, line, col);
+  });
   m.editor.defineTheme('ember-coal', {
     base: 'vs-dark',
     inherit: true,
@@ -111,6 +356,7 @@ export function registerLanguages(
       ['number', 'C6A1FF'],
       ['string', '9DDBB3'],
       ['comment', '8691A6'],
+      ['comment.doc', '84C4AC'],
       ['operator', '89D8D0'],
       ['register', 'F9BF89'],
       ['directive', 'D0A6F6'],
@@ -153,6 +399,14 @@ export function registerLanguages(
     m.languages.register({ id, extensions: asm ? ['.asm', '.emberasm', '.s'] : ['.mbr', '.ember'] });
     m.languages.setLanguageConfiguration(id, {
       comments: { lineComment: asm ? ';' : '//' },
+      onEnterRules: asm
+        ? []
+        : [
+            {
+              beforeText: /^\s*\/\/\/(?!\/)\s*\S.*$/,
+              action: { indentAction: m.languages.IndentAction.None, appendText: '/// ' },
+            },
+          ],
       brackets: [
         ['{', '}'],
         ['(', ')'],
@@ -162,6 +416,7 @@ export function registerLanguages(
       indentationRules: { increaseIndentPattern: /\{\s*$/, decreaseIndentPattern: /^\s*\}/ },
     });
     const code: M.languages.IMonarchLanguageRule[] = [
+      [/^\s*\/\/\/(?!\/).*/, 'comment.doc'],
       [/\/\/.*/, 'comment'],
       [/(@!|!@)\w+/, 'directive'],
       ...literals,
@@ -187,7 +442,13 @@ export function registerLanguages(
     const Kind = m.languages.CompletionItemKind;
     const pool = () => index().filter((s) => s.model.getLanguageId() === id);
     const lookup = (model: Model, pos: M.Position) => definition(index(), model, pos);
+    const details = new WeakMap<M.languages.CompletionItem, SymbolInfo>();
     m.languages.registerCompletionItemProvider(id, {
+      resolveCompletionItem(item) {
+        const s = details.get(item);
+        if (s) item.documentation = docFor(index(), s);
+        return item;
+      },
       triggerCharacters: asm ? ['@', '%'] : ['.', ':'],
       provideCompletionItems(model, pos) {
         const w = model.getWordUntilPosition(pos);
@@ -203,7 +464,7 @@ export function registerLanguages(
           kind: M.languages.CompletionItemKind,
           detail: string,
           insertText = label,
-          documentation?: string,
+          source?: SymbolInfo,
         ) {
           if (used.has(label)) return;
           used.add(label);
@@ -211,21 +472,33 @@ export function registerLanguages(
             label,
             kind,
             detail,
-            documentation,
             insertText,
             range,
             insertTextRules:
               label === insertText ? undefined : m.languages.CompletionItemInsertTextRule.InsertAsSnippet,
           });
+          if (source) details.set(suggestions[suggestions.length - 1], source);
         }
         const prefix = !asm && qualifier(model, pos.lineNumber, w.startColumn);
         const candidates = pool();
-        const scoped = prefix ? candidates.filter(s => matches(s, prefix)) : [];
+        const scoped = prefix ? candidates.filter((s) => matches(s, prefix)) : [];
         const restricted = scoped.length > 0 || (prefix && prefix.startsWith('std::'));
-        for (const s of restricted ? scoped : candidates) {
-          const kind = s.kind === 'fn' ? Kind.Function : s.kind === 'mod' ? Kind.Module :
-            s.kind === 'struct' ? Kind.Struct : s.kind === 'enum' ? Kind.Enum : Kind.Variable;
-          add(s.name, kind, s.detail, s.name, s.qualified ? docFor(s) : undefined);
+        // Prefer explicit imports to unrelated same-named project symbols.
+        const ordered = restricted
+          ? scoped
+          : [...candidates.filter((s) => hasPath(s, s.name)), ...candidates];
+        for (const s of ordered) {
+          const kind =
+            s.kind === 'fn'
+              ? Kind.Function
+              : s.kind === 'mod'
+                ? Kind.Module
+                : s.kind === 'struct'
+                  ? Kind.Struct
+                  : s.kind === 'enum'
+                    ? Kind.Enum
+                    : Kind.Variable;
+          add(s.name, kind, s.detail, s.name, s.docs || s.qualified ? s : undefined);
         }
         if (restricted) return { suggestions };
         if (!asm) {
@@ -248,8 +521,8 @@ export function registerLanguages(
             contents: [
               { value: '\`\`\`' + id + '\n' + s.detail + '\n\`\`\`' },
               ...(s.qualified ? [{ value: '`' + labelFor(s) + '`' }] : []),
-              ...(s.docs ? [{ value: s.docs }] : []),
-              { value: (s.path ?? s.model.uri.path) + ' · ' + s.line },
+              ...(s.docs ? [documentation(index(), s)] : []),
+              { value: '`' + (s.path ?? s.model.uri.path).replaceAll('`', '') + ' · ' + s.line + '`' },
             ],
           };
       },
@@ -257,7 +530,11 @@ export function registerLanguages(
     m.languages.registerDefinitionProvider(id, {
       provideDefinition(model, pos) {
         const s = lookup(model, pos);
-        if (s) return { uri: s.model.uri, range: new m.Range(s.line, s.col, s.line, s.col + s.name.length) };
+        if (s)
+          return {
+            uri: s.model.uri,
+            range: new m.Range(s.line, s.col, s.line, s.col + (s.declName ?? s.name).length),
+          };
       },
     });
     m.languages.registerDocumentSymbolProvider(id, {

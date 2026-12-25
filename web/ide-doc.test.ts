@@ -1,0 +1,105 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { compile } from './compiler.js';
+import { lex } from './language.js';
+import { projectSymbols, definition, documentation, symbols, type Model } from './ide-language.js';
+
+function model(id: string, text: string) {
+  const lines = text.split('\n');
+  return {
+    id,
+    getValue: () => text,
+    getLineContent: (n: number) => lines[n - 1],
+    getLanguageId: () => 'ember',
+    getVersionId: () => 1,
+    getWordAtPosition: ({ lineNumber, column }: { lineNumber: number; column: number }) => {
+      const word = lines[lineNumber - 1].slice(column - 1).match(/^\w+/)?.[0];
+      return word ? { word, startColumn: column } : null;
+    },
+  } as unknown as Model;
+}
+
+test('only contiguous full-line /// comments attach, preserving Markdown and CRLF locations', () => {
+  const group = '  /// One\r\n  ///\r\n  ///   two\r\n';
+  const source = group + 'asm fn noop() { ret }\nfn main() { let s = "/// no" }';
+  const build = compile(source);
+  assert.equal(build.error, undefined);
+  assert.equal(build.ast!.children[0].docs, 'One\n\n  two');
+  assert.equal(build.tokens[0].start, group.length);
+  assert.equal(
+    build.assembly,
+    compile(source.replaceAll('///', '//').replace('"// no"', '"/// no"')).assembly,
+  );
+  for (const gap of ['\n', '// ordinary\n', '//// divider\n']) {
+    assert.equal(lex(group + gap + 'fn main(){}')[0].docs, undefined);
+  }
+  assert.equal(
+    lex('fn f(){} /// trailing\nfn main(){}').some((t) => t.docs),
+    false,
+  );
+  const inc = compile('@!include(/lib)\n/// Main\nfn main(){}', new Map([['/lib', '/// stray']]));
+  assert.equal(inc.ast!.children[0].docs, 'Main');
+  assert.equal(symbols(model('unfinished', '/// Ready\nfn unfinished('))[0].docs, 'Ready');
+});
+
+test('repo modules, re-exports, aliases, members and variants use the declaring source', () => {
+  const pkg = 'https://github.com/example/tools.git';
+  const root = '@!repo(pkg, ' + pkg + ')\nuse pkg::twice as double;\nfn main() { let x = double(5) }';
+  const src = '/// A module\nmod math;\nexport math::twice;';
+  const math =
+    '/// A function\nfn twice(n: Uint) = n + n;\n/// A struct\nstruct Point {\n/// A member\nx: Uint,\n}\nimpl Point {\n/// A method\nfn get(self) = self.x;\n}\n/// This is an enum\nenum Test {\n/// variant\nWow,\n}';
+  const files = new Map([
+    [pkg + '#/lib.mbr', src],
+    [pkg + '#/math.mbr', math],
+  ]);
+  const b = compile(root, files);
+  assert.equal(b.error, undefined);
+  const main = model('entry', root);
+  const models = new Map([...files].map(([p, t]) => [p, model(p, t)]));
+  models.set('/main.mbr', main);
+  const items = projectSymbols(models, '/main.mbr', b);
+  const alias = definition(items, main, { lineNumber: 3, column: 21 });
+  assert.equal(alias?.docs, 'A function');
+  assert.equal(alias?.path, pkg + '#/math.mbr');
+  assert.equal(alias?.line, 2);
+  assert.equal(definition(items, main, { lineNumber: 2, column: 10 })?.docs, 'A function');
+  assert.equal(items.find((s) => s.qualified === 'pkg::math::Point::x')?.docs, 'A member');
+  assert.equal(items.find((s) => s.qualified === 'pkg::math::Point::get')?.docs, 'A method');
+  assert.equal(items.find((s) => s.qualified === 'pkg::math::Test::Wow')?.docs, 'variant');
+});
+
+test('KDoc links navigate to source and leave quoted code, ordinary links and unresolved names alone', () => {
+  const source = [
+    '/// [n] [T] [other] [other<1>] [n.size] [unknown] [other](https://example.com) `[other]`',
+    '/// ```ember',
+    '/// [other]',
+    '/// ```',
+    'fn twice<T>(n: T) = n',
+    'fn other() {}',
+  ].join('\n');
+  const items = symbols(model('lib', source));
+  const md = documentation(items, items[0]);
+  const links = Array.from(md.value.matchAll(/\(command:ember.openDocumentationTarget\?([^)]+)\)/g), (m) =>
+    JSON.parse(decodeURIComponent(m[1])),
+  );
+  assert.deepEqual(links, [
+    ['lib', 5, 13],
+    ['lib', 5, 10],
+    ['lib', 6, 4],
+    ['lib', 6, 4],
+    ['lib', 5, 13],
+  ]);
+  assert.ok(md.value.endsWith('[unknown] [other](https://example.com) `[other]`\n```ember\n[other]\n```'));
+  assert.deepEqual(md.isTrusted, { enabledCommands: ['ember.openDocumentationTarget'] });
+});
+
+test('method documentation follows the checked receiver when two types share a name', () => {
+  const src =
+    'struct A;\nstruct B;\nimpl A {\n/// First\nfn value(self)=1;\n}\nimpl B {\n/// Second\nfn value(self)=2;\n}\nfn main(){ let a=A; let b=B;\na.value(); b.value(); }';
+  const main = model('entry', src);
+  const b = compile(src);
+  assert.equal(b.error, undefined);
+  const items = projectSymbols(new Map([['/main.mbr', main]]), '/main.mbr', b);
+  assert.equal(definition(items, main, { lineNumber: 12, column: 3 })?.docs, 'First');
+  assert.equal(definition(items, main, { lineNumber: 12, column: 14 })?.docs, 'Second');
+});

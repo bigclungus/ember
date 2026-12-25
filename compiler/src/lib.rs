@@ -57,6 +57,8 @@ pub struct Token {
     pub span: Span,
     pub kind: &'static str,
     pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub docs: String,
     #[serde(skip)]
     pub global: Option<String>,
     // Preserve physical source locations for diagnostics and the debugger.
@@ -82,6 +84,8 @@ pub struct Node {
     pub span: Span,
     pub kind: &'static str,
     pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub docs: String,
     #[serde(skip)]
     pub global: Option<String>,
     #[serde(skip)]
@@ -130,6 +134,8 @@ pub struct Build {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
     pub tokens: Vec<Token>,
+    /// Source names and import/export paths, before monomorphization.
+    pub definitions: Map<String, Span>,
     pub nodes: Vec<Node>,
     pub ast: Option<Id>,
     pub types: Types,
@@ -229,9 +235,27 @@ fn pipeline(
 ) -> Result<()> {
     source::expand(b, read)?;
     lex(&b.source, &mut b.tokens, false)?;
+    source::bound_docs(&mut b.tokens, &b.origins);
     let modules = modules::resolve(b, read, expression)?;
     let root = parse::parse(b, None, expression, Some(modules))?;
     b.ast = Some(root);
+    // Source tokens retain their original order, even when the module pass
+    // has reordered items and folded paths in the separate parser stream.
+    let docs: Map<_, _> = b
+        .tokens
+        .iter()
+        .filter(|t| !t.docs.is_empty())
+        .map(|t| (t.span.start, &t.docs))
+        .collect();
+    for n in &mut b.nodes {
+        if matches!(
+            n.kind,
+            "IO" | "Function" | "Struct" | "Enum" | "TypeAlias" | "Static" | "Variant" | "Member"
+        ) && let Some(text) = docs.get(&n.span.start)
+        {
+            n.docs.clone_from(text);
+        }
+    }
     let a = check::analyze(b, root)?;
     b.analysis = Some(a);
     if b.library {

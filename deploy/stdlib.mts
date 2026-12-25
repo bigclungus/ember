@@ -1,3 +1,4 @@
+import { lex } from '../web/language.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { StdFile, StdSymbol } from '../web/ide-stdlib.js';
 
@@ -45,13 +46,9 @@ function modulePath(path: string) {
 export function declarations(path: string, source: string) {
   const symbols: StdSymbol[] = [];
   const scopes = [modulePath(path)];
-  let docs: string[] = [];
+  const docs = new Map(lex(source, [], true).filter(t => t.docs).map(t => [t.line, t.docs!]));
   for (const [i, raw] of source.split('\n').entries()) {
     const line = raw.trim();
-    if (line.startsWith('///')) {
-      docs.push(line.slice(3).trim());
-      continue;
-    }
     if (line.startsWith('//')) continue;
     const code = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""').split('//')[0];
     const decl = code.match(/^(?:(?:asm|infix)\s+)*(fn|mod|struct|typealias|enum|static)\s+(?:mut\s+)?(\w+)/);
@@ -60,11 +57,10 @@ export function declarations(path: string, source: string) {
       const [, kind, name] = decl;
       const detail = code.split(kind === 'typealias' ? /;/ : /[={;]/)[0].trim();
       symbols.push({
-        kind, name, detail, docs: docs.join(' '), qualified: [...scopes, name].join('::'),
+        kind, name, detail, docs: docs.get(i + 1) ?? '', qualified: [...scopes, name].join('::'),
         line: i + 1, col: raw.indexOf(line) + decl[0].length - name.length + 1, aliases: [],
       });
     }
-    docs = [];
     let scope = impl?.[1] ?? (decl?.[1] === 'mod' ? decl[2] : '');
     for (const brace of code.match(/[{}]/g) ?? []) {
       if (brace === '{') { scopes.push(scope); scope = ''; }
