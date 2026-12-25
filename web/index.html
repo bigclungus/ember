@@ -79,9 +79,10 @@ fn double(x: Uint): Uint { x + x }</pre>
             <h3>Textual includes</h3>
             <p>To share a namespace, put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
             <h3>Public GitHub libraries</h3>
-            <pre>@!repo(lib, https://github.com/owner/repo.git)
-@!include(lib/std/string)</pre>
-            <p>For a repository with a library root, write <code>use lib::name;</code> after the repository declaration. The include example loads <code>std/string.ember</code> or <code>std/string/index.ember</code>. Within a library, <code>/</code> starts at that repository’s root. Open loaded files in the picker to see their pinned commit. Use <b>Update libraries</b> to refresh from GitHub. Only include code you trust.</p>
+            <pre>!@repo(pkg, https://github.com/owner/repo.git, release/v1)
+use pkg::mem::alloc;</pre>
+            <p>Omit the last argument for <code>master</code>. Use <code>HEAD</code> for the default branch, or specify a branch, tag or commit SHA. The <code>@!repo</code> spelling also works. Use separate aliases for different revisions.</p>
+            <p>For a textual include, write <code>@!include(pkg/std/string)</code>. Within a library, <code>/</code> starts at that repository’s root. Open files in the picker to see their commits. Reload or choose <b>Update libraries</b> to refresh moving refs. A full commit SHA keeps the same version across reloads. Only run code you trust.</p>
             <p>Start with IO, then define functions including <code>fn main() {}</code>. Use Uint, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value.</p>
             <pre>io key: TextIn = textIn(keyInt);
 io display: TextOut = textOut(32);

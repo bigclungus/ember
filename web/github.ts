@@ -3,24 +3,31 @@
 type Pin = {commit:string; tree:string};
 type BlobInfo = {mode:string; type:string; size:number; sha:string; path:string};
 const sha = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s);
-const github = /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_-][a-z0-9_.-]*)\.git$/;
+const github = /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_-][a-z0-9_.-]*)\.git(?:@([^#\s]+))?$/;
 
-export function readPins(raw:string | null): Map<string,Pin> {
-  const pins = new Map<string,Pin>();
-  try {
-    for (const [url,pin] of JSON.parse(raw ?? '[]')) {
-      if (github.test(url) && sha(pin?.commit) && sha(pin?.tree)) pins.set(url,pin);
-    }
-  } catch { /* Discard malformed local preferences. */ }
-  return pins;
+// A library key is the normalized clone URL plus an optional selector.
+// Rust escapes '%' and '#' so the file separator stays unambiguous.
+function library(key:string) {
+  const match = github.exec(key);
+  if (!match) throw Error('Only public GitHub repositories are supported. Use https://github.com/owner/repo.git');
+  const ref = decodeURIComponent(match[2] ?? 'master');
+  if (ref.split('/').some(p=>!p || p==='.' || p==='..')) throw Error('Invalid repository revision');
+  return {repo:match[1],ref};
 }
 
-async function request<T>(repo:string, path:string, fresh=false): Promise<T> {
+export function libraryName(key:string) {
+  const [url,path] = key.split('#');
+  if (!github.test(url)) return key;
+  const {repo,ref} = library(url);
+  return repo+'@'+ref+(path??'');
+}
+
+async function request<T>(repo:string, path:string, ref?:string): Promise<T> {
   const endpoint = 'https://api.github.com/repos/' + repo + '/' + path;
   let r: Response;
   try {
     r = await fetch(endpoint,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',
-      cache:fresh ? 'no-store' : 'force-cache', signal:AbortSignal.timeout(15000)});
+      cache:ref && !sha(ref) ? 'no-store' : 'force-cache', signal:AbortSignal.timeout(15000)});
   } catch {
     throw Error('Cannot reach GitHub for '+repo+'. Check your connection and the repository URL.');
   }
@@ -29,14 +36,19 @@ async function request<T>(repo:string, path:string, fresh=false): Promise<T> {
     const when = reset > Date.now()/1000 ? ' Retry after '+new Date(reset*1000).toLocaleTimeString()+'.' : ' Try again later.';
     throw Error('GitHub denied or rate-limited requests for '+repo+'.'+when);
   }
+  if (ref && (r.status===404 || r.status===422)) {
+    const hint=ref==='master' ? ' Try HEAD to use the default branch.' : '';
+    throw Error('Cannot resolve '+repo+'@'+ref+'. Check the revision and public access.'+hint);
+  }
   if (r.status===404) throw Error('GitHub could not find '+repo+' or its revision. Check the spelling and public access.');
   if (!r.ok) throw Error('GitHub returned HTTP '+r.status+' for '+repo+'.');
   return r.json();
 }
 
-async function latest(repo:string): Promise<Pin> {
-  const [head] = await request<{sha:string;commit:{tree:{sha:string}}}[]>(repo,'commits?per_page=1',true);
-  if (!sha(head?.sha) || !sha(head.commit?.tree?.sha)) throw Error('Missing default branch commit for '+repo);
+async function resolveRef(repo:string, ref:string): Promise<Pin> {
+  const head = await request<{sha:string;commit:{tree:{sha:string}}}>(repo,'commits/'+encodeURIComponent(ref),ref);
+  if (!sha(head?.sha) || !sha(head.commit?.tree?.sha)) throw Error('Missing commit for '+repo+'@'+ref);
+  if (sha(ref.toLowerCase()) && head.sha!==ref.toLowerCase()) throw Error('Commit mismatch for '+repo+'@'+ref);
   return {commit:head.sha, tree:head.commit.tree.sha};
 }
 
@@ -75,8 +87,8 @@ export class Libraries {
     return task;
   }
 
-  private async tree(url:string, repo:string) {
-    const pin = this.pins.get(url) ?? await latest(repo);
+  private async tree(url:string, repo:string, ref:string) {
+    const pin = this.pins.get(url) ?? await resolveRef(repo,ref);
     const tree = await index(repo,pin);
     this.pins.set(url,pin);
     return tree;
@@ -85,10 +97,9 @@ export class Libraries {
   private async resolve(key:string) {
     if (this.files.has(key)) return;
     const [url,path] = key.split('#');
-    const repo = github.exec(url)?.[1];
-    if (!repo) throw Error('Only public GitHub repositories are supported. Use https://github.com/owner/repo.git');
+    const {repo,ref} = library(url);
     if (!this.trees.has(url)) {
-      this.trees.set(url,this.tree(url,repo).catch(error=>{ this.trees.delete(url); throw error; }));
+      this.trees.set(url,this.tree(url,repo,ref).catch(error=>{ this.trees.delete(url); throw error; }));
     }
     const tree = await this.trees.get(url)!;
     const name = path.slice(1);
@@ -97,9 +108,9 @@ export class Libraries {
     const stems = module && stem==='lib' ? [stem] : [stem,stem+(module?'/mod':'/index')];
     const candidates = stems.flatMap(base=>[base+'.mbr',base+'.ember']);
     const found = candidates.map(p=>tree.get(p)).filter((v):v is BlobInfo=>!!v);
-    if (found.length>1) throw Error('Ambiguous '+(module?'module':'package')+' in '+repo+': '+found.map(v=>v.path).join(', '));
+    if (found.length>1) throw Error('Ambiguous '+(module?'module':'package')+' in '+libraryName(url)+': '+found.map(v=>v.path).join(', '));
     const [item] = found;
-    if (!item) throw Error('Missing in '+repo+': expected '+candidates.join(' or ')+'.');
+    if (!item) throw Error('Missing in '+libraryName(url)+': expected '+candidates.join(' or ')+'.');
     this.files.set(key,await source(repo,item));
   }
 }

@@ -77,3 +77,11 @@ test('Ember generic declarations and calls color function names and parameters',
     ['id','symbol'],['T','type'],['T','type'],['T','type'],['id','symbol']
   ]);
 });
+
+test('both repo spellings are single directives with a revision',()=>{
+  for(const prefix of ['!@','@!']){
+    const line=prefix+'repo(std, https://github.com/example/repo.git, dev/api)';
+    assert.deepEqual(colors(line,'source'),[[line,'directive']]);
+    assert.equal(lex(line)[0].kind,'repo');
+  }
+});

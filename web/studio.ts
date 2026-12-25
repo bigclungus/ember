@@ -1,4 +1,4 @@
-import { Libraries, readPins } from './github.js';
+import { Libraries, libraryName } from './github.js';
 import { valueView } from './value.js';
 import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
@@ -40,7 +40,8 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   let main = source.value, active = ENTRY, dirty = false;
   let filesSaved = true;
   const files = new Map<string,string>();
-  let libs = new Libraries(readPins(read('libraryPins')));
+  // Keep one consistent tree per selector until refresh or page reload.
+  let libs = new Libraries();
   const libraryBar = get('library-bar'), libraryInfo = get('library-info'), upgrade = button('update-libraries');
   const project = (set=libs) => set.files.size ? new Map([...files,...set.files]) : files;
   const values = valueView(()=>{
@@ -49,15 +50,10 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   });
   let failure = '', libraryMessage = '', refreshing = false;
   const keyUrl = (key:string) => key.split('#')[0];
-  const shortPath = (key:string) => key.replace('https://github.com/','').replace('.git#','');
-  function persistPins() {
-    if (!save('libraryPins',JSON.stringify([...libs.pins]))) libraryMessage = 'Could not save library revisions.';
-  }
   async function fetchFile(build: Build) {
     try {
       await libs.load(build.missing!);
       if (current !== build || dirty) return;
-      persistPins();
       update();
     } catch (error) {
       if (current !== build || dirty) return;
@@ -85,7 +81,6 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       if (libs.files.has(active)) openFile(ENTRY);
       libs = candidate;
       libraryMessage = changed ? 'Libraries updated.' : 'Already up to date.';
-      persistPins();
       update();
     } catch (error) {
       if (current===before && !dirty) libraryMessage = 'Update failed. '+(error instanceof Error ? error.message : String(error));
@@ -118,7 +113,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function showFiles() {
     const remotes = [...libs.files.keys()].filter(k=>k===active || current?.included.has(k)).sort();
     picker.replaceChildren(...[ENTRY,...[...files.keys()].sort(),...remotes].map(file=>{
-      const option = create('option',file===ENTRY ? '/main.mbr' : shortPath(file));
+      const option = create('option',file===ENTRY ? '/main.mbr' : libraryName(file));
       option.value = file;
       return option;
     }));
@@ -130,7 +125,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     hint.hidden = active === ENTRY;
     if (source.readOnly) {
       const commit = libs.pins.get(keyUrl(active))!.commit;
-      hint.textContent = 'Read only · '+shortPath(active)+' · commit '+commit.slice(0,12);
+      hint.textContent = 'Read only · '+libraryName(active)+' · commit '+commit.slice(0,12);
       return;
     }
     const path = active.replace(/(?:\/mod)?\.(?:mbr|ember)$/, '');
@@ -370,12 +365,13 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const waiting = current.missing && !failure;
     libraryBar.hidden = !current.missing && !urls.size;
     upgrade.disabled = refreshing || !!waiting;
-    libraryInfo.textContent = refreshing ? 'Checking GitHub…' : libraryMessage ||
-      (urls.size ? [...urls].map(url=>shortPath(url).replace(/\.git$/,'')+' @ '+libs.pins.get(url)?.commit.slice(0,8)).join(' · ') : 'GitHub libraries');
+    const revisions = [...urls].map(url=>libraryName(url)+' · '+libs.pins.get(url)?.commit.slice(0,8));
+    libraryInfo.textContent = refreshing ? 'Checking GitHub…' :
+      [libraryMessage,...revisions].filter(Boolean).join(' · ') || 'GitHub libraries';
     notice.replaceChildren();
     notice.classList.toggle('error',!!error && !waiting);
     if (waiting) {
-      notice.textContent = 'Loading '+shortPath(current.missing!)+'…';
+      notice.textContent = 'Loading '+libraryName(current.missing!)+'…';
     } else if (error) {
       const link = create('button',failure || error.message);
       link.onclick = () => select(error.at);

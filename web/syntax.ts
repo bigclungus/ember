@@ -11,7 +11,7 @@ const source = new RegExp(sourceToken, 'g');
 const assembly = /;[^\n]*|"[^"\n]*"?|'[^'\n]*'?|@[a-z]+(?::[a-z]*)?|%[a-z_]\w*|[a-z_]\w*:?|0x[\da-f]+|0b[01]+|\d+|[#\[\]+-]/gi;
 
 function sourceColor(text: string, line: string, end: number): Color | undefined {
-  if (text.startsWith('@!include') || text.startsWith('@!repo')) return 'directive';
+  if (text.startsWith('@!include') || text.startsWith('@!repo') || text.startsWith('!@repo')) return 'directive';
   if (text.startsWith('//')) return 'comment';
   if (/^\d/.test(text) || text === 'true' || text === 'false') return 'number';
   if (text[0] === '"' || text[0] === "'") return 'string';

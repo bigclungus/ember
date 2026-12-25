@@ -112,15 +112,16 @@ fn main() { let answer = double(21); }
 ### GitHub libraries
 
 ```ember
-@!repo(lib, https://github.com/owner/ember-libs.git)
-@!include(lib/std/string)
+!@repo(pkg, https://github.com/owner/ember-libs.git, release/v1)
+use pkg::mem::alloc;
 ```
 
-Use a public GitHub repository and replace the example owner and repository. Declare each alias before its first use. Repeating an alias for the same repository is fine. Rebinding it to another repository fails. The browser fetches the default branch commit and tree from GitHub, then requests only the source blobs reached by includes. It sends no project text, cookies or credentials. GitHub can see which public repositories and blobs the browser requests. Only run code you trust.
+Use a public GitHub repository with a library root and replace the example owner and repository. The third argument is an unquoted revision. Omit it for `master`, use `HEAD` for the repository’s default branch, or supply a branch, tag or commit SHA. Other single-commit selectors such as `master~1` depend on [GitHub’s commit resolver](https://docs.github.com/en/rest/commits/commits#get-a-commit). An unknown revision fails the build. The existing `@!repo` spelling also works.
 
-- Choose either `std/string.ember` or `std/string/index.ember` for this package. Both layouts also accept `.mbr`. Providing both is ambiguous. In either file, `@!include(/std/mem)` starts at that repository's root. Each repository owns its own alias table and can use more repositories. Aliases sharing a repo and path also share the include guard. All declarations still share a namespace.
-- Open imported files in the picker to see read-only source and commit information. Revisions are pinned locally per repository in this browser. **Update libraries** tries the latest revisions together and saves them only if the updated project builds. **Retry** repeats a failed lookup. An internet connection may be needed after reloading. Public API rate limits apply.
-- The Rust compiler resolves names through the host's source provider. The native CLI only supplies local files. The browser provides GitHub access directly, without an application proxy.
+- Each alias selects one repository and revision. Repeating the same declaration is fine. Use separate aliases for different revisions. Both module paths and textual includes stay within the selected revision.
+- For textual includes, write `@!include(pkg/std/string)` after declaring the alias. Choose either `std/string.ember` or `std/string/index.ember`. Both layouts also accept `.mbr`. Providing both is ambiguous. Within a remote file, `@!include(/std/mem)` starts at that repository’s root. Aliases of the same repository and revision share the include guard.
+- The browser resolves a revision on first use and keeps the same commit while you edit. Reload to resolve again, or choose **Update libraries** to try all revisions together and keep the previous set if compilation fails. For repeatable builds across browsers, specify the full commit SHA in the source. The file picker shows read-only files and their commits. **Retry** repeats a failed lookup.
+- The Rust compiler requests files from the host. The browser contacts GitHub directly for commit metadata, the tree and required blobs. GitHub sees the requested repositories and revisions. No draft text, cookies or credentials are sent. Public API rate limits apply. Only run code you trust. The CLI loads local files only.
 
 ### Value inspector
 

@@ -1,7 +1,7 @@
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
-pub const TOKEN_PATTERN: &str = r#"@!(?:include|repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
+pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
 pub const KEYWORDS: &str = "mod use impl asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
@@ -52,7 +52,9 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                 }
                 match text.as_bytes()[0] {
                     b'@' if text.starts_with("@!include") => "include",
-                    b'@' if text.starts_with("@!repo") => "repo",
+                    b'@' | b'!' if text.starts_with("@!repo") || text.starts_with("!@repo") => {
+                        "repo"
+                    }
                     b'"' => "string",
                     b'\'' => "character",
                     b'0'..=b'9' => "number",
@@ -229,7 +231,7 @@ impl Expansion {
             Regex::new(r"^\s*@!include\s*\(([^()]*)\)\s*;?\s*(?://.*)?\s*$").unwrap()
         });
         static REPO: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^\s*@!repo\s*\(\s*([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*(https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9./_-]+)\s*\)\s*;?\s*(?://.*)?\s*$").unwrap()
+            Regex::new(r"^\s*(?:@!|!@)repo\s*\(\s*([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*(https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9./_-]+)\s*(?:,\s*([^(),\s]+)\s*)?\)\s*;?\s*(?://.*)?\s*$").unwrap()
         });
         let owner = path.split_once('#').map_or("", |p| p.0);
         self.stack.push(path.into());
@@ -258,14 +260,25 @@ impl Expansion {
                 }
                 if t.kind == "repo" {
                     let m = REPO.captures(text).ok_or_else(|| {
-                        err("Expected @!repo(alias, https://host/path.git) on its own line".into())
+                        err("Expected !@repo(alias, https://host/path.git) or !@repo(alias, https://host/path.git, revision) on its own line".into())
                     })?;
-                    let repo = repository(&m[2]).ok_or_else(|| {
+                    let mut repo = repository(&m[2]).ok_or_else(|| {
                         err(
                             "Expected a repository URL like https://github.com/owner/repo.git"
                                 .into(),
                         )
                     })?;
+                    // Source keys are <repository>[@revision]#/path. Keep the
+                    // original key for master, including an explicit master.
+                    if let Some(rev) = m.get(3).map(|v| v.as_str()).filter(|r| *r != "master") {
+                        if rev.chars().any(char::is_control)
+                            || rev.split('/').any(|part| matches!(part, "" | "." | ".."))
+                        {
+                            return Err(err("Invalid repository revision".into()));
+                        }
+                        repo.push('@');
+                        repo.push_str(&rev.replace('%', "%25").replace('#', "%23"));
+                    }
                     let aliases = self.repos.entry(owner.into()).or_default();
                     if let Some(prev) = aliases.get(&m[1])
                         && prev != &repo
@@ -356,7 +369,8 @@ impl Expansion {
     }
 }
 pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
-    if b.source.contains("@!include") || b.source.contains("@!repo") {
+    if b.source.contains("@!include") || b.source.contains("@!repo") || b.source.contains("!@repo")
+    {
         let mut e = Expansion::default();
         e.visit(
             if b.library { "/lib.mbr" } else { "/main" },

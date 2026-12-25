@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Libraries, readPins } from './github.js';
+import { Libraries, libraryName } from './github.js';
 import { compile } from './compiler.js';
 
 const repo = 'https://github.com/example/ember.git';
@@ -20,6 +20,7 @@ test('repository aliases and package spellings resolve once, with no implicit re
 
 test('direct public GitHub requests pin revisions, deduplicate and fetch only included blobs',async t=>{
   const calls:string[]=[];
+  let head=commit;
   t.mock.method(globalThis,'fetch',async (url:string,options:RequestInit)=>{
     calls.push(url);
     assert.ok(url.startsWith('https://api.github.com/repos/example/ember/'));
@@ -27,7 +28,10 @@ test('direct public GitHub requests pin revisions, deduplicate and fetch only in
     assert.equal(options.referrerPolicy,'no-referrer');
     assert.equal(options.redirect,'error');
     assert.equal(options.body,undefined);
-    if (url.endsWith('/commits?per_page=1')) return Response.json([{sha:commit,commit:{tree:{sha:tree}}}]);
+    if (url.endsWith('/commits/master')) {
+      assert.equal(options.cache,'no-store');
+      return Response.json({sha:head,commit:{tree:{sha:tree}}});
+    }
     if (url.endsWith('/git/trees/'+tree+'?recursive=1')) return Response.json({
       sha:tree,tree:[entry,{...entry,path:'unused.ember',sha:'d'.repeat(40)}]
     });
@@ -39,10 +43,12 @@ test('direct public GitHub requests pin revisions, deduplicate and fetch only in
   await libs.load(key);
   assert.equal(calls.length,3);
   assert.equal(libs.files.get(key),text);
-  const reload=new Libraries(readPins(JSON.stringify([...libs.pins])));
+  head="d".repeat(40);
+  const reload=new Libraries();
   await reload.load(key);
-  assert.equal(calls.length,5);
-  assert.equal(reload.pins.get(repo)!.commit,commit);
+  assert.equal(calls.length,6);
+  assert.equal(libs.pins.get(repo)!.commit,commit);
+  assert.equal(reload.pins.get(repo)!.commit,head);
   assert.ok(compile(main,reload.files).program);
 });
 
@@ -95,4 +101,72 @@ test('module imports read a pinned library root and its child across both extens
   assert.ok(result.program,result.error?.message);
   assert.ok(result.analysis!.functions.has('pkg::mem::answer'));
   assert.equal(calls.length,3);
+});
+
+test('repository selectors scope aliases, includes, origins and modules by revision',()=>{
+  const declare=(rev:string)=>'!@repo(pkg, '+repo+rev+') // library\n';
+  const body='@!include(pkg/std/string)\nfn main(){ x(); }';
+  assert.equal(compile(declare('')+declare(', master')+body).missing,key);
+  assert.match(compile(declare(', v1')+declare(', v2')+body).error!.message,/alias pkg already/);
+  for(const rev of [', ', ', v1, v2',', ../foo',', .',', topic//foo']) {
+    assert.match(compile(declare(rev)+body).error!.message,/revision/,rev);
+  }
+  assert.match(compile('fn main(){\n'+declare(', HEAD')+'}').error!.message,/top level/);
+  const prefix=repo+'@Feature/API#';
+  const files=new Map([[prefix+'/std/string','@!include(/base)\nfn x(){ y(); }'],[prefix+'/base','fn y(){}']]);
+  const start=declare(', Feature/API')+'@!repo(same, '+repo+', Feature/API)\n@!include(same/base)\n';
+  const b=compile(start+body,files);
+  assert.ok(b.program,b.error?.message);
+  assert.deepEqual([...b.included],[prefix+'/base',prefix+'/std/string']);
+  const main='!@repo(a, '+repo+', Feature/API)\n@!repo(b, '+repo+', v2)\nfn main(){a::mem::x();b::mem::x();}';
+  for(const url of [prefix,repo+'@v2#']) {
+    files.set(url+'/lib.mbr','mod mem;');
+    files.set(url+'/mem.mbr','fn x(){}');
+  }
+  const both=compile(main,files);
+  assert.ok(both.program,both.error?.message);
+  assert.equal(both.included.size,4);
+  files.set(prefix+'/mem.mbr','fn x(){oops();}');
+  assert.equal(compile(main,files).error?.at.file,prefix+'/mem.mbr');
+});
+
+test('GitHub resolves each selector once per session and preserves case and URL boundaries', async t=>{
+  const refs=['Feature/API','v1.2.3','tags/v2','HEAD','master~1','hotfix/#42+more','a'.repeat(8),commit];
+  const urls:string[]=[];
+  t.mock.method(globalThis,'fetch',async (url:string,opts:RequestInit)=>{
+    if(url.includes('/commits/')) {
+      urls.push(url);
+      assert.equal(opts.cache,url.endsWith('/'+commit)?'force-cache':'no-store');
+      return Response.json({sha:commit,commit:{tree:{sha:tree}}});
+    }
+    if(url.endsWith('?recursive=1')) return Response.json({sha:tree,tree:[entry]});
+    return Response.json({sha,encoding:'base64',content:bytes.toString('base64')});
+  });
+  const libs=new Libraries();
+  for(const ref of refs) {
+    const src='!@repo(a, '+repo+', '+ref+')\n@!include(a/std/string)\nfn main(){x();}';
+    const missing=compile(src,libs.files).missing!;
+    assert.equal(libraryName(missing),'example/ember@'+ref+'/std/string');
+    await libs.load(missing);
+    assert.ok(compile(src,libs.files).program);
+  }
+  assert.equal(libs.pins.size,refs.length);
+  assert.deepEqual(urls,refs.map(ref=>'https://api.github.com/repos/example/ember/commits/'+encodeURIComponent(ref)));
+});
+
+test('a missing revision never falls back to another tree and can be retried',async t=>{
+  const libs=new Libraries();
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (url:string)=>{
+    calls++;
+    assert.ok(url.endsWith('/commits/missing')||url.endsWith('/commits/master'));
+    return new Response('',{status:calls===1?422:404});
+  });
+  for(const ref of ['missing','missing','master']) {
+    const path=ref==='master'?key:repo+'@missing#/std/string';
+    await assert.rejects(libs.load(path),ref==='master'?/master.*HEAD/:/example\/ember@missing/);
+  }
+  assert.equal(calls,3);
+  assert.equal(libs.pins.size,0);
+  assert.equal(libs.files.size,0);
 });
