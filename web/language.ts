@@ -18,7 +18,7 @@ export interface Tree extends Span {
   typeArgs?: Ty[];
   value?: string;
   field?: Span;
-  form?: Shape['form'] | 'expression' | 'implicit' | 'trailing';
+  form?: Shape['form'] | 'expression' | 'implicit' | 'trailing' | 'infix';
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, public reason: string) {

@@ -2,7 +2,7 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "mod use export typealias impl asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
+pub const KEYWORDS: &str = "mod use export typealias impl infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("^(?:{TOKEN_PATTERN})")).unwrap());
@@ -173,7 +173,7 @@ impl FileScope {
             (UntilBrace, "=" | ">=") => self.item = UntilSemicolon,
             (UntilSemicolon, "asm") => {}
             (_, "io" | "static" | "typealias" | "use" | "export") => self.item = UntilSemicolon,
-            (_, "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
+            (_, "infix" | "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,
             // A unit struct can omit the semicolon.
             (StructName, _) if token.kind == "identifier" => self.item = UnitStruct,

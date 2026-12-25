@@ -212,7 +212,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const label = associated ? n.owner+n.text.slice(n.text.lastIndexOf('::')) : n.text;
     const args = associated ? undefined : n.typeParams ?? n.typeArgs;
     const annotation = activeStage === 'Mono' ? current.analysis?.types.get(n) ?? n.annotation : n.annotation;
-    const text = label + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
+    const text = (n.form === 'infix' ? 'infix ' : '') + label + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
     if (!n.children.length) return row(parent,n,n.kind,text);
     const branch = create('details');
     branch.open = activeStage !== 'Mono' || n.kind !== 'Function';

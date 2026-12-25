@@ -491,7 +491,7 @@ impl Parser<'_> {
         Ok(owner)
     }
 
-    fn function(&mut self, at: Span, raw: bool, name: String) -> Result<Id> {
+    fn function(&mut self, at: Span, infix: bool, raw: bool, name: String) -> Result<Id> {
         let mut args = vec![];
         self.need("(")?;
         while self.text() != ")" {
@@ -513,6 +513,11 @@ impl Parser<'_> {
             }
         }
         self.need(")")?;
+        if infix
+            && (self.owner.is_none() || args.len() != 2 || self.b.nodes[args[0]].text != "self")
+        {
+            return Err(at.err("An infix function needs self and exactly one other parameter"));
+        }
         if self.text() == "->" {
             return Err(self.expected(": before a function return type"));
         }
@@ -553,6 +558,9 @@ impl Parser<'_> {
         args.push(body);
         let n = self.node(at, "Function", name, args);
         self.b.nodes[n].owner = self.owner.clone().unwrap_or_default();
+        if infix {
+            self.b.nodes[n].form = "infix";
+        }
         self.b.nodes[n].type_params = self.params.clone();
         Ok(self.declare(n, ret))
     }
@@ -737,12 +745,14 @@ impl Parser<'_> {
             self.need("{")?;
             while !self.eat("}") {
                 let loc = self.at();
+                let infix = self.eat("infix");
                 let raw = self.eat("asm");
                 self.need("fn")?;
                 let name = format!("{base}::{}", self.name()?);
-                decls.push(self.function(loc, raw, name)?);
+                decls.push(self.function(loc, infix, raw, name)?);
             }
         } else {
+            let infix = self.eat("infix");
             let raw = self.eat("asm");
             self.need("fn")?;
             let name = if self.text() == "<"
@@ -779,7 +789,7 @@ impl Parser<'_> {
                 self.parameters()?;
                 name
             };
-            decls.push(self.function(at, raw, name)?);
+            decls.push(self.function(at, infix, raw, name)?);
         }
 
         Ok(())
@@ -804,7 +814,7 @@ impl Parser<'_> {
                 {
                     break;
                 }
-                "fn" | "struct" | "enum" | "static" | "typealias" | "impl"
+                "fn" | "struct" | "enum" | "static" | "typealias" | "impl" | "infix"
                     if item && braces == 0 && self.i > start =>
                 {
                     break;
@@ -916,10 +926,17 @@ impl Parser<'_> {
                 "&" => 6,
                 "==" | "!=" => 7,
                 "<" | "<=" | ">" | ">=" => 8,
-                "<<" | ">>" => 9,
-                "+" | "-" => 10,
-                "*" | "/" | "%" => 11,
-                "as" => 12,
+                // A name on the next line can start a new statement after
+                // a block or trailing lambda. Check the end of the LHS.
+                _ if self.peek().kind == "identifier"
+                    && self.tokens[self.i - 1].span.line == self.at().line =>
+                {
+                    9
+                }
+                "<<" | ">>" => 10,
+                "+" | "-" => 11,
+                "*" | "/" | "%" => 12,
+                "as" => 13,
                 _ => break,
             };
             if level < min {
@@ -929,8 +946,15 @@ impl Parser<'_> {
             if chain > 192 {
                 return Err(at.err("Expression too deep"));
             }
-            let op = self.next().text;
-            lhs = if op == "as" {
+            let token = self.next();
+            let op = token.text;
+            lhs = if token.kind == "identifier" {
+                let field = self.node(at, "Field", op, vec![lhs]);
+                self.b.nodes[field].field = Some(token.span);
+                self.b.nodes[field].form = "infix";
+                let rhs = self.expr(level + 1)?;
+                self.node(at, "Call", "", vec![field, rhs])
+            } else if op == "as" {
                 let t = self.ty()?;
                 let n = self.node(at, "Cast", &t, vec![lhs]);
                 self.declare(n, t)

@@ -258,6 +258,22 @@ Call a constructor with `let v = Vec::new(storage[..]);`. The calls `v.first()` 
 
 The example uses caller-supplied storage. For dynamically allocated storage, call the matching library cleanup function after the last use, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
+### Infix methods
+
+```ember
+impl Uint {
+  infix fn plus(self, other: Uint): Uint = *self + other;
+}
+fn main() {
+  let n = 30 plus
+      3 * 4;
+}
+```
+
+An `infix fn` takes `self` and exactly one other argument. The standalone spelling `infix fn Uint.plus(self, other: Uint)` works too. The calls `a plus b`, `a.plus(b)` and `Uint::plus(a, b)` all use the same method. Declaring `plus` leaves the `+` operator unchanged.
+
+The method name must start on the line where the receiver ends. The argument can start on a later line. Infix calls group left to right, after shifts and arithmetic and before comparisons. For example, `a plus b plus c * d == e` means `a.plus(b).plus(c * d) == e`.
+
 ### Lambdas
 
 A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.

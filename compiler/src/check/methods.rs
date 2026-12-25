@@ -163,9 +163,21 @@ impl Checker<'_> {
             selected = self.select_method(&self.b.types[&name].element, &n.text, n.span)?;
         }
         let Some((decl, args)) = selected else {
+            if n.form == "infix" {
+                return Err(n
+                    .field
+                    .unwrap_or(n.span)
+                    .err(format!("No infix method {} on {name}", n.text)));
+            }
             return Ok(None);
         };
         let def = &self.b.nodes[decl];
+        if n.form == "infix" && def.form != "infix" {
+            return Err(n.field.unwrap_or(n.span).err(format!(
+                "{} is not declared infix. Use .{}(...) instead",
+                def.text, n.text
+            )));
+        }
         let first = &self.b.nodes[def.x()];
         if first.kind != "Parameter" || first.text != "self" {
             return Err(n.span.err(format!(

@@ -2207,3 +2207,44 @@ test('a library resolves :: against its own root even with a conflicting applica
   load(dep,remote);run();
   assert.equal(cpu.memory_read(4000),42);
 });
+
+test('infix methods chain left, below shifts and above comparisons', () => {
+  load(`impl Uint { infix fn minus(self, rhs: Uint) = *self - rhs; }
+    infix fn Uint.plus(self, rhs: Uint) = *self + rhs;
+    fn main() {
+      if 50 minus 2 * 3 minus
+          1 << 1 == 42 {
+        *(4000 as *Uint) = Uint::plus(35, 1).plus(2) plus 4;
+      }
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('infix methods specialize and start on the last line of the receiver', () => {
+  load(`struct Pair<T> { n:T }
+    typealias Num = Pair<Uint>;
+    impl<T> Pair<T> { infix fn plus(self, rhs: Self): T = self.n + rhs.n; }
+    fn visit(f: (Uint)->()) { f(0); }
+    fn store(x: Uint) { *(4000 as *Uint) = x; }
+    fn main() {
+      visit { store(it); }
+      store(Num {
+        n: 30
+      } plus Num { n:12 });
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.match(compile('infix fn Uint.plus(self,x:Uint)=*self+x; fn main(){let a=1\nplus 2;}').error!.reason,/Expected ;/);
+});
+
+test('infix notation requires an opted in receiver method with one other argument', () => {
+  for (const decl of [
+    'infix fn add(x:Uint,y:Uint)=x+y;',
+    'impl Uint { infix fn add(a:Uint, b:Uint)=a+b; }',
+    'infix fn Uint.add(self)=*self;',
+    'impl Uint { infix fn add(self,a:Uint,b:Uint)=a+b; }'
+  ]) assert.match(compile(decl+' fn main(){}').error!.reason,/infix.*self.*one/);
+  assert.match(compile('fn Uint.add(self,x:Uint)=*self+x; fn main(){let a=1 add 2;}').error!.reason,/not declared infix/);
+  assert.match(compile('struct A { f:(Uint)->Uint } fn main(){let a=A{f:{it}}; let b=a f 1;}').error!.reason,/No infix method/);
+});
