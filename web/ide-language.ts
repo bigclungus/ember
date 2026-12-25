@@ -1,6 +1,7 @@
+import { libraryName } from './github.js';
 import type * as M from 'monaco-editor';
 import { ops, registers } from './assembler.js';
-import { keywords, lex, type Span, type Tree } from './language.js';
+import { keywords, symbolTokens, declarationStart, type Span, type Tree } from './language.js';
 import { ENTRY, sourceSpan, type Build } from './compiler.js';
 
 export type Model = M.editor.ITextModel;
@@ -72,7 +73,7 @@ export function symbols(model: Model): SymbolInfo[] {
     });
   } else {
     const text = model.getValue(),
-      ts = lex(text, [], true);
+      ts = symbolTokens(text);
     for (let i = 0; i < ts.length; i++) {
       const t = ts[i],
         kind = t.text;
@@ -81,8 +82,6 @@ export function symbols(model: Model): SymbolInfo[] {
         !['fn', 'struct', 'enum', 'typealias', 'static', 'mod', 'io', 'let'].includes(kind)
       )
         continue;
-      let first = i;
-      if (kind === 'fn') while (first && ['infix', 'asm'].includes(ts[first - 1].text)) first--;
       let j = i + 1;
       if (ts[j]?.text === 'mut') j++;
       let owner: string | undefined;
@@ -111,7 +110,7 @@ export function symbols(model: Model): SymbolInfo[] {
         }
       }
       if (params.size) headers.set(name.line + ':' + name.col, params);
-      const start = ts[first];
+      const start = declarationStart(ts, i);
       const head = text
         .slice(start.start, Math.max(name.end, start.start + 640))
         .split(kind === 'typealias' ? /[;\n]/ : /[;{\n]/)[0];
@@ -123,7 +122,7 @@ export function symbols(model: Model): SymbolInfo[] {
         name: name.text,
         kind,
         detail,
-        docs: start.docs,
+        docs: t.docs ?? start.docs,
         qualified: owner ? owner + '::' + name.text : undefined,
       });
     }
@@ -292,7 +291,7 @@ function hasPath(s: SymbolInfo, key: string) {
 }
 function docFor(index: SymbolInfo[], s: SymbolInfo) {
   const md = documentation(index, s);
-  const value = [labelFor(s), md.value, s.path && '`' + s.path.replaceAll('`', '') + ':' + s.line + '`']
+  const value = [labelFor(s), md.value, s.path && '`' + libraryName(s.path).replaceAll('`', '') + ':' + s.line + '`']
     .filter(Boolean)
     .join('\n\n');
   return { ...md, value };
@@ -522,7 +521,7 @@ export function registerLanguages(
               { value: '\`\`\`' + id + '\n' + s.detail + '\n\`\`\`' },
               ...(s.qualified ? [{ value: '`' + labelFor(s) + '`' }] : []),
               ...(s.docs ? [documentation(index(), s)] : []),
-              { value: '`' + (s.path ?? s.model.uri.path).replaceAll('`', '') + ' · ' + s.line + '`' },
+              { value: '`' + (s.path ? libraryName(s.path) : s.model.uri.path).replaceAll('`', '') + ' · ' + s.line + '`' },
             ],
           };
       },

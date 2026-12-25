@@ -38,3 +38,48 @@ export function lex(source: string, tokens: Token[] = [], tolerant = false) {
 export function upgradeDeclarations(source: string) {
   return request<string>(Op.Upgrade, source);
 }
+
+// Both symbol indexes read unfinished source. Skip annotation arguments as
+// one balanced unit so words, braces and strings inside cannot create symbols.
+// This is editor recovery only and does not change what the parser accepts.
+export function symbolTokens(source: string) {
+  const tokens = lex(source, [], true);
+  const result: Token[] = [];
+  let pending: string | undefined;
+  let end = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (pending && /\n[ \t\r]*(?:\n|\/\/\/\/)/.test(source.slice(end, t.start))) pending = undefined;
+    if (t.text === '@' && /^(identifier|keyword)$/.test(tokens[i + 1]?.kind)) {
+      pending = t.docs ?? pending;
+      i++;
+      if (tokens[i + 1]?.text === '(') {
+        let depth = 0;
+        do {
+          const arg = tokens[++i];
+          if (arg.text === '(') depth++;
+          if (arg.text === ')') depth--;
+        } while (depth && i + 1 < tokens.length);
+      }
+      end = tokens[i].end;
+      continue;
+    }
+    if (pending) t.docs ??= pending;
+    pending = undefined;
+    result.push(t);
+  }
+  return result;
+}
+
+// Unknown modifiers lex as identifiers until the language reserves them.
+// Stay on the declaration line for those, so an unrelated preceding
+// expression cannot donate a comment across an optional semicolon.
+export function declarationStart(tokens: Token[], i: number) {
+  while (i > 0) {
+    const prev = tokens[i - 1];
+    if (prev.text !== 'asm' && prev.text !== 'infix' &&
+        (prev.line !== tokens[i].line || !['identifier', 'keyword'].includes(prev.kind))) break;
+    i--;
+  }
+  return tokens[i];
+}

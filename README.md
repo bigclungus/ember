@@ -6,7 +6,7 @@
 
 [Open Ember IDE](https://apps.clung.us/ember/ide) for a Monaco workspace backed by the same Rust compiler, assembler and CPU as the playground. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
 
-Write consecutive `///` lines directly above a declaration. Use a bare `///` for a paragraph break. Hover a name or expand a completion to read docs from the current sources, including libraries. On touchscreens, put the cursor on the name and tap the book in the editing strip. The command palette also has **Show documentation at cursor**.
+Write `///` lines above a declaration. Plain `//` comments between them or before the declaration are ignored. A blank line or `////` divider ends the group. Use a bare `///` for a paragraph break. Hover a name or expand a completion to read docs from the current sources, including libraries. On touchscreens, put the cursor on the name and tap the book in the editing strip. The command palette also has **Show documentation at cursor**.
 
 ```ember
 /// Returns twice [n].

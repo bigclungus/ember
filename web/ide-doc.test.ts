@@ -19,7 +19,7 @@ function model(id: string, text: string) {
   } as unknown as Model;
 }
 
-test('only contiguous full-line /// comments attach, preserving Markdown and CRLF locations', () => {
+test('full-line /// comments attach across ordinary comments, preserving Markdown and CRLF locations', () => {
   const group = '  /// One\r\n  ///\r\n  ///   two\r\n';
   const source = group + 'asm fn noop() { ret }\nfn main() { let s = "/// no" }';
   const build = compile(source);
@@ -30,7 +30,7 @@ test('only contiguous full-line /// comments attach, preserving Markdown and CRL
     build.assembly,
     compile(source.replaceAll('///', '//').replace('"// no"', '"/// no"')).assembly,
   );
-  for (const gap of ['\n', '// ordinary\n', '//// divider\n']) {
+  for (const gap of ['\n', '//// divider\n']) {
     assert.equal(lex(group + gap + 'fn main(){}')[0].docs, undefined);
   }
   assert.equal(
@@ -102,4 +102,42 @@ test('method documentation follows the checked receiver when two types share a n
   const items = projectSymbols(new Map([['/main.mbr', main]]), '/main.mbr', b);
   assert.equal(definition(items, main, { lineNumber: 12, column: 3 })?.docs, 'First');
   assert.equal(definition(items, main, { lineNumber: 12, column: 14 })?.docs, 'Second');
+});
+
+test('repo copySlice docs skip TODOs and preserve the real declaration line', () => {
+  const pkg = 'https://github.com/example/tools.git';
+  const root = '@!repo(pkg, ' + pkg + ')\nuse pkg::copySlice;\nfn main() {}';
+  const docs = 'Copies [src] to [dest].\nPanics if [dest.size] is less than [src.size].';
+  const src = [
+    '/// Copies [src] to [dest].',
+    '// internal note',
+    '/// Panics if [dest.size] is less than [src.size].',
+    '// TODO Return a result when we have results :)',
+    'fn copySlice<T>(src: &T, dest: &T) {}',
+  ].join('\r\n');
+  const key = pkg + '#/lib.mbr';
+  const b = compile(root, new Map([[key, src]]));
+  assert.equal(b.error, undefined);
+  assert.ok(b.ast!.children.some(n => n.docs === docs));
+  const main = model('entry', root);
+  const items = projectSymbols(new Map([['/main.mbr', main], [key, model(key, src)]]), '/main.mbr', b);
+  const s = definition(items, main, { lineNumber: 2, column: 10 });
+  assert.equal(s?.docs, docs);
+  assert.equal(s?.line, 5);
+  assert.equal(s?.col, 4);
+  const included = compile('@!include(/lib)\n// TODO\nfn main(){}', new Map([['/lib', '/// stray\n// skip']]));
+  assert.equal(included.ast!.children[0].docs, undefined);
+});
+
+test('prefixes and balanced annotations keep docs on the symbol, without leaking past boundaries', () => {
+  for (const prefix of ['inline ', 'newModifier inline ', '@stinky(...)\n', '@first\n@stinky(\n nested(")", 2)\n)\n// note\ninline ']) {
+    const src = '/// Fruit\n// TODO\n' + prefix + 'fn banana() {}\nfn pear() {}';
+    const items = symbols(model('lib', src));
+    assert.deepEqual(items.map(s => [s.name, s.docs]), [['banana', 'Fruit'], ['pear', undefined]]);
+    assert.equal(src.split('\n')[items[0].line - 1].slice(items[0].col - 1, items[0].col + 5), 'banana');
+  }
+  for (const gap of ['// note\n\n', '@first\n\n', '@first\n//// divider\n', 'call();\n']) {
+    const src = '/// stray\n' + gap + 'fn banana() {}';
+    assert.equal(symbols(model('lib', src))[0].docs, undefined);
+  }
 });

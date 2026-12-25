@@ -1,4 +1,4 @@
-import { lex } from '../web/language.js';
+import { symbolTokens, declarationStart } from '../web/language.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { StdFile, StdSymbol } from '../web/ide-stdlib.js';
 
@@ -46,26 +46,37 @@ function modulePath(path: string) {
 export function declarations(path: string, source: string) {
   const symbols: StdSymbol[] = [];
   const scopes = [modulePath(path)];
-  const docs = new Map(lex(source, [], true).filter(t => t.docs).map(t => [t.line, t.docs!]));
-  for (const [i, raw] of source.split('\n').entries()) {
-    const line = raw.trim();
-    if (line.startsWith('//')) continue;
-    const code = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""').split('//')[0];
-    const decl = code.match(/^(?:(?:asm|infix)\s+)*(fn|mod|struct|typealias|enum|static)\s+(?:mut\s+)?(\w+)/);
-    const impl = code.match(/^impl(?:<[^>]+>)?\s+([&*]?\w+)/);
-    if (decl && scopes.every(Boolean)) {
-      const [, kind, name] = decl;
-      const detail = code.split(kind === 'typealias' ? /;/ : /[={;]/)[0].trim();
-      symbols.push({
-        kind, name, detail, docs: docs.get(i + 1) ?? '', qualified: [...scopes, name].join('::'),
-        line: i + 1, col: raw.indexOf(line) + decl[0].length - name.length + 1, aliases: [],
-      });
+  const tokens = symbolTokens(source);
+  const lines = source.split('\n');
+  let scope = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === 'assembly') continue;
+    if (t.text === '{') {
+      scopes.push(scope);
+      scope = '';
+    } else if (t.text === '}' && scopes.length > 1) scopes.pop();
+    else if (t.text === ';') scope = '';
+    if (!scopes.every(Boolean) || t.kind !== 'keyword') continue;
+    if (t.text === 'impl') {
+      const header = lines[t.line - 1].slice(t.col - 1);
+      scope = header.match(/^impl(?:<[^>]+>)?\s+([&*]?\w+)/)?.[1] ?? '';
+      continue;
     }
-    let scope = impl?.[1] ?? (decl?.[1] === 'mod' ? decl[2] : '');
-    for (const brace of code.match(/[{}]/g) ?? []) {
-      if (brace === '{') { scopes.push(scope); scope = ''; }
-      else if (scopes.length > 1) scopes.pop();
-    }
+    const kind = t.text;
+    if (!['fn', 'mod', 'struct', 'typealias', 'enum', 'static'].includes(kind)) continue;
+    const name = tokens[i + (tokens[i + 1]?.text === 'mut' ? 2 : 1)];
+    if (name?.kind !== 'identifier') continue;
+    if (kind === 'mod' && tokens[i + 2]?.text === '{') scope = name.text;
+    const start = declarationStart(tokens, i);
+    const header = lines[t.line - 1].slice((start.line === t.line ? start : t).col - 1);
+    symbols.push({
+      kind, name: name.text,
+      detail: header.split(kind === 'typealias' ? /;/ : /[={;]/)[0].trim(),
+      docs: t.docs ?? start.docs ?? '',
+      qualified: [...scopes, name.text].join('::'),
+      line: name.line, col: name.col, aliases: [],
+    });
   }
   return symbols;
 }

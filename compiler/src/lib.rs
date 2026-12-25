@@ -234,8 +234,7 @@ fn pipeline(
     expression: Option<&str>,
 ) -> Result<()> {
     source::expand(b, read)?;
-    lex(&b.source, &mut b.tokens, false)?;
-    source::bound_docs(&mut b.tokens, &b.origins);
+    source::lex_with_origins(&b.source, &mut b.tokens, false, &b.origins)?;
     let modules = modules::resolve(b, read, expression)?;
     let root = parse::parse(b, None, expression, Some(modules))?;
     b.ast = Some(root);

@@ -4,6 +4,17 @@ use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
 pub const KEYWORDS: &str = "mod use export typealias impl infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
+    lex_with_origins(source, tokens, tolerant, &[])
+}
+
+// Check physical adjacency as we consume each line, including skipped comments.
+// Counting doc lines afterwards cannot detect an include inside a comment block.
+pub(crate) fn lex_with_origins(
+    source: &str,
+    tokens: &mut Vec<Token>,
+    tolerant: bool,
+    origins: &[Origin],
+) -> Result<()> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("^(?:{TOKEN_PATTERN})")).unwrap());
     static RAW: LazyLock<Regex> = LazyLock::new(|| {
@@ -12,7 +23,6 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     let (mut headers, mut depth, mut asm) = (vec![], 0i32, false);
     let mut continued_line = None;
     let mut doc_lines = Vec::new();
-    let mut last_doc = 0;
     let mut line_start = true;
     let mut rest = source;
     let mut loc = Span {
@@ -35,14 +45,16 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             &rest[..ch.len_utf8()]
         };
         loc.end = loc.start + text.encode_utf16().count();
-        if !body && line_start && text.starts_with("///") && !text.starts_with("////") {
-            if last_doc + 1 != loc.line {
+        if !body && line_start && text.starts_with("//") {
+            if text.starts_with("////") {
                 doc_lines.clear();
+            } else if let Some(line) = text.strip_prefix("///") {
+                let line = line.trim_end_matches('\r');
+                doc_lines.push(line.strip_prefix(' ').unwrap_or(line));
             }
-            let line = text[3..].trim_end_matches('\r');
-            doc_lines.push(line.strip_prefix(' ').unwrap_or(line));
-            last_doc = loc.line;
+            // A plain // line neither contributes text nor ends the group.
         } else if !body && text == "\\" {
+            doc_lines.clear();
             // Escape exactly one physical newline. A further blank line
             // still terminates a complete statement.
             let tail = rest[1..].trim_start_matches([' ', '\t']);
@@ -88,7 +100,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
                     _ => "operator",
                 }
             };
-            let docs = if !body && line_start && last_doc + 1 == loc.line {
+            let docs = if !body && line_start {
                 doc_lines.join("\n")
             } else {
                 String::new()
@@ -109,6 +121,14 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
         }
         for ch in text.chars() {
             if ch == '\n' {
+                if !doc_lines.is_empty()
+                    && (line_start
+                        || (!origins.is_empty()
+                            && !matches!(origins.get(loc.line - 1..=loc.line),
+                            Some([a, b]) if a.file == b.file && a.line + 1 == b.line)))
+                {
+                    doc_lines.clear();
+                }
                 line_start = true;
                 loc.line += 1;
                 loc.col = 1
@@ -159,32 +179,6 @@ impl Build {
             .max(e.at.start);
         e.at.line = row.line;
         e.file = Some(row.file.clone());
-    }
-}
-// Include expansion can put unrelated physical lines next to one another.
-// Keep only the contiguous suffix immediately above the item in its own file.
-pub(crate) fn bound_docs(tokens: &mut [Token], origins: &[Origin]) {
-    if origins.is_empty() {
-        return;
-    }
-    for t in tokens.iter_mut().filter(|t| !t.docs.is_empty()) {
-        let mut i = t.span.line - 1;
-        let mut start = t.docs.len() + 1;
-        for line in t.docs.rsplit('\n') {
-            if i == 0
-                || origins[i - 1].file != origins[i].file
-                || origins[i - 1].line + 1 != origins[i].line
-            {
-                break;
-            }
-            start -= line.len() + 1;
-            i -= 1;
-        }
-        if start > t.docs.len() {
-            t.docs.clear();
-        } else if start != 0 {
-            t.docs.drain(..start);
-        }
     }
 }
 pub fn valid_path(s: &str) -> bool {
@@ -617,14 +611,13 @@ pub(crate) fn append_module(
         s.line += lines;
     };
     let mut tokens = vec![];
-    lex(&body, &mut tokens, false).map_err(|mut err| {
+    lex_with_origins(&body, &mut tokens, false, &b.origins[lines..]).map_err(|mut err| {
         shift(&mut err.at);
         err
     })?;
     for t in &mut tokens {
         shift(&mut t.span);
     }
-    bound_docs(&mut tokens, &b.origins);
     b.tokens.pop();
     b.tokens.extend_from_slice(&tokens);
     tokens.pop();

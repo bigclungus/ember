@@ -49,3 +49,21 @@ test('packaged chat and Monaco share the same stdlib declarations and source', a
   assert.ok(alloc?.docs);
   assert.ok(searchDocs(parts, 'std::mem::alloc', 1400).includes(alloc.detail));
 });
+
+test('stdlib docs cross ordinary comments, annotations and modifiers', () => {
+  const source = [
+    '/// Fruit',
+    '// TODO',
+    '@stinky(nested(")"), { fn hidden() {} })',
+    'inline fn banana() {}',
+    '/// Copies [src] to [dest].',
+    '// TODO',
+    'fn copySlice<T>(src: &T, dest: &T) {}',
+  ].join('\n');
+  const items = declarations('mem.mbr', source);
+  assert.deepEqual(items.map(s => [s.name, s.line, s.col, s.docs]), [
+    ['banana', 4, 11, 'Fruit'],
+    ['copySlice', 7, 4, 'Copies [src] to [dest].'],
+  ]);
+  assert.equal(items[0].detail, 'inline fn banana()');
+});
