@@ -394,6 +394,7 @@ details[open] > summary:before {
   gap: 8px;
 }
 #dock button[data-view] {
+  flex: none;
   font-size: 12px;
   padding: 0 5px;
   height: 100%;
@@ -722,11 +723,9 @@ dialog::backdrop {
 @media (max-width: 700px) {
   #sidebar {
     position: absolute;
-    left: 42px;
+    left: 0;
     top: 0;
-    bottom: 0;
     z-index: 9;
-    width: min(255px, 82vw);
     box-shadow: 6px 0 20px #0005;
   }
   #width,
@@ -757,17 +756,10 @@ dialog::backdrop {
   footer {
     gap: 6px;
   }
-  #dock .bar {
-    gap: 2px;
-    padding-left: 5px;
-  }
   #saved {
     max-width: 34vw;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  #crumb {
-    padding-left: 8px;
   }
   #language {
     display: none;
@@ -777,9 +769,6 @@ dialog::backdrop {
   nav #build {
     font-size: 0;
     gap: 0;
-  }
-  #target {
-    display: none;
   }
 }
 
@@ -850,11 +839,318 @@ dialog::backdrop {
 #value-tree {
   margin: 6px 0;
 }
-@media (max-width: 700px) {
-  #target {
+
+#panels,
+#touchbar,
+#undo,
+#redo,
+#breakpoint,
+#symbols {
+  display: none;
+}
+.resize {
+  touch-action: none;
+}
+@media (max-width: 920px) {
+  body {
+    height: var(--visible-height, 100dvh);
+  }
+  #center {
+    grid-template-rows: 40px 40px minmax(0, 1fr) auto auto;
+  }
+  #shade,
+  #shade:hover:enabled {
+    position: absolute;
+    inset: 0;
+    z-index: 7;
+    background: #06091088;
+    border-radius: 0;
+  }
+  #touchbar {
+    display: block;
+    min-width: 0;
+  }
+  .controls {
+    padding: 0 4px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .controls button:not(.monaco-editor *) {
+    height: 44px;
+    flex: 1;
+    flex-direction: column;
+    font-size: 10px;
+    gap: 2px;
+    padding: 0;
+  }
+  #continue::after {
+    content: 'Resume';
+  }
+  #pause::after {
+    content: 'Pause';
+  }
+  #over::after {
+    content: 'Over';
+  }
+  #into::after {
+    content: 'Into';
+  }
+  #out::after {
+    content: 'Out';
+  }
+  #step::after {
+    content: 'Instr';
+  }
+  #reset::after {
+    content: 'Restart';
+  }
+  #stop::after {
+    content: 'Stop';
+  }
+  .controls .codicon.codicon {
+    font-size: 18px;
+  }
+  #crumb {
+    gap: 0;
+    padding: 0 4px;
+  }
+  #crumb button,
+  .tab button:not(.monaco-editor *),
+  #dock .bar button,
+  .bar button:not(.monaco-editor *) {
+    min-width: 38px;
+    height: 100%;
+  }
+  #crumb button {
+    font-size: 12px;
+  }
+  #undo,
+  #redo,
+  #breakpoint {
+    display: inline-flex;
+  }
+  #breakpoint {
+    color: #ff878f;
+  }
+  #path {
     display: none;
   }
+  #target {
+    flex-shrink: 0;
+    max-width: 33%;
+  }
+  #tabs .close {
+    min-width: 35px;
+  }
+  .tab {
+    padding: 0;
+  }
+  .tab .close i.codicon {
+    font-size: 16px;
+  }
+  .bar {
+    height: 44px;
+  }
+  #sidebar {
+    width: max(225px, var(--side));
+    overflow: auto;
+  }
+  #files {
+    min-height: 95px;
+  }
+  summary,
+  .item:not(.monaco-editor *) {
+    min-height: 40px;
+    align-items: center;
+  }
+  #dock {
+    height: min(max(200px, var(--lower)), 50dvh, calc(var(--visible-height, 100dvh) - 248px));
+  }
   #dock .bar {
-    overflow-x: scroll;
+    height: 42px;
+    gap: 3px;
+    padding: 0 0 0 5px;
+    scroll-padding-right: 42px;
+  }
+  #dock button[data-view] {
+    font-size: 13px;
+    padding: 0 8px;
+  }
+  #collapse,
+  #collapse:hover:enabled {
+    flex: none;
+    position: sticky;
+    right: 0;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+  }
+  #height {
+    height: 12px;
+    top: -6px;
+  }
+  #query,
+  #value-expr,
+  .crt-input input {
+    font-size: 16px;
+    min-width: 0;
+    height: 40px;
+  }
+  #jump,
+  #value {
+    padding: 5px 7px;
+  }
+  #jump #address {
+    flex: 1;
+    height: 40px;
+    font-size: 16px;
+    min-width: 80px;
+  }
+  #jump button,
+  #jump select {
+    min-width: 38px;
+    height: 38px;
+    padding: 4px;
+  }
+  #cells td,
+  #cells th {
+    padding: 5px;
+  }
+  #notice {
+    bottom: 85px;
+    pointer-events: none;
+  }
+  #picker {
+    margin-top: 4vh;
+  }
+  #results {
+    max-height: min(55vh, calc(var(--visible-height, 100dvh) - 110px));
+  }
+  #center:has(#editor:focus-within) #symbols:not(:has(+ .controls)) {
+    display: flex;
+    overflow: auto;
+    scrollbar-width: none;
+    background: #1e2430;
+  }
+  #symbols button {
+    min-width: 40px;
+    height: 40px;
+    font: 15px var(--mono);
+    color: var(--fg);
+  }
+}
+@media (max-width: 700px) {
+  body {
+    grid-template-rows: 49px minmax(0, 1fr) 30px;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  main {
+    flex-direction: column;
+  }
+  .rail {
+    order: 2;
+    flex-direction: row;
+    flex: 0 0 52px;
+    gap: 0;
+    padding: 0;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+  }
+  #panels {
+    display: inline-flex;
+  }
+  .rail .space,
+  .rail #generated,
+  .rail #help,
+  .rail a[title],
+  #reveal {
+    display: none;
+  }
+  .rail button:not(.monaco-editor *) {
+    height: 100%;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: #adb7cb;
+  }
+  .rail .codicon.codicon {
+    font-size: 19px;
+  }
+  .rail button.selected:not(.monaco-editor *) {
+    box-shadow: inset 0 2px var(--accent);
+  }
+  #explore::after {
+    content: 'Files';
+  }
+  #search::after {
+    content: 'Search';
+  }
+  #panels::after {
+    content: 'Panel';
+  }
+  #cpu::after {
+    content: 'Debugger';
+  }
+  #commands::after {
+    content: 'More';
+  }
+  #sidebar {
+    width: min(310px, 86vw);
+  }
+  #sidebar,
+  #inspector,
+  #shade {
+    bottom: 52px;
+  }
+  #crumb button {
+    padding: 5px;
+  }
+  #crumb:has(#copyasm:not([hidden])) :is(#undo, #redo, #target) {
+    display: none;
+  }
+  #crumb .space {
+    min-width: 2px;
+  }
+  nav button:not(.monaco-editor *) {
+    height: 39px;
+    min-width: 40px;
+  }
+  nav #run {
+    margin-left: 5px;
+    padding: 5px 10px;
+  }
+  #status {
+    height: 100%;
+  }
+  #output,
+  #tree {
+    padding: 7px 10px;
+  }
+}
+@media (max-width: 920px) and (max-height: 500px) {
+  #center {
+    grid-template-rows: 34px 34px minmax(0, 1fr) auto auto;
+  }
+  #dock {
+    height: min(40dvh, var(--lower), calc(var(--visible-height, 100dvh) - 235px));
+  }
+  body:has(#editor:focus-within) {
+    grid-template-rows: 0 minmax(0, 1fr) 0;
+  }
+  body:has(#editor:focus-within) :is(header, footer) {
+    visibility: hidden;
+  }
+}
+@media (max-width: 700px) and (max-height: 500px) {
+  body:has(#editor:focus-within) .rail {
+    display: none;
+  }
+}
+@media (max-width: 355px) {
+  nav #debug {
+    font-size: 0;
+    gap: 0;
+  }
+  #crumb button {
+    font-size: 11px;
   }
 }

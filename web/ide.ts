@@ -77,7 +77,7 @@ const amd = (
     };
   }
 ).require;
-amd.config({ paths: { vs: './vs' } });
+amd.config({ paths: { vs: new URL('vs', document.baseURI).href } });
 const m = await new Promise<typeof M>((resolve, reject) =>
   amd(['vs/editor/editor.main'], () => resolve((window as unknown as { monaco: typeof M }).monaco), reject),
 ).catch((e) => {
@@ -135,6 +135,7 @@ const editor = m.editor.create($('editor'), {
   insertSpaces: true,
   detectIndentation: false,
   renderLineHighlight: 'all',
+  occurrencesHighlight: 'off',
   fixedOverflowWidgets: true,
   bracketPairColorization: { enabled: true },
   smoothScrolling: true,
@@ -245,9 +246,8 @@ function show(path: string, line?: number, col = 1) {
     editor.setPosition({ lineNumber: line, column: col });
     editor.revealLineInCenterIfOutsideViewport(line);
   }
-  if (narrow.matches) $('sidebar').hidden = true;
-  updateToggles();
-  editor.focus();
+  closeDrawers();
+  if (!compact.matches) editor.focus();
 }
 function closeTab(path: string) {
   if (tabs.length === 1) return;
@@ -644,6 +644,7 @@ function status(text: string, bad = false) {
 }
 function pane(view: string) {
   $('dock').hidden = false;
+  closeDrawers();
   panel = view;
   for (const b of document.querySelectorAll<HTMLElement>('[data-view]'))
     b.classList.toggle('selected', b.dataset.view === view);
@@ -657,7 +658,7 @@ function pane(view: string) {
   page = view === 'stack' ? STACK_BOTTOM : 0;
   if (key === 'ram') memory();
   if (key === 'tree') tree();
-  if (key === 'value') input('value-expr').focus();
+  if (key === 'value' && !compact.matches) input('value-expr').focus();
   document.querySelector('#dock .selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 for (const b of document.querySelectorAll<HTMLElement>('[data-view]'))
@@ -817,7 +818,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     if (n) message = n + ' error' + (n === 1 ? '' : 's');
     status(message, n > 0);
     if (verbose || !$('output').childElementCount) log(message, n ? 'bad' : 'good');
-    if (verbose) pane(n ? 'problems' : 'output');
+    if (verbose && (n || !compact.matches)) pane(n ? 'problems' : 'output');
     loadingLibrary = loading;
     updateNumbers();
     if (panel === 'ast' || panel === 'tokens' || panel === 'machine') tree();
@@ -829,6 +830,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
 on('build', () => {
   invalidate();
   check(true);
+  if (compact.matches && $('count').textContent === '0') pane('output');
 });
 on('refresh', () => {
   invalidate();
@@ -842,7 +844,7 @@ function updateNumbers() {
   $('addresses').textContent = addresses ? 'Show lines' : 'Show addresses';
   editor.updateOptions({
     lineNumbers: addresses ? (line) => String(image?.addresses[line - 1]?.start ?? '') : 'on',
-    lineNumbersMinChars: addresses ? 6 : 3,
+    lineNumbersMinChars: addresses ? 6 : narrow.matches ? 2 : 3,
   });
 }
 on('addresses', () => {
@@ -983,7 +985,17 @@ function paintPc() {
       : [],
   );
 }
+const debugTools = document.querySelector<HTMLElement>('.controls')!;
+function positionControls() {
+  const inline = compact.matches && session && !finished;
+  if (inline && debugTools.parentElement !== $('touchbar')) $('touchbar').append(debugTools);
+  if (!inline && debugTools.parentElement !== $('inspector'))
+    $('inspector').firstElementChild!.after(debugTools);
+  $('continue').hidden = compact.matches && running;
+  $('pause').hidden = compact.matches && !running;
+}
 function controls() {
+  positionControls();
   const paused = session && !running && !finished;
   btn('continue').disabled = !paused;
   btn('pause').disabled = !running;
@@ -1145,11 +1157,21 @@ function start(run: boolean, reset = false) {
   refreshDevices = mountDevices($('devices'), cpu, s.program.devices, refresh);
   if (!s.program.devices.length) $('devices').textContent = 'No I/O devices declared.';
   updateStops();
-  if (!compact.matches || (run && s.program.devices.length)) $('inspector').hidden = false;
+  closeDrawers();
+  if (!compact.matches) $('inspector').hidden = false;
   updateToggles();
   refresh();
-  if (run) resume(undefined, true);
-  else pause('Paused');
+  if (run) {
+    resume(undefined, true);
+    if (
+      compact.matches &&
+      s.program.devices.length &&
+      (running || (finished && !$('status').classList.contains('bad')))
+    ) {
+      $('inspector').hidden = false;
+      updateToggles();
+    }
+  } else pause('Paused');
 }
 on('run', () => start(true));
 on('debug', () => start(false));
@@ -1164,7 +1186,57 @@ on('continue', () => resume());
 for (const id of ['over', 'into', 'out', 'step'] as const)
   on(id, () => resume(id === 'step' ? 'instruction' : id));
 
+function closeDrawers() {
+  if (narrow.matches) $('sidebar').hidden = true;
+  if (compact.matches) $('inspector').hidden = true;
+  updateToggles();
+}
+editor.onDidFocusEditorText(() => {
+  if (narrow.matches) {
+    $('dock').hidden = true;
+    updateToggles();
+  }
+});
+on('shade', closeDrawers);
+on('panels', () => btn('reveal').click());
+on('breakpoint', () => toggle(active, editor.getPosition()!.lineNumber));
+for (const action of ['undo', 'redo']) on(action, () => editor.trigger('toolbar', action, null));
+for (const key of [
+  'Tab',
+  '{',
+  '}',
+  '(',
+  ')',
+  '[',
+  ']',
+  ':',
+  ';',
+  '=',
+  '&',
+  '*',
+  '<',
+  '>',
+  '|',
+  '_',
+  '/',
+  '!',
+  '"',
+]) {
+  const button = element('button', '', key);
+  button.onmousedown = (e) => e.preventDefault();
+  button.onclick = () => {
+    editor.focus();
+    if (key === 'Tab') editor.trigger('toolbar', 'tab', null);
+    else editor.trigger('toolbar', 'type', { text: key });
+  };
+  $('symbols').append(button);
+}
 function updateToggles() {
+  $('shade').hidden = !(
+    (narrow.matches && !$('sidebar').hidden) ||
+    (compact.matches && !$('inspector').hidden)
+  );
+  $('panels').classList.toggle('selected', !$('dock').hidden && $('shade').hidden);
   $('explore').classList.toggle('selected', !$('sidebar').hidden);
   $('cpu').classList.toggle('selected', !$('inspector').hidden);
 }
@@ -1179,13 +1251,30 @@ on('cpu', () => {
   updateToggles();
 });
 on('close-debug', () => btn('cpu').click());
-on('collapse', () => ($('dock').hidden = true));
+on('collapse', () => btn('reveal').click());
 on('reveal', () => {
-  if ($('dock').hidden) pane(panel);
+  if ($('dock').hidden || !$('shade').hidden) pane(panel);
   else $('dock').hidden = true;
+  updateToggles();
 });
 on('status', () => pane($('count').textContent === '0' ? 'output' : 'problems'));
+function viewport() {
+  const v = window.visualViewport;
+  if (v && v.scale === 1) document.documentElement.style.setProperty('--visible-height', v.height + 'px');
+}
+window.visualViewport?.addEventListener('resize', viewport);
 function responsive() {
+  viewport();
+  editor.updateOptions({
+    wordWrap: narrow.matches ? 'on' : 'off',
+    wrappingIndent: 'same',
+    fontSize: narrow.matches ? 13 : 14,
+    lineHeight: narrow.matches ? 21 : 24,
+    folding: !narrow.matches,
+    lineDecorationsWidth: narrow.matches ? 9 : 10,
+  });
+  updateNumbers();
+  positionControls();
   $('sidebar').hidden = narrow.matches;
   $('inspector').hidden = compact.matches;
   updateToggles();
@@ -1199,7 +1288,7 @@ for (const dim of ['height', 'width']) {
       const size =
         dim === 'width'
           ? Math.max(165, Math.min(ev.clientX - 49, innerWidth * 0.38))
-          : Math.max(105, innerHeight - ev.clientY - 26);
+          : Math.max(105, $('center').getBoundingClientRect().bottom - ev.clientY);
       document.documentElement.style.setProperty(dim === 'width' ? '--side' : '--lower', size + 'px');
     };
   };
@@ -1265,7 +1354,12 @@ for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's']) {
   reg.append(value);
   $('registers').append(reg);
 }
+$('dock').hidden = compact.matches;
 responsive();
 stop();
 restore();
-log('F5 to debug · F9 to toggle a breakpoint · F1 for commands');
+log(
+  compact.matches
+    ? 'Tap Debug to step through code. Tap the gutter to set a breakpoint.'
+    : 'F5 to debug · F9 to toggle a breakpoint · F1 for commands',
+);

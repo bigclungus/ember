@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content" />
     <meta name="theme-color" content="#11141b" />
     <title>Ember IDE</title>
     <link rel="preload" href="mono.woff2" as="font" type="font/woff2" crossorigin />
@@ -33,6 +33,7 @@
       <div class="rail">
         <button id="explore" data-icon="files" title="Explorer (Ctrl+B)" class="selected"></button>
         <button id="search" data-icon="search" title="Search workspace (Ctrl+Shift+F)"></button>
+        <button id="panels" data-icon="layout-panel" title="Toggle panels"></button>
         <button id="cpu" data-icon="debug-alt" title="Toggle debugger"></button>
         <button id="generated" data-icon="code" title="View generated EmberASM"></button>
         <div class="space"></div>
@@ -40,6 +41,7 @@
         <button id="help" data-icon="question" title="Keyboard shortcuts"></button>
         <a href="./" title="Back to playground" data-icon="home"></a>
       </div>
+      <button id="shade" aria-label="Close drawer" hidden></button>
       <aside id="sidebar">
         <div class="bar">
           <h2>Explorer</h2>
@@ -68,6 +70,9 @@
       <section id="center">
         <div id="tabs"></div>
         <div id="crumb">
+          <button id="undo" data-icon="discard" title="Undo"></button>
+          <button id="redo" data-icon="redo" title="Redo"></button>
+          <button id="breakpoint" data-icon="debug-breakpoint" title="Toggle breakpoint at cursor"></button>
           <span id="path"></span><span class="space"></span
           ><button id="addresses" title="Toggle instruction addresses" hidden>Show addresses</button
           ><button id="source-link" title="Jump to corresponding source or generated assembly">
@@ -76,6 +81,7 @@
           ><button id="target" title="Choose Ember entry file"></button>
         </div>
         <div id="editor"><span id="loading">Starting Monaco…</span></div>
+        <div id="touchbar"><div id="symbols"></div></div>
         <section id="dock">
           <div class="resize" id="height"></div>
           <div class="bar scroll">
