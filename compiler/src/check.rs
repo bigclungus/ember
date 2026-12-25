@@ -926,7 +926,15 @@ impl Checker<'_> {
                 if op == PROBE && !value(&t) {
                     return Err(self.err(id, "Choose an expression that returns a value"));
                 }
-                self.declare(id, &t, scope, None)?;
+                // An aggregate call already reserved a fresh result slot for E.
+                // Bind the new local to it so lowering skips the second copy.
+                // Other temporaries (e.g. a switch subject) are not results.
+                let destination = if left.kind == "Call" {
+                    self.a.temps.get(&x).copied()
+                } else {
+                    None
+                };
+                self.declare(id, &t, scope, destination)?;
                 if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat") {
                     self.a.temps.insert(x, self.a.variables[&id].offset);
                 }

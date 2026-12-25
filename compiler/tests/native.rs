@@ -42,6 +42,65 @@ fn execute(p: ember_asm::Program) -> Cpu {
 }
 
 #[test]
+fn aggregate_method_returns_directly_into_the_let_binding() {
+    let b = compile(
+        r#"struct String { chars: &Char, len: Uint }
+        impl &Char {
+            fn toString(self): String = String { chars: *self, len: (*self).size };
+        }
+        fn main() {
+            let hi = "Hello".toString();
+            *(4000 as *Uint) = hi.len;
+            *(4004 as *Char) = hi.chars[1];
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let analysis = b.analysis.unwrap();
+    let main = &analysis.functions["main"];
+    let hi = &analysis.variables[&main.variables[0]];
+    // Two words for the borrowed slice, three for the result.
+    assert_eq!(main.slots, 5);
+    assert_eq!(hi.offset, -20);
+    let call = b.nodes[hi.node].children[0];
+    assert_eq!(analysis.temps[&call], hi.offset);
+    let asm = b.assembly.unwrap();
+    let caller = asm
+        .split_once("fn_main:")
+        .unwrap()
+        .1
+        .split_once("; end fn main")
+        .unwrap()
+        .0;
+    assert!(caller.contains("sub e, 20"));
+    assert!(
+        !caller.contains("push d"),
+        "unexpected aggregate copy: {caller}"
+    );
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 5);
+    assert_eq!(cpu.memory.read(4004).unwrap(), u32::from(b'e'));
+}
+
+#[test]
+fn indirect_aggregate_returns_keep_shadowed_locals_distinct() {
+    let b = compile(
+        "fn pair(x:Uint): (Uint, Uint) = (x, x+1);
+        fn main() {
+            let f: (Uint) -> (Uint, Uint) = pair;
+            let p = f(20);
+            let old = &p;
+            let p = f(p.0 + 1);
+            *(4000 as *Uint) = (*old).0 + p.1;
+        }",
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(b.analysis.unwrap().functions["main"].slots, 6);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
 fn cli_project_artifacts_and_errors() {
     let path = std::env::temp_dir().join(format!("ember-test-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
