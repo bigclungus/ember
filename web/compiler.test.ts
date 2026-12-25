@@ -2249,3 +2249,15 @@ test('infix notation requires an opted in receiver method with one other argumen
   assert.match(compile('fn Uint.add(self,x:Uint)=*self+x; fn main(){let a=1 add 2;}').error!.reason,/not declared infix/);
   assert.match(compile('struct A { f:(Uint)->Uint } fn main(){let a=A{f:{it}}; let b=a f 1;}').error!.reason,/No infix method/);
 });
+
+test('infix parsing preserves adjacent switch arms and calls after trailing lambdas', () => {
+  load(`enum E { a, b }
+    fn visit(f: (Uint)->()) { f(0); }
+    fn store(n: Uint) { *(4000 as *Uint) = n; }
+    fn main() {
+      let e = E::b;
+      switch e { E::a -> {} E::b -> { visit { store(it); } store(42); } }
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});

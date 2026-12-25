@@ -921,6 +921,26 @@ impl Parser<'_> {
 
         Ok(n)
     }
+    fn infix_name(&self, lhs: &Node) -> bool {
+        let name = self.peek();
+        let prev = &self.tokens[self.i - 1];
+        if name.kind != "identifier" || prev.span.line != name.span.line {
+            return false;
+        }
+        // A braced statement or switch arm can omit its separator. Keep
+        // the following E::variant, E<T>::variant or f(x) as a new item.
+        if (lhs.form == "trailing" || matches!(lhs.kind, "Block" | "Switch" | "Asm"))
+            && prev.text == "}"
+            && let Some(next) = self.tokens.get(self.i + 1)
+        {
+            if matches!(next.text.as_str(), "::" | "<" | "." | "=" | ";" | "}")
+                || next.text == "(" && name.span.end == next.span.start
+            {
+                return false;
+            }
+        }
+        true
+    }
     fn expr(&mut self, min: u8) -> Result<Id> {
         self.enter()?;
         let at = self.at();
@@ -943,13 +963,7 @@ impl Parser<'_> {
                 "&" => 6,
                 "==" | "!=" => 7,
                 "<" | "<=" | ">" | ">=" => 8,
-                // A name on the next line can start a new statement after
-                // a block or trailing lambda. Check the end of the LHS.
-                _ if self.peek().kind == "identifier"
-                    && self.tokens[self.i - 1].span.line == self.at().line =>
-                {
-                    9
-                }
+                _ if self.infix_name(l) => 9,
                 "<<" | ">>" => 10,
                 "+" | "-" => 11,
                 "*" | "/" | "%" => 12,
