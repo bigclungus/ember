@@ -5,7 +5,9 @@ use super::*;
 #[derive(Default)]
 struct Scope {
     root: String,
+    // Declarations enter both tables. Imports and re-exports enter just one.
     names: Map<String, String>,
+    exports: Map<String, String>,
     body: Vec<Token>,
 }
 #[derive(Default)]
@@ -17,6 +19,7 @@ struct Import {
     scope: String,
     path: Vec<String>,
     alias: Option<String>,
+    export: bool,
     at: Span,
 }
 fn join(parent: &str, child: &str) -> String {
@@ -26,15 +29,23 @@ fn join(parent: &str, child: &str) -> String {
         format!("{parent}::{child}")
     }
 }
-fn bind(s: &mut Scope, name: &str, target: &str, at: Span) -> Result<()> {
-    if let Some(prev) = s.names.get(name) {
+fn bind(names: &mut Map<String, String>, name: &str, target: &str, at: Span) -> Result<bool> {
+    if let Some(prev) = names.get(name) {
         if prev != target {
             return Err(at.err(format!("Conflicting name {name}: {prev} and {target}")));
         }
-    } else {
-        s.names.insert(name.into(), target.into());
+        return Ok(false);
     }
-    Ok(())
+    names.insert(name.into(), target.into());
+    Ok(true)
+}
+
+impl Scope {
+    fn declare(&mut self, name: &str, target: &str, at: Span) -> Result<()> {
+        bind(&mut self.names, name, target, at)?;
+        bind(&mut self.exports, name, target, at)?;
+        Ok(())
+    }
 }
 
 // A separator after an identifier or a generic type belongs to that path.
@@ -138,7 +149,7 @@ pub(crate) fn resolve(
         let remote = repo.map_or_else(String::new, |r| format!("{r}#"));
         let (path, body) = load(b, read, &remote, "/lib", true, at)?;
         let tokens = source::append_module(b, &path, &body, read, at)?;
-        bind(m.scopes.get_mut("").unwrap(), &name, &name, at)?;
+        m.scopes[""].declare(&name, &name, at)?;
         m.collect(b, read, &name, &name, &remote, "", tokens, 1)?;
     }
     m.imports()?;
@@ -220,7 +231,7 @@ impl Modules {
                         if self.scopes.contains_key(&child) || s.names.contains_key(&name.text) {
                             return Err(name.span.err(format!("Duplicate module {child}")));
                         }
-                        bind(&mut s, &name.text, &child, name.span)?;
+                        s.declare(&name.text, &child, name.span)?;
                         let path = format!("{dir}/{}", name.text);
                         // A module declared by a remote include belongs to that
                         // repository even if the include is in the local root.
@@ -273,11 +284,11 @@ impl Modules {
                         )?;
                         continue;
                     }
-                    "use" => {
+                    "use" | "export" => {
                         i += 1;
-                        self.use_tree(scope, &ts, &mut i, &[], at)?;
+                        self.use_tree(scope, &ts, &mut i, &[], t)?;
                         if ts.get(i).is_none_or(|t| t.text != ";") {
-                            return Err(at.err("Expected ; after use"));
+                            return Err(at.err(format!("Expected ; after {}", t.text)));
                         }
                         i += 1;
                         continue;
@@ -305,7 +316,7 @@ impl Modules {
                                 if self.scopes.contains_key(&key) {
                                     return Err(name.span.err(format!("Duplicate name {key}")));
                                 }
-                                bind(&mut s, &name.text, &key, name.span)?;
+                                s.declare(&name.text, &key, name.span)?;
                             }
                         }
                     }
@@ -330,8 +341,9 @@ impl Modules {
         ts: &[Token],
         i: &mut usize,
         prefix: &[String],
-        at: Span,
+        directive: &Token,
     ) -> Result<()> {
+        let at = directive.span;
         let mut path = prefix.to_vec();
         if prefix.is_empty() && ts.get(*i).is_some_and(|t| t.text == "::") {
             // An empty first component represents the leading separator.
@@ -351,7 +363,7 @@ impl Modules {
                     return Err(t.span.err("Expected a path before the group"));
                 }
                 loop {
-                    self.use_tree(scope, ts, i, &path, at)?;
+                    self.use_tree(scope, ts, i, &path, directive)?;
                     if ts.get(*i).is_none_or(|t| t.text != ",") {
                         break;
                     }
@@ -361,13 +373,13 @@ impl Modules {
                     }
                 }
                 if ts.get(*i).is_none_or(|t| t.text != "}") {
-                    return Err(at.err("Expected } in use group"));
+                    return Err(at.err("Expected } in import group"));
                 }
                 *i += 1;
                 return Ok(());
             }
             if t.kind != "identifier" && t.text != "*" {
-                return Err(t.span.err("Expected a name in use path"));
+                return Err(t.span.err("Expected a name in import path"));
             }
             path.push(t.text.clone());
             if !ts.get(*i).is_some_and(|t| t.text == "::") {
@@ -390,75 +402,98 @@ impl Modules {
             scope: scope.into(),
             path,
             alias,
+            export: directive.text == "export",
             at,
         });
         Ok(())
     }
 
-    fn lookup(&self, scope: &str, name: &str, at: Span) -> Result<Option<String>> {
+    fn lookup(&self, from: &str, scope: &str, name: &str, at: Span) -> Result<Option<String>> {
         let s = &self.scopes[scope];
         match name {
             "self" => Ok(Some(scope.into())),
             "" => Ok(Some(s.root.clone())),
             "super" if scope == s.root => Err(at.err("No parent above the root module")),
             "super" => Ok(Some(scope.rsplit_once("::").map_or("", |p| p.0).into())),
-            _ => Ok(s.names.get(name).cloned()),
+            _ if scope == from => Ok(s.names.get(name).cloned()),
+            _ => Ok(s.exports.get(name).cloned()),
         }
     }
+
+    fn hidden_import(&self, from: &str, scope: &str, name: &str) -> Option<String> {
+        (scope != from && self.scopes[scope].names.contains_key(name)).then(|| {
+            let module = if scope.is_empty() { "::" } else { scope };
+            format!("Module {module} does not export {name}")
+        })
+    }
+
     fn imports(&mut self) -> Result<()> {
-        let mut pending = std::mem::take(&mut self.imports);
+        let imports = std::mem::take(&mut self.imports);
+        let mut pending: Vec<_> = imports.iter().collect();
+        // Revisit globs until exports stop growing so a later declaration
+        // can supply a name to an earlier wildcard, even across modules.
         for _ in 0..64 {
-            let n = pending.len();
-            if n == 0 {
-                return Ok(());
-            }
+            let mut changed = false;
+            let mut unresolved = None;
             let mut next = vec![];
             'item: for import in pending {
                 let mut key = import.scope.clone();
-                let mut glob = false;
                 for (i, segment) in import.path.iter().enumerate() {
                     if !self.scopes.contains_key(&key) {
                         return Err(import.at.err(format!("{key} is not a module")));
                     }
                     if segment == "*" && i + 1 == import.path.len() {
-                        glob = true;
-                        break;
+                        if import.alias.is_some() {
+                            return Err(import.at.err("Cannot rename a wildcard import"));
+                        }
+                        for (name, target) in self.scopes[&key].exports.clone() {
+                            changed |= self.bind_import(import, &name, &target)?;
+                        }
+                        next.push(import);
+                        continue 'item;
                     }
-                    let Some(target) = self.lookup(&key, segment, import.at)? else {
+                    let Some(target) = self.lookup(&import.scope, &key, segment, import.at)? else {
+                        unresolved.get_or_insert_with(|| {
+                            if let Some(message) = self.hidden_import(&import.scope, &key, segment)
+                            {
+                                return import.at.err(message);
+                            }
+                            let kind = if import.export { "export" } else { "import" };
+                            import
+                                .at
+                                .err(format!("Unresolved {kind} {}", import.path.join("::")))
+                        });
                         next.push(import);
                         continue 'item;
                     };
                     key = target;
                 }
-                if glob {
-                    if import.alias.is_some() {
-                        return Err(import.at.err("Cannot rename a wildcard import"));
+                let last = import.path.last().unwrap();
+                let name = import.alias.as_deref().unwrap_or_else(|| {
+                    if last == "self" {
+                        key.rsplit("::").next().unwrap()
+                    } else {
+                        last
                     }
-                    let names = self.scopes[&key].names.clone();
-                    for (name, target) in names {
-                        bind(&mut self.scopes[&import.scope], &name, &target, import.at)?;
-                    }
-                } else {
-                    let last = import.path.last().unwrap();
-                    let name = import.alias.as_deref().unwrap_or_else(|| {
-                        if last == "self" {
-                            key.rsplit("::").next().unwrap()
-                        } else {
-                            last
-                        }
-                    });
-                    bind(&mut self.scopes[&import.scope], name, &key, import.at)?;
-                }
+                });
+                changed |= self.bind_import(import, name, &key)?;
+            }
+            if !changed || next.is_empty() {
+                return unresolved.map_or(Ok(()), Err);
             }
             pending = next;
-            if pending.len() == n {
-                break;
-            }
         }
-        if let Some(i) = pending.first() {
-            return Err(i.at.err(format!("Unresolved import {}", i.path.join("::"))));
-        }
-        Ok(())
+        Err(pending[0].at.err("Import resolution depth limit exceeded"))
+    }
+
+    fn bind_import(&mut self, import: &Import, name: &str, target: &str) -> Result<bool> {
+        let dest = &mut self.scopes[&import.scope];
+        let names = if import.export {
+            &mut dest.exports
+        } else {
+            &mut dest.names
+        };
+        bind(names, name, target, import.at)
     }
 
     // Collapse module path prefixes, leaving enum variants and associated
@@ -482,7 +517,7 @@ impl Modules {
                 let mut key = if rooted {
                     self.scopes[scope].root.clone()
                 } else if path && t.text != "Self" {
-                    self.lookup(scope, &t.text, t.span)?
+                    self.lookup(scope, scope, &t.text, t.span)?
                         .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
                 } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                     name.clone()
@@ -496,11 +531,16 @@ impl Modules {
                         .get(i + 1)
                         .filter(|p| p.kind == "identifier")
                         .ok_or_else(|| t.span.err("Expected a name after ::"))?;
-                    key = self.lookup(&key, &part.text, part.span)?.ok_or_else(|| {
-                        let module = if key.is_empty() { "::" } else { &key };
-                        part.span
-                            .err(format!("Unknown item {} in module {module}", part.text))
-                    })?;
+                    key = self
+                        .lookup(scope, &key, &part.text, part.span)?
+                        .ok_or_else(|| {
+                            if let Some(message) = self.hidden_import(scope, &key, &part.text) {
+                                return part.span.err(message);
+                            }
+                            let module = if key.is_empty() { "::" } else { &key };
+                            part.span
+                                .err(format!("Unknown item {} in module {module}", part.text))
+                        })?;
                     t.text.push_str("::");
                     t.text.push_str(&part.text);
                     t.span.end = part.span.end;

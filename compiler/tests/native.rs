@@ -286,7 +286,7 @@ fn cli_module_and_library_roots() {
     fs::create_dir_all(dir.join("outer/inner")).unwrap();
     fs::write(
         dir.join("lib.mbr"),
-        "mod outer {mod inner;} use outer::inner::value;",
+        "mod outer {mod inner;} export outer::inner::value;",
     )
     .unwrap();
     fs::write(dir.join("outer/inner/mod.ember"), "fn value():Uint{42}").unwrap();

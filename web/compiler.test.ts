@@ -190,7 +190,7 @@ test('local repeat array and pointer to array', () => {
 test('the same imported name selects the plain allocator or its explicit generic wrapper',()=>{
   const lib=`mod mem {
     mod allocator;
-    use allocator::{alloc, free};
+    export allocator::{alloc, free};
   }`;
   const allocator=`static next:Uint=0;
     asm fn fromRaw<T>(ptr:*T, count:Uint):&T {
@@ -1698,8 +1698,56 @@ test('namespaces isolate records and mutable statics and honor local shadowing',
   assert.deepEqual([4000,4004].map(p=>cpu.memory_read(p)),[42,42]);
 });
 
+test('use keeps names inside the importing module, including through aliases and globs',()=>{
+  const source=`mod mem {fn copySlice():Uint{42}}
+    mod string {
+      use ::mem::copySlice;
+      use ::mem as m;
+      fn result():Uint{copySlice()}
+    }`;
+  load(source+`use string::*; fn copySlice():Uint{0}
+    fn main(){*(4000 as *Uint)=result()+copySlice();}`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  for(const statement of [
+    'use string::copySlice;', 'export string::copySlice;', 'use string::m::copySlice;',
+    'mod sibling {use super::string::copySlice;}'
+  ]) assert.match(compile(source+statement+' fn main(){}').error!.reason,/does not export/,statement);
+  assert.match(compile(source+'fn main(){string::copySlice();}').error!.reason,/does not export/);
+  assert.match(compile(source+'fn main(){}',new Map(),'string::copySlice()').error!.reason,/does not export/);
+});
+
+test('explicit exports chain across later groups, aliases and wildcards without leaking local names',()=>{
+  const src=`use lib::api::*;
+    fn main(){let n:Box=Box{v:20}; *(4000 as *Uint)=read(n)+other()+local();}`;
+  const files=new Map([
+    ['/lib.mbr','mod api {export super::string::*;} mod string; mod mem;'],
+    ['/string.mbr',`export ::mem::{Box, get as read};
+      export helper as other;
+      use ::mem::value as helper;
+      fn local():Uint{helper()}`],
+    ['/mem.mbr','struct Box {v:Uint} fn get(b:Box):Uint{b.v} fn value():Uint{11}']
+  ]);
+  load(src,files);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.match(compile('use lib::api::helper; fn main(){}',files).error!.reason,/Unresolved import/);
+  assert.match(compile('mod a{fn f(){}} mod b{export ::a::f; fn g(){f();}} fn main(){}').error!.reason,/Unknown function b::f/);
+});
+
+test('exports reject conflicts, unresolved paths and invalid syntax',()=>{
+  for (const [source,reason] of [
+    ['mod a{struct X} mod b{struct X} export a::X; export b::X;',/Conflicting name X/],
+    ['mod a{struct X} struct X export a::X;',/Conflicting name X/],
+    ['mod a{} export a::missing;',/Unresolved export/],
+    ['mod a{export ::b::x;} mod b{export ::a::x;}',/Unresolved export/],
+    ['mod a{} export a::* as b;',/Cannot rename a wildcard/],
+    ['mod a{} export a',/Expected ; after export/]
+  ] as const) assert.match(compile(source+' fn main(){}').error!.reason,reason,source);
+});
+
 test('external libraries have their own root and cannot declare IO',()=>{
-  const files=new Map([['/lib.ember','mod mem; use mem::read; fn value():Uint{41}'],
+  const files=new Map([['/lib.ember','mod mem; export mem::read; fn value():Uint{41}'],
     ['/mem/mod.mbr','fn read():Uint{::value()+1}']]);
   const checked=compile('',files);
   assert.ifError(checked.error);
@@ -1845,7 +1893,7 @@ test('a library resolves :: against its own root even with a conflicting applica
     mod app {use ::lib::mem::answer; fn run():Uint{answer()}}
     fn main(){*(4000 as *Uint)=app::run();}`;
   const files = new Map([
-    ['/lib.mbr','mod interrupt; mod mem {mod allocator; use allocator::answer;}'],
+    ['/lib.mbr','mod interrupt; mod mem {mod allocator; export allocator::answer;}'],
     ['/interrupt.mbr','fn get():Uint{21}'],
     ['/mem/allocator.mbr','use ::interrupt::get; fn answer():Uint{::interrupt::get()+get()}']
   ]);

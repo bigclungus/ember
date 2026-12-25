@@ -2,7 +2,7 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "mod use impl asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
+pub const KEYWORDS: &str = "mod use export impl asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("^(?:{TOKEN_PATTERN})")).unwrap());
@@ -169,7 +169,7 @@ impl FileScope {
         use Declaration::*;
         match (&self.item, text) {
             // A static initializer can itself end in a closing brace.
-            (_, "io" | "static" | "use") => self.item = UntilSemicolon,
+            (_, "io" | "static" | "use" | "export") => self.item = UntilSemicolon,
             (_, "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,
             // A unit struct can omit the semicolon.
