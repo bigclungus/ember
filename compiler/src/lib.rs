@@ -59,8 +59,15 @@ pub struct Token {
     pub text: String,
     #[serde(skip)]
     pub global: Option<String>,
+    // Preserve physical source locations for diagnostics and the debugger.
+    #[serde(skip)]
+    pub continued: bool,
 }
 impl Token {
+    fn starts_line_after(&self, prev: &Token) -> bool {
+        !self.continued && self.span.line != prev.span.line
+    }
+
     fn path(&self) -> &str {
         self.global.as_deref().unwrap_or(&self.text)
     }

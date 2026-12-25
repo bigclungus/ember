@@ -1,7 +1,7 @@
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
-pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
+pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
 pub const KEYWORDS: &str = "mod use export typealias impl infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     static RE: LazyLock<Regex> =
@@ -10,6 +10,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
         Regex::new(r#"^(?:(?:;[^\n]*|'[^'\n]*'?|"[^"\n]*"?|[^;}'"\n]+)+|\n)"#).unwrap()
     });
     let (mut headers, mut depth, mut asm) = (vec![], 0i32, false);
+    let mut continued_line = None;
     let mut rest = source;
     let mut loc = Span {
         start: 0,
@@ -31,7 +32,16 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             &rest[..ch.len_utf8()]
         };
         loc.end = loc.start + text.encode_utf16().count();
-        if !text.trim().is_empty() && (body || !text.starts_with("//")) {
+        if !body && text == "\\" {
+            // Escape exactly one physical newline. A further blank line
+            // still terminates a complete statement.
+            let tail = rest[1..].trim_start_matches([' ', '\t']);
+            if tail.starts_with('\n') || tail.starts_with("\r\n") {
+                continued_line = Some(loc.line + 1);
+            } else if !tolerant {
+                return Err(loc.err("Expected a newline after the continuation backslash"));
+            }
+        } else if !text.trim().is_empty() && (body || !text.starts_with("//")) {
             let kind = if body {
                 "assembly"
             } else {
@@ -70,6 +80,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             };
             tokens.push(Token {
                 kind,
+                continued: continued_line.take() == Some(loc.line),
                 global: None,
                 text: text.into(),
                 span: loc,
@@ -88,6 +99,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     }
     tokens.push(Token {
         kind: "end",
+        continued: false,
         global: None,
         text: String::new(),
         span: loc,

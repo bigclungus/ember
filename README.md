@@ -160,7 +160,7 @@ fn main() {
 
 Use PascalCase for types and camelCase for functions and fields. The compiler checks the exact spelling of built-ins. User-defined names follow these conventions by choice.
 
-Use `fn name(parameters): result` for declarations. Ember infers an omitted result from the final expression and explicit returns. A body without a value returns `()`. Write `fn someFun() = 0;` as shorthand for `fn someFun(): Uint { 0 }`. Expression bodies always end with a semicolon, including when the return type is inferred.
+Use `fn name(parameters): result` for declarations. Ember infers an omitted result from the final expression and explicit returns. A body without a value returns `()`. Write `fn someFun() = 0;` as shorthand for `fn someFun(): Uint { 0 }`. On this experimental branch a newline, a closing brace or the end of the file also ends an expression body. See [optional semicolons](docs/optional-semicolons.md).
 
 Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points, interrupt handlers and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
@@ -272,7 +272,7 @@ fn main() {
 
 An `infix fn` takes `self` and exactly one other argument. The standalone spelling `infix fn Uint.plus(self, other: Uint)` works too. The calls `a plus b`, `a.plus(b)` and `Uint::plus(a, b)` all use the same method. Declaring `plus` leaves the `+` operator unchanged.
 
-The method name must start on the line where the receiver ends. The argument can start on a later line. Infix calls group left to right, after shifts and arithmetic and before comparisons. For example, `a plus b plus c * d == e` means `a.plus(b).plus(c * d) == e`.
+The method name must start on the same logical line as the end of the receiver. The argument can start on a later line. Infix calls group left to right, after shifts and arithmetic and before comparisons. For example, `a plus b plus c * d == e` means `a.plus(b).plus(c * d) == e`.
 
 ### Lambdas
 

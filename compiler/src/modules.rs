@@ -243,7 +243,7 @@ impl Modules {
             if header
                 && header_depth == 0
                 && ts.get(i + 1).is_none_or(|next| {
-                    next.span.line != t.span.line
+                    next.starts_line_after(t)
                         && matches!(
                             next.text.as_str(),
                             "fn" | "infix"

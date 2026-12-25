@@ -2261,3 +2261,18 @@ test('infix parsing preserves adjacent switch arms and calls after trailing lamb
   run();
   assert.equal(cpu.memory_read(4000),42);
 });
+
+test('a backslash joins one physical line and leaves repeated arrays intact', () => {
+  load(String.raw`fn main() {
+    let a = 10 \
+      - 3
+    let b = 10 -
+      3
+    let c = 10 // a backslash in a comment does nothing \
+      - 3;
+    let words = [a; 8]
+    *(4000 as *Uint) = words[7] + b + c
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),24);
+});

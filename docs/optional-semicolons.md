@@ -1,26 +1,31 @@
 # Optional semicolons in Ember
 
-This is a grammar experiment on top of the infix method branch. It leaves EmberASM alone. It demonstrates a two-file executable without semicolons, including an IO declaration, an import, a type alias, an expression-bodied method, a repeated array, and a write through a pointer. Run `cargo test -p ember-compiler --test native spike` to reproduce it.
-
-## Proposed rules
-
-* A completed statement ends at a newline. An unfinished expression continues on the next line. Put a binary operator or infix name at the end of the first line. A leading dot can continue a method chain.
-* Treat a newline immediately after `return` as a bare return. To wrap a return value, start it on that line, e.g. with an opening parenthesis.
-* Keep the last expression as the value of a block even with a newline before the closing brace. To discard that value, end the block with a separate `()` expression. Explicit semicolons can still discard values or separate statements on one line.
-* Allow `[0: 8]` for eight zeroes. Keep `[0; 8]` as an alternative. This is a separate syntax choice from statement boundaries.
-
-## What still needs work
-
-The prototype splits ambiguous prefixes at newlines. In the current compiler the following writes 7. The prototype writes 10, because the second line becomes a discarded negative literal.
+This experiment changes Ember statement boundaries. EmberASM is unchanged. Run `cargo test -p ember-compiler --test native spike` to exercise the examples and a two-file program.
 
 ```ember
 fn main() {
-    let n = 10
-        - 3;
-    *(4000 as *Uint) = n;
+    let separate = 10
+        - 3; // A separate expression. The binding still holds 10.
+    let explicit = 10 \
+        - 3
+    let implicit = 10 -
+        3
+    let words = [explicit; 8]
+    *(4000 as *Uint) = words[7] + implicit
 }
 ```
 
-Moving the minus to the previous line gives 7 on both. A release should diagnose ambiguous breaks instead of silently changing existing programs. Preserve clear statement starts like `*p = value`. Test unary minus, dereference, address-of, calls, indexing, trailing lambdas and absolute paths. The experiment still permits an unambiguous leading plus. Decide whether to require consistent operator placement and whether to relax line rules inside parentheses.
+Both continued expressions evaluate to 7. This program writes 14 to address 4000.
 
-Module collection, alias scanning and IO ordering need to agree on boundaries before the expression parser runs. The temporary header scan covers ordinary cases only. Replace it with a shared rule that also handles file directives, multiline types and error recovery. Check source spans, including external modules and the value inspector. Audit existing multiline returns and expression continuations before enabling the syntax by default.
+* A complete expression ends at a newline. A leading dot can still continue a method chain. A leading binary operator needs an explicit continuation on the previous line.
+* A final `\` joins the next physical line. Spaces and tabs after it are fine. The compiler keeps the original line numbers for errors and debugging.
+* An operator waiting for its argument already continues the expression. This includes an infix method name. An infix name itself must be on the same logical line as the receiver.
+* A newline after `return` means a bare return. Use a trailing backslash or start the return expression before the newline to wrap it.
+* The last expression supplies the block value even with a newline before the closing brace. Use an explicit semicolon to discard it or end the block with a separate `()` expression. Semicolons can also separate statements on a single line.
+* Repeated arrays keep the existing `[value; count]` syntax.
+
+## Before release
+
+Existing programs that wrap before an operator can change behavior. Move the operator to the previous line or escape that newline. The same applies to a wrapped return value.
+
+The temporary header scan for modules, aliases and IO handles ordinary declarations. Review boundaries around file directives, multiline types, absolute paths and error recovery before enabling this grammar by default.

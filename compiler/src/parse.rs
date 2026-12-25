@@ -853,7 +853,7 @@ impl Parser<'_> {
         Ok(self.node(at, "Block", "", items))
     }
     fn newline(&self) -> bool {
-        self.i > 0 && self.tokens[self.i - 1].span.line != self.at().line
+        self.i > 0 && self.peek().starts_line_after(&self.tokens[self.i - 1])
     }
     fn at_end(&self) -> bool {
         self.newline() || matches!(self.text(), "}" | "" | ";")
@@ -924,7 +924,7 @@ impl Parser<'_> {
     fn infix_name(&self, lhs: &Node) -> bool {
         let name = self.peek();
         let prev = &self.tokens[self.i - 1];
-        if name.kind != "identifier" || prev.span.line != name.span.line {
+        if name.kind != "identifier" {
             return false;
         }
         // A braced statement or switch arm can omit its separator. Keep
@@ -951,7 +951,7 @@ impl Parser<'_> {
             if l.kind == "Asm" && l.text.is_empty() {
                 break;
             }
-            if self.newline() && matches!(self.text(), "*" | "-" | "&" | "&&") {
+            if self.newline() {
                 break;
             }
             let level = match self.text() {
@@ -1274,7 +1274,7 @@ impl Parser<'_> {
         }
         if self.eat("[") {
             let mut args = vec![self.expr(1)?];
-            if self.eat(";") || self.eat(":") {
+            if self.eat(";") {
                 let n = self.count()?;
                 self.need("]")?;
                 return Ok(self.node(at, "Repeat", n.to_string(), args));

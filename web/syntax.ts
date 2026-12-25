@@ -21,7 +21,7 @@ function sourceColor(text: string, line: string, end: number): Color | undefined
   if (text === 'sizeOf') return 'symbol';
   if (keywords.has(text)) return 'keyword';
   if (/^[a-z_]/i.test(text) && /^\s*(?:\(|<[^\n]*>\s*\()/.test(line.slice(end))) return 'symbol';
-  if (/^[+\-*/%!=<>&|^]/.test(text)) return 'operator';
+  if (/^[+\\\-*/%!=<>&|^]/.test(text)) return 'operator';
 }
 
 // Preserve every character, including gaps skipped by the tolerant source scanner.

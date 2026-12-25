@@ -255,8 +255,8 @@ fn infer_across_nested_calls_and_record_fields() {
             let d=pick(Cell { item:3 },Cell { item:x });
             let e=pick([4,4],[x,x]);
             let f=pick(&[x,x],&[3,4]);
-            *(4000 as *Uint)=(a as Uint)+(b as Uint)+(c as Uint)
-              +(d.item as Uint)+(e[0] as Uint)+((*f)[0] as Uint);
+            *(4000 as *Uint)=(a as Uint)+(b as Uint)+(c as Uint) +
+              (d.item as Uint)+(e[0] as Uint)+((*f)[0] as Uint);
         }"#;
     let build = compile(source, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
@@ -386,7 +386,7 @@ fn write(n: Word) {
     *p = n
 }
 fn main() {
-    let a = [base: 4]
+    let a = [base; 4]
     let n = a[0] plus
         answer()
     visit { write(it) }
@@ -431,4 +431,59 @@ fn spike_return_and_loop() {
     );
     assert!(b.error.is_none(), "{:?}", b.diagnostics);
     assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 2);
+}
+
+#[test]
+fn spike_line_continuation() {
+    let src = r#"impl Uint {
+        infix fn minus(self, n: Uint) = *self - n
+    }
+    fn seven(): Uint {
+        return \
+            10 - 3
+    }
+    fn main() {
+        let separate = 10
+            - 3;
+        let explicit = 10 \
+            - 3
+        let implicit = 10 -
+            3
+        let named = 10 minus
+            3
+        let continued = 10 \
+            minus 3
+        let words = [seven(); 8]
+        *(4000 as *Uint) = separate
+        *(4004 as *Uint) = explicit
+        *(4008 as *Uint) = implicit
+        *(4012 as *Uint) = named
+        *(4016 as *Uint) = continued
+        *(4020 as *Uint) = words[7]
+    }"#;
+    for text in [src.to_owned(), src.replace('\n', "\r\n")] {
+        let b = compile(&text, |_| None);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+        let cpu = execute(b.program.unwrap());
+        assert_eq!(cpu.memory.read(4000).unwrap(), 10);
+        for addr in (4004..=4020).step_by(4) {
+            assert_eq!(cpu.memory.read(addr).unwrap(), 7);
+        }
+    }
+}
+
+#[test]
+fn spike_line_boundaries_preserve_locations() {
+    let b = compile("fn main(){\n let n = 10 \\\n  - missing\n}", |_| None);
+    let err = b.error.unwrap();
+    assert_eq!((err.at.line, err.at.col), (3, 5));
+    assert!(err.reason.contains("missing"), "{err}");
+    for source in [
+        "fn main(){ let n = 10 \\ - 3 }",
+        "fn main(){ let n = 10\n + 3 }",
+        "fn main(){ let a = [0: 8] }",
+        "fn main(){ let a = 10 \\\n\n + 3 }",
+    ] {
+        assert!(compile(source, |_| None).error.is_some(), "{source}");
+    }
 }
