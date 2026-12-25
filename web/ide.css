@@ -1025,7 +1025,7 @@ dialog::backdrop {
   #results {
     max-height: min(55vh, calc(var(--visible-height, 100dvh) - 110px));
   }
-  #center:has(#editor:focus-within) #symbols:not(:has(+ .controls)) {
+  .editing #symbols {
     display: flex;
     overflow: auto;
     scrollbar-width: none;
@@ -1040,7 +1040,7 @@ dialog::backdrop {
 }
 @media (max-width: 700px) {
   body {
-    grid-template-rows: 49px minmax(0, 1fr) 30px;
+    grid-template-rows: 49px minmax(0, 1fr) 0;
     padding-bottom: env(safe-area-inset-bottom);
   }
   main {
@@ -1132,17 +1132,6 @@ dialog::backdrop {
   }
   #dock {
     height: min(40dvh, var(--lower), calc(var(--visible-height, 100dvh) - 235px));
-  }
-  body:has(#editor:focus-within) {
-    grid-template-rows: 0 minmax(0, 1fr) 0;
-  }
-  body:has(#editor:focus-within) :is(header, footer) {
-    visibility: hidden;
-  }
-}
-@media (max-width: 700px) and (max-height: 500px) {
-  body:has(#editor:focus-within) .rail {
-    display: none;
   }
 }
 @media (max-width: 355px) {
@@ -1363,36 +1352,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 920px) {
-  #chat {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 10;
-    width: min(410px, 100%);
-    box-shadow: -8px 0 25px #0006;
-  }
-  #chat button,
-  #chat select {
-    min-height: 39px;
-  }
-  #composer .choices {
-    flex-wrap: wrap;
-  }
-  #composer #chat-model {
-    width: 0;
-    flex: 1;
-    min-width: 78px;
-  }
-  #chat #effort {
-    max-width: 34%;
-  }
-  #chat #composer #chat-model {
-    min-width: 50px;
-  }
-  #chat #connection input {
-    margin: 4px 0;
-  }
   #editors:has(#assembly:not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -1411,12 +1370,6 @@ dialog::backdrop {
   .rail button:not(.monaco-editor *) {
     padding: 3px 1px;
     min-width: 0;
-  }
-  #chat {
-    bottom: 52px;
-  }
-  #chat:focus-within {
-    bottom: 0;
   }
   #crumb #split {
     font-size: 12px;
@@ -1447,5 +1400,485 @@ dialog::backdrop {
   }
   #query {
     font-size: 16px !important;
+  }
+}
+
+#chat .chat-mobile,
+#model-name,
+#chat:not(.connected) #disconnect-chat {
+  display: none;
+}
+#signin #login {
+  display: flex;
+  width: 100%;
+  margin: 14px auto 8px;
+  color: #27170f;
+}
+#signin #manual {
+  width: 100%;
+  margin-top: 4px;
+  color: #8ec5ff;
+}
+#signin small {
+  text-align: center;
+}
+#chat #connection #manual:hover {
+  color: white;
+}
+@media (max-width: 920px) {
+  body:has(#chat:not([hidden])) :is(header, footer, main > :not(#chat)) {
+    visibility: hidden;
+  }
+  #chat {
+    position: fixed;
+    inset: var(--visible-top, 0) 0 auto;
+    width: 100%;
+    height: var(--visible-height, 100dvh);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+    z-index: 15;
+    border: 0;
+    background: var(--bg);
+    overflow: hidden;
+    --chat-width: 660px;
+  }
+  #chat :is(button, select, input),
+  #preview button {
+    min-height: 44px;
+  }
+  #chat button {
+    min-width: 44px;
+  }
+  #chat > .bar {
+    height: 56px;
+    padding: 0 8px 0 17px;
+  }
+  #chat > .bar .codicon {
+    font-size: 20px;
+  }
+  #chat h2 {
+    min-width: 0;
+    font-size: 16px;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--fg);
+  }
+  #chat:not(:has(#connection:not([hidden]))) #model-name {
+    display: block;
+    font-size: 12px;
+    color: var(--dim);
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #chat:has(#connection:not([hidden])) :is(#messages, #composer, #clear-chat, #config-chat) {
+    display: none;
+  }
+  #chat.connected:has(#connection:not([hidden])) #chat-done {
+    display: inline-flex;
+    color: var(--accent);
+    font-size: 15px;
+  }
+  #chat:not(.connected) #disconnect-chat {
+    display: none;
+  }
+  #connection {
+    padding: 20px clamp(16px, 5vw, 26px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: auto;
+    width: min(100%, 480px);
+    background: transparent;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  #connection strong {
+    font-size: 20px;
+    letter-spacing: -0.3px;
+  }
+  #connection strong .codicon {
+    display: block;
+    width: fit-content;
+    color: var(--accent);
+    font-size: 32px;
+    margin-bottom: 16px;
+  }
+  #connection p {
+    font-size: 14px;
+    line-height: 1.5;
+    margin: 6px 0 18px;
+  }
+  #connection label {
+    margin: 12px 0 4px;
+    font-size: 14px;
+    color: var(--fg);
+  }
+  #connection :is(input, select) {
+    display: block;
+    width: 100%;
+    margin: 6px 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+  }
+  #connection button {
+    width: 100%;
+    margin-top: 12px;
+    font-size: 15px;
+  }
+  #connection #connect-status {
+    margin: 8px 0;
+    color: #ffb295;
+  }
+  #chat.connected #chat-options {
+    display: block;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+  }
+  #chat.connected #connection strong {
+    font-size: 16px;
+  }
+  #chat.connected #connection :is(strong i, strong + p) {
+    display: none;
+  }
+  #messages,
+  #composer {
+    margin-inline: auto;
+    width: min(100%, var(--chat-width));
+  }
+  #messages {
+    padding: 16px;
+    min-height: 0;
+    font-size: 15px;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  #messages .intro,
+  #messages:has(.user) .welcome {
+    display: none;
+  }
+  #messages:has(.welcome) {
+    display: flex;
+    align-items: safe center;
+    justify-content: center;
+  }
+  #chat .welcome {
+    display: block;
+    text-align: center;
+    max-width: 290px;
+  }
+  #chat .welcome .codicon {
+    display: block;
+    font-size: 31px;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+  .welcome strong {
+    font-size: 18px;
+  }
+  .welcome p {
+    margin: 6px 0;
+    color: var(--dim);
+    font-size: 14px;
+  }
+  #messages .user {
+    margin-left: auto;
+    width: fit-content;
+    max-width: 94%;
+    border-radius: 14px 14px 3px 14px;
+  }
+  #messages .user small {
+    margin-bottom: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #messages .answer {
+    line-height: 1.55;
+  }
+  #messages .tool button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .answer-code .choices {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  #messages pre {
+    font-size: 13px;
+  }
+  #composer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    flex: none;
+    padding: 4px 12px 10px;
+    align-items: end;
+  }
+  #composer #model-row,
+  #chat #chat-status.quiet,
+  #chat-actions .space {
+    display: none;
+  }
+  #chat-actions {
+    display: contents;
+  }
+  #composer #scope-row {
+    grid-row: 2;
+    grid-column: 1/-1;
+    gap: 6px;
+    margin: 0;
+  }
+  #composer #scope-row select {
+    color: #cbd5e6;
+    max-width: 37%;
+    padding: 0 2px;
+    background: transparent;
+    border: none;
+    font-size: 14px;
+  }
+  #composer #context-info {
+    color: #90c7ff;
+    min-width: 0;
+    flex: 1;
+    text-align: right;
+    padding: 0;
+    font-size: 13px;
+  }
+  #chat #question {
+    grid-column: 1;
+    grid-row: 3;
+    display: block;
+    min-height: 44px;
+    max-height: clamp(64px, 19dvh, 144px);
+    resize: none;
+    padding: 10px 12px;
+    line-height: 22px;
+    border-radius: 14px;
+  }
+  #composer :is(#send, #cancel-chat) {
+    grid-area: 3/2;
+    align-self: end;
+    width: 44px;
+    height: 44px;
+    font-size: 0;
+    gap: 0;
+    border-radius: 50%;
+    padding: 0;
+  }
+  #composer #cancel-chat {
+    background: #3b252b;
+    color: #ff929b;
+  }
+  #composer :is(#send, #cancel-chat) .codicon {
+    font-size: 21px;
+  }
+  #chat #chat-status {
+    grid-column: 1/-1;
+    grid-row: 4;
+    margin: 0;
+    font-size: 13px;
+    max-height: 54px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  #composer :is(#explain, #fix, #retry) {
+    display: none;
+  }
+  #composer:focus-within #question {
+    border-color: var(--accent);
+  }
+  #chat:has(.welcome) #composer:not(:has(#question:focus)) :is(#explain, #fix) {
+    grid-area: 1/1/2/-1;
+    justify-self: center;
+    display: inline-flex;
+    color: var(--fg);
+    font-size: 14px;
+    width: 100px;
+    border-radius: 24px;
+    background: #252c39;
+    margin-top: 8px;
+  }
+  #composer #explain {
+    transform: translateX(-54px);
+  }
+  #composer #fix {
+    transform: translateX(54px);
+  }
+  #chat:not(:has(.welcome)) #composer:has(#chat-status:not(.quiet)) #retry:enabled {
+    display: inline-flex;
+    grid-area: 4/2;
+    color: var(--accent);
+    padding: 0;
+  }
+  #composer:has(#retry:enabled) #chat-status {
+    grid-column: 1;
+  }
+  #preview {
+    height: min(85dvh, calc(var(--visible-height, 100dvh) - 20px));
+  }
+}
+@media (max-width: 920px) and (max-height: 450px) {
+  #chat > .bar {
+    height: 45px;
+  }
+  #chat #question {
+    max-height: 70px;
+  }
+  #messages {
+    padding-block: 6px;
+  }
+  #chat:has(.welcome) #composer:not(:has(#question:focus)) :is(#explain, #fix),
+  #chat .welcome .codicon {
+    display: none;
+  }
+}
+
+#file-menu,
+#touchbar > button {
+  display: none;
+}
+@media (max-width: 700px) {
+  header {
+    gap: 3px;
+  }
+  .brand {
+    font-size: 0;
+  }
+  header #file-menu {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    height: 44px;
+    justify-content: start;
+    text-align: left;
+    padding: 0 3px;
+  }
+  #file-menu span {
+    min-width: 0;
+  }
+  #file-menu :is(strong, small) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #file-title {
+    color: var(--fg);
+    font-size: 14px;
+  }
+  #file-status {
+    font-size: 11px;
+  }
+  #file-menu[aria-expanded='true'] i {
+    transform: rotate(180deg);
+  }
+  body:not(.file-tools) #center {
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+  body:not(.file-tools) :is(#tabs, #crumb, footer) {
+    display: none;
+  }
+  body.file-tools {
+    grid-template-rows: 49px minmax(0, 1fr) 30px;
+  }
+  #crumb #target {
+    max-width: 105px;
+  }
+  #crumb:has(#split:not([hidden])) #target {
+    display: inline-block;
+  }
+  nav #build,
+  nav #debug {
+    gap: 0;
+    font-size: 0;
+  }
+  body:has(#saved.bad) #save {
+    color: #ff878f;
+  }
+}
+@media (max-width: 920px) {
+  body.editing {
+    grid-template-rows: 0 minmax(0, 1fr) 0;
+  }
+  .editing
+    :is(
+      header,
+      footer,
+      main > .rail,
+      #sidebar,
+      #inspector,
+      #shade,
+      #tabs,
+      #crumb,
+      #dock,
+      #touchbar .controls
+    ) {
+    display: none;
+  }
+  .editing main {
+    grid-row: 2;
+  }
+  .editing #center {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .editing #touchbar {
+    display: flex;
+    background: #1e2430;
+    min-width: 0;
+    align-items: center;
+    border-top: 1px solid var(--line);
+  }
+  .editing #touchbar > button {
+    display: inline-flex;
+    flex: none;
+    height: 44px;
+    min-width: 42px;
+  }
+  .editing #symbols {
+    flex: 1;
+    min-width: 0;
+  }
+  .editing #symbols button {
+    flex: none;
+  }
+  #done-edit {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  #edit-chat {
+    color: #f4b897;
+  }
+  .editing #touchbar .codicon {
+    font-size: 19px;
+  }
+  .editing #edit-undo {
+    border-right: 1px solid #394457;
+  }
+  .editing #edit-chat {
+    border-left: 1px solid #394457;
+  }
+}
+
+@media (max-width: 355px) {
+  nav #run {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+    min-width: 40px;
+  }
+}
+@media (max-width: 920px) {
+  #chat .welcome .codicon {
+    display: block;
+    margin-bottom: 10px;
+    font-size: 32px;
+  }
+  #chat.connected #connection #connect-status {
+    color: var(--dim);
+  }
+  #chat #connection #disconnect-chat {
+    color: #ffab9f;
   }
 }

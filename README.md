@@ -18,7 +18,11 @@ Select **Live ASM** on an Ember file to compile after a short pause while editin
 
 ### Optional RelayPool chat
 
-Select Ember or assembly in either editor and press Ctrl+I or tap the sparkle icon. Connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint. This IDE never embeds a shared service credential. Connection settings and conversation stay in memory until reload. Disconnect clears them.
+Select Ember or assembly in either editor and press Ctrl+I or tap the sparkle icon. Choose **Sign in with Pocket ID** and confirm the connection in the dashboard tab. Users with dashboard access receive a separate chat session for up to one hour. The RelayPool key stays on the server. Connection settings and conversation stay in memory until reload. Disconnect clears them and revokes the hosted session.
+
+You can also connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint.
+
+On phones the filename opens file tabs and assembly tools. Tap the code to edit with a single toolbar. Tap **Done** to restore the other controls. Chat occupies the screen and the gear opens model settings.
 
 Load models queries `/models`. Select a model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Workspace allows reading other project files and diagnostics. Large files are excerpted and Agent mode can request more lines. Agent requires native tool calling and may make up to six model requests per turn. It can search the current manual, read shared code, check a scratch build in a separate worker and offer changes. Review the diff before applying. Local files still require Save.
 

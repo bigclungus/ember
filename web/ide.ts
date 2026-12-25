@@ -352,6 +352,8 @@ const chat = createChat(m, {
     show(file.path);
   },
   open: () => {
+    endEditing();
+    endMenu();
     closeDrawers();
     if ($('chat').hidden) restoreInspector = !$('inspector').hidden;
     $('inspector').hidden = true;
@@ -474,6 +476,7 @@ function restore() {
   workspace(project);
 }
 function drawFiles() {
+  $('file-title').textContent = nameOf(active) + (dirty.has(active) ? ' •' : '');
   const tree = $('files'),
     bar = $('tabs');
   const scroll = tree.scrollTop;
@@ -801,8 +804,16 @@ function log(text: string, cls = '') {
 function status(text: string, bad = false) {
   $('status').textContent = text;
   $('status').className = bad ? 'bad' : 'good';
+  $('file-status').textContent = storeFailed
+    ? 'Not saved'
+    : text.replace(/^(Compiled|Assembled) .*? · (\d+ words).*/, '$1 · $2');
+  $('file-status').classList.toggle('bad', bad || storeFailed);
 }
 function pane(view: string) {
+  if (compact.matches) {
+    endMenu();
+    endEditing();
+  }
   $('dock').hidden = false;
   closeDrawers();
   panel = view;
@@ -1309,6 +1320,8 @@ function resume(mode?: StepMode | 'instruction', first = false) {
 function start(run: boolean, reset = false) {
   const s = reset ? session : check(true);
   if (!s) return;
+  endMenu();
+  endEditing();
   if (!s.program.words.length) {
     notify('Program is empty.');
     return;
@@ -1364,11 +1377,52 @@ function closeDrawers() {
   updateToggles();
 }
 editor.onDidFocusEditorText(() => {
-  if (narrow.matches) {
+  if (compact.matches && writable(active)) {
+    endMenu();
     $('dock').hidden = true;
+    // Monaco resolves the initial tap using the pre-focus editor coordinates.
+    requestAnimationFrame(() => {
+      if (compact.matches && editor.hasTextFocus() && $('chat').hidden)
+        document.body.classList.add('editing');
+    });
     updateToggles();
   }
 });
+function endMenu() {
+  document.body.classList.remove('file-tools');
+  $('file-menu').setAttribute('aria-expanded', 'false');
+}
+function endEditing() {
+  document.body.classList.remove('editing');
+  if (editor.hasTextFocus()) (document.activeElement as HTMLElement)?.blur();
+}
+on('file-menu', () => {
+  closeDrawers();
+  const open = document.body.classList.toggle('file-tools');
+  $('file-menu').setAttribute('aria-expanded', String(open));
+  if (open) document.querySelector('#tabs .active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+});
+on('done-edit', endEditing);
+on('edit-chat', () => {
+  endEditing();
+  chat.open(editor);
+});
+$('edit-undo').onmousedown = (e) => e.preventDefault();
+on('edit-undo', () => {
+  editor.focus();
+  editor.trigger('toolbar', 'undo', null);
+});
+$('tabs').addEventListener('click', endMenu);
+$('crumb').addEventListener('click', endMenu);
+$('symbols').append(element('button', '', 'Redo'));
+const redo = $('symbols').firstElementChild as HTMLButtonElement;
+redo.replaceChildren(icon('redo'));
+redo.setAttribute('aria-label', 'Redo');
+redo.onmousedown = (e) => e.preventDefault();
+redo.onclick = () => {
+  editor.focus();
+  editor.trigger('toolbar', 'redo', null);
+};
 on('shade', closeDrawers);
 on('panels', () => {
   closeChat();
@@ -1440,10 +1494,16 @@ on('reveal', () => {
 on('status', () => pane($('count').textContent === '0' ? 'output' : 'problems'));
 function viewport() {
   const v = window.visualViewport;
-  if (v && v.scale === 1) document.documentElement.style.setProperty('--visible-height', v.height + 'px');
+  if (v && v.scale === 1) {
+    document.documentElement.style.setProperty('--visible-height', v.height + 'px');
+    document.documentElement.style.setProperty('--visible-top', v.offsetTop + 'px');
+  }
 }
 window.visualViewport?.addEventListener('resize', viewport);
+window.visualViewport?.addEventListener('scroll', viewport);
 function responsive() {
+  endMenu();
+  endEditing();
   viewport();
   editor.updateOptions({
     wordWrap: narrow.matches ? 'on' : 'off',
@@ -1515,6 +1575,17 @@ window.addEventListener(
   'keydown',
   (e) => {
     if (e.altKey || document.querySelector('dialog[open]')) return;
+    if (compact.matches && !$('chat').hidden) {
+      if (e.key === 'Escape') {
+        if (btn('chat-done').getClientRects().length) btn('chat-done').click();
+        else closeChat();
+      }
+      return;
+    }
+    if (e.key === 'Escape' && document.body.classList.contains('editing')) {
+      endEditing();
+      return;
+    }
     const key = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key.toUpperCase();
     const id = Object.keys(keys).find((id) => keys[id].toUpperCase() === key);
     if (!id && !['F1', 'F9', 'Ctrl+Shift+P'].includes(key)) return;

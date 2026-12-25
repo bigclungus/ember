@@ -71,6 +71,7 @@ export function createChat(m: typeof M, host: Host) {
   const custom = field('custom-model');
   model.onchange = () => {
     custom.hidden = model.value !== '';
+    updateModel();
   };
   function choices(ids: string[]) {
     const models = [...new Set([...ids.filter(Boolean), 'auto'])];
@@ -79,7 +80,49 @@ export function createChat(m: typeof M, host: Host) {
     custom.value = '';
   }
   choices([]);
-  const status = (t: string) => (el('chat-status').textContent = t);
+  const phone = matchMedia('(max-width: 920px)');
+  const chat = el('chat');
+  const status = (t: string, quiet = false) => {
+    el('chat-status').textContent = t;
+    el('chat-status').classList.toggle('quiet', quiet);
+  };
+  function fitQuestion() {
+    question.style.height = '';
+    if (!phone.matches || !question.clientWidth) return;
+    question.style.height = '0px';
+    question.style.height = question.scrollHeight + 2 + 'px';
+  }
+  function updateModel() {
+    el('model-name').textContent = connected ? model.value || custom.value.trim() || 'auto' : '';
+  }
+  custom.oninput = updateModel;
+  question.oninput = fitQuestion;
+  function showSettings(show: boolean) {
+    config.hidden = !(show || (phone.matches && !connected));
+    chat.classList.toggle('connected', !!connected);
+    el('signin').hidden = !!connected || !el('custom-connection').hidden;
+    button('config-chat').setAttribute('aria-expanded', String(!config.hidden));
+    if (!config.hidden) config.scrollTop = 0;
+    updateModel();
+    fitQuestion();
+  }
+  // Reuse the same inputs across layouts to keep the connection and draft on rotation.
+  function arrange() {
+    if (phone.matches) {
+      el('scope-row').prepend(el('chat-mode'));
+      el('chat-options').querySelector('label')!.after(model, custom);
+      el('chat-options').append(el('effort'));
+    } else {
+      el('model-row').append(el('chat-mode'), model, el('effort'));
+      el('model-row').after(custom);
+    }
+    showSettings(!connected);
+  }
+  phone.addEventListener('change', arrange);
+  window.visualViewport?.addEventListener('resize', () => {
+    if (!chat.hidden) fitQuestion();
+  });
+  button('chat-done').onclick = () => showSettings(false);
   const view = el('preview') as HTMLDialogElement;
   let request: AbortController | undefined, parts: string[] | undefined;
   let history: Message[] = [],
@@ -92,6 +135,7 @@ export function createChat(m: typeof M, host: Host) {
     history = [];
     last = '';
     question.value = '';
+    fitQuestion();
     messages.replaceChildren();
     item(
       messages,
@@ -99,13 +143,20 @@ export function createChat(m: typeof M, host: Host) {
       'Select code and press Ctrl+I, or use the sparkle button. Ask uses the current reference. Agent can search shared code, check programs and suggest edits for review.',
       'intro',
     );
-    status('This tab only. Each turn includes recent chat.');
+    const welcome = item(messages, 'div', '', 'chat-mobile welcome');
+    item(welcome, 'i', '', 'codicon codicon-sparkle');
+    item(welcome, 'strong', 'Ask about Ember or ASM');
+    item(welcome, 'p', 'Choose what to share below. Agent can check code and suggest edits for review.');
+    status('This tab only. Each turn includes recent chat.', true);
     busy(false);
   }
   function busy(b: boolean) {
     for (const id of [
       'send',
       'retry',
+      'login',
+      'manual',
+      'use-login',
       'connect-chat',
       'chat-model',
       'custom-model',
@@ -162,6 +213,16 @@ export function createChat(m: typeof M, host: Host) {
                 : ' · empty'
               : '');
     el('context-info').textContent = label;
+    const welcome = messages.querySelector('.welcome');
+    if (welcome) {
+      const selected = mode === 'selection' && selection && !selection.isEmpty();
+      welcome.querySelector('strong')!.textContent = selected
+        ? 'Ask about this selection'
+        : 'Ask about Ember or ASM';
+      welcome.querySelector('p')!.textContent = selected
+        ? 'Tap the file name to review the selected code before sending.'
+        : 'Choose what to share below. Agent can check code and suggest edits for review.';
+    }
   }
   function preview(
     title: string,
@@ -251,11 +312,56 @@ export function createChat(m: typeof M, host: Host) {
     }
     item(parent, 'span', s.slice(start));
   }
+  const hosted = new URL('./relay', document.baseURI).href;
+  let ticket = '',
+    channel: BroadcastChannel | undefined,
+    loginTimer = 0;
+  function cancelLogin() {
+    channel?.close();
+    channel = undefined;
+    clearTimeout(loginTimer);
+  }
+  function customConnection(on: boolean) {
+    cancelLogin();
+    el('custom-connection').hidden = !on;
+    el('signin').hidden = on;
+    el('connect-status').textContent = '';
+    ticket = '';
+  }
+  button('manual').onclick = () => customConnection(true);
+  button('use-login').onclick = () => customConnection(false);
+  button('login').onclick = async () => {
+    const label = el('connect-status');
+    cancelLogin();
+    const hex = (b: Uint8Array) => Array.from(b, (n) => n.toString(16).padStart(2, '0')).join('');
+    const verifier = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const popup = window.open('about:blank', '_blank');
+    if (!popup) {
+      label.textContent = 'Allow the sign-in popup and try again.';
+      return;
+    }
+    popup.opener = null;
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const challenge = hex(new Uint8Array(hash));
+    channel = new BroadcastChannel('ember-' + challenge);
+    label.textContent = 'Finish Pocket ID sign-in in the new tab.';
+    channel.onmessage = (event) => {
+      if (typeof event.data !== 'string' || !/^[a-f0-9]{64}$/.test(event.data)) return;
+      cancelLogin();
+      ticket = verifier + '.' + event.data;
+      button('connect-chat').click();
+    };
+    loginTimer = window.setTimeout(() => {
+      cancelLogin();
+      label.textContent = 'Sign-in timed out. Try again.';
+    }, 300000);
+    popup.location.replace('https://dashboard.clung.us/ember-connect?challenge=' + challenge);
+  };
   function settings(): Relay {
-    const base = endpoint(field('relay-url').value);
+    const base = ticket ? hosted : endpoint(field('relay-url').value);
     return {
       base,
-      token: field('relay-key').value.trim(),
+      token: ticket || field('relay-key').value.trim(),
       model: model.value || custom.value.trim() || 'auto',
       effort: field('effort').value,
     };
@@ -264,8 +370,13 @@ export function createChat(m: typeof M, host: Host) {
     target = ed;
     if (!request) scope.value = ed.getSelection()?.isEmpty() === false ? 'selection' : 'docs';
     host.open();
+    if (phone.matches) {
+      showSettings(!connected);
+      button('close-chat').focus({ preventScroll: true });
+    }
     summary();
-    if (!matchMedia('(max-width:920px)').matches) (config.hidden ? question : field('relay-url')).focus();
+    if (!phone.matches)
+      (config.hidden ? question : el('signin').hidden ? field('relay-url') : button('login')).focus();
   }
   function register(ed: Editor) {
     ed.addAction({
@@ -293,14 +404,23 @@ export function createChat(m: typeof M, host: Host) {
   button('ask').onclick = () => (el('chat').hidden ? open() : host.close());
   button('close-chat').onclick = host.close;
   button('clear-chat').onclick = reset;
-  button('config-chat').onclick = () => (config.hidden = !config.hidden);
+  button('config-chat').onclick = () => showSettings(config.hidden);
   button('disconnect-chat').onclick = () => {
+    if (ticket)
+      void fetch(hosted + '/disconnect', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + ticket },
+        credentials: 'omit',
+        redirect: 'error',
+      }).catch(() => {});
+    customConnection(false);
     reset();
     connected = '';
     field('relay-key').value = '';
     field('relay-url').value = '';
     choices([]);
     el('connect-status').textContent = 'Disconnected';
+    showSettings(true);
   };
   field('relay-url').oninput = () => {
     if (connected) {
@@ -308,6 +428,8 @@ export function createChat(m: typeof M, host: Host) {
       field('relay-key').value = '';
       connected = '';
       choices([]);
+      showSettings(true);
+      el('connect-status').textContent = '';
     }
   };
   button('connect-chat').onclick = async () => {
@@ -327,9 +449,10 @@ export function createChat(m: typeof M, host: Host) {
       choices(ids);
       connected = cfg.base;
       label.textContent = ids.length + ' models · ' + new URL(connected).host;
-      config.hidden = true;
-      status(label.textContent);
+      showSettings(false);
+      status(label.textContent, true);
     } catch (e) {
+      ticket = '';
       if (!ctrl.signal.aborted) label.textContent = String(e);
     } finally {
       if (request === ctrl) {
@@ -359,14 +482,17 @@ export function createChat(m: typeof M, host: Host) {
   };
   button('explain').onclick = () => {
     question.value = 'Explain this code step by step.';
+    fitQuestion();
     question.focus();
   };
   button('fix').onclick = () => {
     question.value = 'Find the bug and suggest a minimal fix. Explain why it works.';
+    fitQuestion();
     question.focus();
   };
   button('retry').onclick = () => {
     question.value = last;
+    fitQuestion();
     question.focus();
   };
   question.onkeydown = (e) => {
@@ -380,7 +506,7 @@ export function createChat(m: typeof M, host: Host) {
     const prompt = question.value.trim();
     if (!prompt || request) return;
     if (!connected) {
-      config.hidden = false;
+      showSettings(true);
       el('connect-status').textContent = 'Connect to RelayPool first.';
       return;
     }
@@ -459,6 +585,9 @@ export function createChat(m: typeof M, host: Host) {
       const turns: Message[] = [system, ...history, user];
       last = prompt;
       question.value = '';
+      fitQuestion();
+      if (phone.matches) question.blur();
+      messages.querySelector('.welcome')?.remove();
       const note = item(messages, 'div', prompt, 'user');
       item(note, 'small', mode + ' · ' + (focus?.path ?? 'Reference') + ' · ' + cfg.model);
       let final = '';
@@ -531,11 +660,18 @@ export function createChat(m: typeof M, host: Host) {
       history.push({ role: 'user', content: prompt }, { role: 'assistant', content: final });
       while (history.length > 10 || history.reduce((n, x) => n + x.content.length, 0) > 12000)
         history.splice(0, 2);
-      status('Ready · recent chat included. New chat clears it.');
+      status('Ready · recent chat included. New chat clears it.', true);
     } catch (e) {
+      if (!ctrl.signal.aborted && ticket && String(e).includes('HTTP 401')) {
+        ticket = '';
+        connected = '';
+        showSettings(true);
+        el('connect-status').textContent = 'Session expired. Sign in again.';
+      }
       if (!ctrl.signal.aborted) {
         status(signal.aborted ? 'Timed out. Try a smaller request.' : String(e));
         if (!question.value) question.value = prompt;
+        fitQuestion();
       }
     } finally {
       if (request === ctrl) {
@@ -544,6 +680,7 @@ export function createChat(m: typeof M, host: Host) {
       }
     }
   };
+  arrange();
   clear();
   return { open, register, reset, summary };
 }

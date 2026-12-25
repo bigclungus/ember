@@ -24,7 +24,10 @@ const files: Record<string, [string, string]> = {
   '/vs/editor/editor.main.js': ['vs/editor/editor.main.js', 'text/javascript; charset=utf-8'],
   '/vs/editor/editor.main.css': ['vs/editor/editor.main.css', 'text/css; charset=utf-8'],
   '/vs/base/worker/workerMain.js': ['vs/base/worker/workerMain.js', 'text/javascript; charset=utf-8'],
-  '/vs/base/browser/ui/codicons/codicon/codicon.ttf': ['vs/base/browser/ui/codicons/codicon/codicon.ttf', 'font/ttf'],
+  '/vs/base/browser/ui/codicons/codicon/codicon.ttf': [
+    'vs/base/browser/ui/codicons/codicon/codicon.ttf',
+    'font/ttf',
+  ],
   '/vs/LICENSE': ['vs/LICENSE', 'text/plain; charset=utf-8'],
   '/vs/ThirdPartyNotices.txt': ['vs/ThirdPartyNotices.txt', 'text/plain; charset=utf-8'],
   '/github.js': ['github.js', 'text/javascript; charset=utf-8'],
@@ -45,16 +48,73 @@ const files: Record<string, [string, string]> = {
   '/ember_cpu_web.wasm': ['ember_cpu_web.wasm', 'application/wasm'],
 };
 
-http.createServer(async (req, res) => {
-  const path = new URL(req.url ?? '', 'http://localhost').pathname;
-  if (path === '/healthz') return res.writeHead(200).end('ok');
-  const file = files[path];
-  if (!file || !['GET', 'HEAD'].includes(req.method ?? '')) return res.writeHead(404).end('Not found');
-  try {
-    const data = await readFile(new URL(`./${file[0]}`, import.meta.url));
-    res.writeHead(200, { 'Content-Type': file[1], 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' });
-    res.end(req.method === 'HEAD' ? undefined : data);
-  } catch {
-    res.writeHead(500).end('Asset unavailable');
-  }
-}).listen(process.env.SOCKET_PATH);
+http
+  .createServer(async (req, res) => {
+    const path = new URL(req.url ?? '', 'http://localhost').pathname;
+    if (path === '/healthz') return res.writeHead(200).end('ok');
+    if (path === '/connected') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store, no-transform',
+        'referrer-policy': 'no-referrer',
+        'content-security-policy':
+          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+      });
+      return res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ember chat</title>
+    <style>body{background:#13161d;color:#dce2ee;font:16px system-ui;text-align:center;padding:15vh 10px}</style>
+    <p>Return to your Ember IDE tab to continue.</p>
+    <script>
+      const [challenge,code]=location.hash.slice(1).split('.');
+      history.replaceState(null,'','./connected');
+      if([challenge,code].every(x=>/^[a-f0-9]{64}$/.test(x))){
+        const channel=new BroadcastChannel('ember-'+challenge);
+        channel.postMessage(code);channel.close();setTimeout(()=>window.close(),250);
+      }
+    </script>`);
+    }
+    if (['/relay/models', '/relay/chat/completions', '/relay/disconnect'].includes(path)) {
+      res.setHeader('cache-control', 'private, no-store, no-transform');
+      if (!/^Bearer [0-9a-f]{64}\.[0-9a-f]{64}$/.test(req.headers.authorization ?? ''))
+        return res.writeHead(401).end();
+      if (!process.env.DATA_DIR) return res.writeHead(503).end();
+      const upstream = http.request(
+        {
+          socketPath: process.env.DATA_DIR + '/chat.sock',
+          path: path.slice('/relay'.length),
+          method: req.method,
+          headers: {
+            authorization: req.headers.authorization!,
+            'content-type': req.headers['content-type'] ?? 'application/json',
+          },
+        },
+        (reply) => {
+          res.writeHead(reply.statusCode ?? 502, {
+            'content-type': reply.headers['content-type'] ?? 'application/json',
+            'x-content-type-options': 'nosniff',
+          });
+          reply.on('error', () => res.destroy()).pipe(res);
+        },
+      );
+      upstream.on('error', () => {
+        if (!res.headersSent) res.writeHead(503).end();
+        else res.destroy();
+      });
+      res.on('close', () => upstream.destroy());
+      req.pipe(upstream);
+      return;
+    }
+    const file = files[path];
+    if (!file || !['GET', 'HEAD'].includes(req.method ?? '')) return res.writeHead(404).end('Not found');
+    try {
+      const data = await readFile(new URL(`./${file[0]}`, import.meta.url));
+      res.writeHead(200, {
+        'Content-Type': file[1],
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    } catch {
+      res.writeHead(500).end('Asset unavailable');
+    }
+  })
+  .listen(process.env.SOCKET_PATH);
