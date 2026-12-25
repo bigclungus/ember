@@ -219,6 +219,57 @@ impl Modules {
             ..Default::default()
         };
         self.scopes.insert(scope.into(), Scope::default());
+        // Prototype only. These declarations are split or moved by the
+        // module and alias passes before expression parsing can run.
+        let mut stream = Vec::new();
+        let mut header_depth = 0usize;
+        let mut header = false;
+        for (i, t) in ts.iter().enumerate() {
+            if header_depth == 0
+                && matches!(
+                    t.text.as_str(),
+                    "io" | "typealias" | "mod" | "use" | "export"
+                )
+            {
+                header = t.text != "mod" || !ts.get(i + 2).is_some_and(|next| next.text == "{");
+            }
+            match t.text.as_str() {
+                "{" | "(" | "[" => header_depth += 1,
+                "}" | ")" | "]" => header_depth = header_depth.saturating_sub(1),
+                ";" if header_depth == 0 => header = false,
+                _ => {}
+            }
+            stream.push(t.clone());
+            if header
+                && header_depth == 0
+                && ts.get(i + 1).is_none_or(|next| {
+                    next.span.line != t.span.line
+                        && matches!(
+                            next.text.as_str(),
+                            "fn" | "infix"
+                                | "asm"
+                                | "impl"
+                                | "io"
+                                | "struct"
+                                | "enum"
+                                | "static"
+                                | "mod"
+                                | "use"
+                                | "export"
+                                | "typealias"
+                        )
+                })
+            {
+                stream.push(Token {
+                    kind: "operator",
+                    text: ";".into(),
+                    span: t.span,
+                    ..Default::default()
+                });
+                header = false;
+            }
+        }
+        let ts = stream;
         let mut i = 0;
         let mut nesting = 0usize;
         while i < ts.len() {

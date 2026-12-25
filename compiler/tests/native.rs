@@ -369,3 +369,66 @@ fn cli_module_and_library_roots() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn spike_newline_program() {
+    let s = r#"io light: Lamp
+mod math
+use math::answer
+typealias Word = Uint
+static base: Word = 30
+impl Uint {
+    infix fn plus(self, n: Uint) = *self + n
+}
+fn visit(f: (Uint)->()) { f(1) }
+fn write(n: Word) {
+    let p = 4000 as *Word
+    *p = n
+}
+fn main() {
+    let a = [base: 4]
+    let n = a[0] plus
+        answer()
+    visit { write(it) }
+    write(n)
+}"#;
+    let b = compile(s, |p| {
+        (p == "/math.mbr").then(|| "fn answer(): Uint = 3 * 4".into())
+    });
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn spike_tail_vs_discard() {
+    for (expr, ok) in [("f()", false), ("f();", true), ("f()\n()", true)] {
+        let b = compile(&format!("fn f() = 1\nfn main(): () {{\n{expr}\n}}"), |_| {
+            None
+        });
+        assert_eq!(b.error.is_none(), ok, "{expr} {:?}", b.diagnostics);
+    }
+}
+
+#[test]
+fn spike_return_and_loop() {
+    let b = compile(
+        r#"fn run(): Uint {
+        let x = 0
+        loop {
+            x = x +
+                1
+            if x < 2 { continue }
+            break
+        }
+        return x
+    }
+    fn main() {
+        *(4000 as *Uint) = run()
+        return
+    }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 2);
+}

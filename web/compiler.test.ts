@@ -1935,9 +1935,9 @@ test('expression bodies support generics, associated functions, conditional expr
 
 test('expression bodies require a value and terminator and check the declared return type',()=>{
   for(const [decl,expected] of [
-    ['fn f():Uint = 1',/Expected ;/],
-    ['fn f() = 0',/Expected ;/],
-    ['struct X impl X {fn f() = 0}',/Expected ;/],
+    ['fn f():Uint = 1',/Expected a newline or ;/],
+    ['fn f() = 0',/Expected a newline or ;/],
+    ['struct X impl X {fn f() = 0 fn g() = 1}',/Expected a newline or ;/],
     ['fn f():Uint = ;',/Expected .*expression/],
     ['fn f():Uint = true;',/Uint.*Bool/],
     ['fn f():Uint = if true {1}\n@!include(/bad)\nelse {2};',/only allowed at the top level/],
@@ -1945,9 +1945,10 @@ test('expression bodies require a value and terminator and check the declared re
   ] as const) assert.match(compile(decl+' fn main(){}').error!.reason,expected,decl);
 });
 
-test('ending the file does not terminate an expression body',()=>{
+test('a closing brace or end of file terminates an expression body',()=>{
+  assert.ok(compile('struct X impl X {fn f() = 0} fn main(){}').program);
   for(const decl of ['fn someFun() = 0','fn someFun(): Uint = 0']){
-    assert.match(compile('fn main(){} '+decl).error!.reason,/Expected ;/);
+    assert.ok(compile('fn main(){} '+decl).program);
     assert.ok(compile('fn main(){} '+decl+';').program);
   }
 });

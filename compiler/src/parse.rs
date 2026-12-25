@@ -243,7 +243,7 @@ impl Parser<'_> {
         let params = self.parameters()?;
         self.need("=")?;
         let target = self.ty()?;
-        self.need(";")?;
+        self.terminator()?;
         if target.len() > 4096 {
             return Err(at.err("Expanded type alias is too large"));
         }
@@ -537,7 +537,7 @@ impl Parser<'_> {
                 return Err(self.expected("an expression after ="));
             }
             let result = self.expr(1)?;
-            self.need(";")?;
+            self.terminator()?;
             self.node(start, "Block", "", vec![result])
         } else {
             self.block()?
@@ -634,7 +634,7 @@ impl Parser<'_> {
                 }
                 self.need(")")?;
             }
-            self.need(";")?;
+            self.terminator()?;
             let n = self.node(at, "IO", name, args);
             self.b.nodes[n].annotation = device.into();
             decls.push(n);
@@ -735,7 +735,7 @@ impl Parser<'_> {
             let ty = self.ty()?;
             self.need("=")?;
             let x = self.expr(1)?;
-            self.need(";")?;
+            self.terminator()?;
             let n = self.node(at, "Static", name, vec![x]);
             decls.push(self.declare(n, ty));
             return Ok(());
@@ -852,6 +852,19 @@ impl Parser<'_> {
         self.condition = old;
         Ok(self.node(at, "Block", "", items))
     }
+    fn newline(&self) -> bool {
+        self.i > 0 && self.tokens[self.i - 1].span.line != self.at().line
+    }
+    fn at_end(&self) -> bool {
+        self.newline() || matches!(self.text(), "}" | "" | ";")
+    }
+    fn terminator(&mut self) -> Result<()> {
+        if self.eat(";") || self.at_end() {
+            Ok(())
+        } else {
+            Err(self.expected("a newline or ;"))
+        }
+    }
     fn statement(&mut self) -> Result<Id> {
         let start = self.at();
         let n = if self.eat("let") {
@@ -864,16 +877,16 @@ impl Parser<'_> {
             };
             self.need("=")?;
             let x = self.expr(1)?;
-            self.need(";")?;
+            self.terminator()?;
             let n = self.node(start, "Let", id, vec![x]);
             self.declare(n, ty)
         } else if self.eat("return") {
-            let args = if self.text() == ";" {
+            let args = if self.at_end() {
                 vec![]
             } else {
                 vec![self.expr(1)?]
             };
-            self.need(";")?;
+            self.terminator()?;
             self.node(start, "Return", "", args)
         } else if matches!(self.text(), "break" | "continue") {
             let kind = if self.next().text == "break" {
@@ -881,7 +894,7 @@ impl Parser<'_> {
             } else {
                 "Continue"
             };
-            self.need(";")?;
+            self.terminator()?;
             self.node(start, kind, "", vec![])
         } else {
             let v = self.expr(if matches!(self.text(), "if" | "while" | "loop" | "{") {
@@ -893,7 +906,8 @@ impl Parser<'_> {
                 self.node(start, "Discard", "", vec![v])
             } else if self.text() == "}" {
                 v
-            } else if self.b.nodes[v].form == "trailing"
+            } else if self.newline()
+                || self.b.nodes[v].form == "trailing"
                 || matches!(
                     self.b.nodes[v].kind,
                     "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
@@ -915,6 +929,9 @@ impl Parser<'_> {
         loop {
             let l = &self.b.nodes[lhs];
             if l.kind == "Asm" && l.text.is_empty() {
+                break;
+            }
+            if self.newline() && matches!(self.text(), "*" | "-" | "&" | "&&") {
                 break;
             }
             let level = match self.text() {
@@ -1035,6 +1052,9 @@ impl Parser<'_> {
         }
         let mut v = self.atom()?;
         for _ in 0..192 {
+            if self.newline() && matches!(self.text(), "(" | "[" | "{") {
+                return Ok(v);
+            }
             if self.eat("(") {
                 let old = std::mem::take(&mut self.condition);
                 let mut args = vec![v];
@@ -1240,7 +1260,7 @@ impl Parser<'_> {
         }
         if self.eat("[") {
             let mut args = vec![self.expr(1)?];
-            if self.eat(";") {
+            if self.eat(";") || self.eat(":") {
                 let n = self.count()?;
                 self.need("]")?;
                 return Ok(self.node(at, "Repeat", n.to_string(), args));
