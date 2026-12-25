@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::sync::LazyLock;
 type R<T> = Result<T, String>;
 const MAX: i64 = MEMORY_BYTES as i64 - 1;
-pub const OPS: [&str; 36] = [
+pub const OPS: [&str; 43] = [
     "",
     "NOP",
     "",
@@ -43,6 +43,13 @@ pub const OPS: [&str; 36] = [
     "JGT",
     "JLE",
     "JGE",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "INT",
 ];
 pub const REGS: [&str; 9] = ["A", "B", "C", "S", "PC", "SP", "D", "E", "F"];
 pub fn code(op: &str) -> Option<u32> {
@@ -101,6 +108,7 @@ pub fn disassemble(w: u32) -> String {
     };
     match c {
         1 | 21 | 28..=31 => op.into(),
+        42 => format!("{op} {}", w >> 8),
         18 | 19 => format!("{op} {d}"),
         _ if branch(op) => format!("{op} {}", w >> 8),
         2 | 128.. => format!("{op} {d}, {v}"),
@@ -110,6 +118,8 @@ pub fn disassemble(w: u32) -> String {
 #[derive(Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Program {
+    pub memory_bytes: u32,
+    pub stack_bytes: u32,
     pub words: Vec<u32>,
     pub devices: Vec<Device>,
     pub stack_enabled: bool,
@@ -326,7 +336,7 @@ impl Symbols {
         }
         Ok(value as u32)
     }
-    fn instruction(&mut self, op: &str, args: &[String]) -> R<u32> {
+    fn instruction(&mut self, op: &str, args: &[String], max: i64) -> R<u32> {
         let mut c = code(op).ok_or_else(|| format!("unknown instruction {op}"))?;
         let (mut d, mut v, mut off) = (0, 0, 0);
         match c {
@@ -334,6 +344,12 @@ impl Symbols {
                 if !args.is_empty() {
                     return Err(format!("{op} takes no operands"));
                 }
+            }
+            42 => {
+                if args.len() != 1 {
+                    return Err("INT expects one vector number (0 to 255)".into());
+                }
+                v = self.eval(&args[0], 0, 255, false)?;
             }
             18 | 19 => {
                 if args.len() != 1 {
@@ -348,7 +364,7 @@ impl Symbols {
                 if args.len() != 1 {
                     return Err(format!("{op} expects one address"));
                 }
-                v = self.eval(&args[0], 0, MAX, true)?;
+                v = self.eval(&args[0], 0, max, true)?;
                 if v % 4 != 0 {
                     return Err("branch target must be four-byte aligned".into());
                 }
@@ -387,7 +403,7 @@ impl Symbols {
                     } else {
                         c = 36 + store as u32 + 4 * byte as u32;
                         d = data;
-                        v = self.eval(addr, 0, MAX, true)?
+                        v = self.eval(addr, 0, max, true)?
                     }
                 } else {
                     d = reg(a)?;
@@ -415,7 +431,12 @@ struct Statement {
     width: usize,
 }
 pub fn assemble(source: &str) -> R<Program> {
-    let mut p = Program::default();
+    let mut p = Program {
+        memory_bytes: MEMORY_BYTES as u32,
+        stack_bytes: MEMORY_BYTES as u32 - STACK_BOTTOM,
+        ..Default::default()
+    };
+    let mut configured = false;
     let mut labels = Symbols::default();
     let mut defs = Definitions::default();
     let mut decls = vec![];
@@ -453,10 +474,10 @@ pub fn assemble(source: &str) -> R<Program> {
                 let expanded = defs.expand(original, &mut vec![])?;
                 let mut line = expanded.trim();
                 let limit = if p.stack_enabled {
-                    STACK_BOTTOM as usize
+                    p.memory_bytes - p.stack_bytes
                 } else {
-                    MEMORY_BYTES
-                };
+                    p.memory_bytes
+                } as usize;
                 if let Some((name, rest)) = line.split_once(':').filter(|(name, _)| ident(name)) {
                     started = true;
                     if cursor >= limit {
@@ -490,6 +511,21 @@ pub fn assemble(source: &str) -> R<Program> {
                     decls.push((i, kind, args));
                     return Ok(());
                 }
+                if op == "@CONF:MEMORY" {
+                    if configured || started || !decls.is_empty() || args.len() != 2 {
+                        return Err(
+                            "use @conf:memory bytes, stackBytes once before devices and code"
+                                .into(),
+                        );
+                    }
+                    p.memory_bytes = number(&args[0])?;
+                    p.stack_bytes = number(&args[1])?;
+                    if ember_cpu::Cpu::configured(p.memory_bytes, p.stack_bytes).is_none() {
+                        return Err("invalid memory or stack size (aligned bytes, maximum 1 MiB, stack >= 8 and smaller than memory)".into());
+                    }
+                    configured = true;
+                    return Ok(());
+                }
                 if op == "@ASM:STACK" {
                     return Err("use @conf:stack instead of @asm:stack".into());
                 }
@@ -513,7 +549,7 @@ pub fn assemble(source: &str) -> R<Program> {
                     } else {
                         return Err("expected one address".into());
                     };
-                    let target = labels.eval(expr, 0, MAX, false)? as usize;
+                    let target = labels.eval(expr, 0, p.memory_bytes as i64 - 1, false)? as usize;
                     if target < cursor {
                         return Err(
                             "address directive cannot move backwards or overlap previous words"
@@ -589,11 +625,11 @@ pub fn assemble(source: &str) -> R<Program> {
                     }
                 }
                 let n = width.unwrap_or(1);
-                if n == 0 || address + n > MEMORY_BYTES as u32 {
+                if n == 0 || address + n > p.memory_bytes {
                     return Err("device range outside memory".into());
                 }
                 for cell in address..address + n {
-                    if p.stack_enabled && cell >= STACK_BOTTOM {
+                    if p.stack_enabled && cell >= p.memory_bytes - p.stack_bytes {
                         return Err(format!("device address {cell} overlaps the stack"));
                     }
                     let v = &mut occupied[cell as usize];
@@ -661,10 +697,16 @@ pub fn assemble(source: &str) -> R<Program> {
                     }
                     "@ASM:PUSH" | "@ASM:POP" => {
                         for arg in args {
-                            p.words.push(labels.instruction(&op[5..], &[arg])?)
+                            p.words.push(labels.instruction(
+                                &op[5..],
+                                &[arg],
+                                p.memory_bytes as i64 - 1,
+                            )?)
                         }
                     }
-                    _ => p.words.push(labels.instruction(&op, &args)?),
+                    _ => p
+                        .words
+                        .push(labels.instruction(&op, &args, p.memory_bytes as i64 - 1)?),
                 }
                 Ok(())
             })(),

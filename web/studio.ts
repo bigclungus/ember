@@ -213,7 +213,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const label = associated ? n.owner+n.text.slice(n.text.lastIndexOf('::')) : n.text;
     const args = associated ? undefined : n.typeParams ?? n.typeArgs;
     const annotation = activeStage === 'Mono' ? current.analysis?.types.get(n) ?? n.annotation : n.annotation;
-    const text = (n.form === 'infix' ? 'infix ' : '') + label + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
+    const text = (n.inline ? 'inline ' : n.noinline ? 'noinline ' : '') + (n.form === 'infix' ? 'infix ' : '') + label + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
     if (!n.children.length) return row(parent,n,n.kind,text);
     const branch = create('details');
     branch.open = activeStage !== 'Mono' || n.kind !== 'Function';
@@ -272,7 +272,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         row(stage,g,'static',name + ': ' + g.declared + (b.program ? ' · ' + b.program.symbols.get(b.analysis.globalLabels.get(name)!.toUpperCase()) : ''));
       }
       for (const [name,fn] of b.analysis.functions) {
-        row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + (b.program ? ' · PC ' + fn.entry + ' .. ' + (fn.end-4) : ''));
+        row(stage,fn.node,fn.node.children.at(-1)?.kind === 'AsmBody' ? 'asm fn' : 'fn',name + ': ' + fn.type + (b.program ? fn.end ? ' · PC ' + fn.entry + ' .. ' + (fn.end-4) : ' · no standalone body' : ''));
         for (const v of fn.variables) row(stage,v.node,location(v),v.node.text + ': ' + v.type + ' · scope line ' + sourceSpan(b,v.scope).line + (b.program ? ' · PC [' + v.from + ', ' + v.until + ')' : ''));
       }
       stage.append(create('h3','Expressions'));

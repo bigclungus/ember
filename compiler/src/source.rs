@@ -1,8 +1,8 @@
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
-pub const TOKEN_PATTERN: &str = r#"(?:@!include|(?:@!|!@)repo)\b[^\n]*|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "mod use export typealias impl infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
+pub const TOKEN_PATTERN: &str = r#"(?:@!(?:memory|stack|include)|(?:@!|!@)repo)\b[^\n]*|@|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
+pub const KEYWORDS: &str = "mod use export typealias impl inline noinline infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     lex_with_origins(source, tokens, tolerant, &[])
 }
@@ -83,6 +83,8 @@ pub(crate) fn lex_with_origins(
                     _ => {}
                 }
                 match text.as_bytes()[0] {
+                    b'@' if text.starts_with("@!memory") => "memory",
+                    b'@' if text.starts_with("@!stack") => "stack",
                     b'@' if text.starts_with("@!include") => "include",
                     b'@' | b'!' if text.starts_with("@!repo") || text.starts_with("!@repo") => {
                         "repo"
@@ -238,7 +240,7 @@ impl FileScope {
             (_, "io") => self.item = Device,
             (_, "use" | "export") => self.item = Import,
             (_, "mod") => self.item = Module,
-            (_, "infix" | "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
+            (_, "inline" | "infix" | "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,
             // A unit struct can omit the semicolon.
             (StructName, _) if token.kind == "identifier" => self.item = UnitStruct,
@@ -281,10 +283,11 @@ impl FileScope {
         self.depth == 0
             && self.complete
             && next.is_none_or(|n| {
-                matches!(n.kind, "end" | "include" | "repo")
+                matches!(n.kind, "end" | "include" | "repo" | "memory" | "stack")
                     || matches!(
                         n.text.as_str(),
-                        "fn" | "infix"
+                        "fn" | "inline"
+                            | "infix"
                             | "asm"
                             | "impl"
                             | "io"
@@ -356,6 +359,8 @@ fn repository(url: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Expansion {
+    memory: Option<(u32, Span)>,
+    stack_size: Option<(u32, Span)>,
     // Each repository owns an alias table. The empty key is the editor project.
     repos: Map<String, Map<String, String>>,
     scope: FileScope,
@@ -387,9 +392,9 @@ impl Expansion {
         let mut start = 0;
         for (i, text) in src.split('\n').enumerate() {
             let len = text.encode_utf16().count();
-            while let Some(t) =
-                tokens.next_if(|t| t.span.line == i + 1 && !matches!(t.kind, "include" | "repo"))
-            {
+            while let Some(t) = tokens.next_if(|t| {
+                t.span.line == i + 1 && !matches!(t.kind, "include" | "repo" | "memory" | "stack")
+            }) {
                 self.scope.observe(t);
             }
             if let Some(t) = tokens.next_if(|t| t.span.line == i + 1) {
@@ -406,6 +411,37 @@ impl Expansion {
                         "@!{} is only allowed at the top level of a file",
                         t.kind
                     )));
+                }
+                if matches!(t.kind, "memory" | "stack") {
+                    if path != "/main" || self.stack.len() != 1 {
+                        return Err(err(
+                            "Only the application entry file may configure memory or stack".into(),
+                        ));
+                    }
+                    let key = format!("@!{}", t.kind);
+                    let spec = text
+                        .split("//")
+                        .next()
+                        .unwrap()
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim_end();
+                    let size = spec
+                        .strip_prefix(&key)
+                        .and_then(|s| s.trim().strip_prefix('('))
+                        .and_then(|s| s.strip_suffix(')'))
+                        .and_then(parse_size)
+                        .ok_or_else(|| err(format!("Expected {key}(size) in bytes, KiB or MiB")))?;
+                    let setting = if t.kind == "memory" {
+                        &mut self.memory
+                    } else {
+                        &mut self.stack_size
+                    };
+                    if setting.replace((size, t.span)).is_some() {
+                        return Err(err(format!("Duplicate {key}")));
+                    }
+                    start += len + 1;
+                    continue;
                 }
                 if t.kind == "repo" {
                     let m = REPO.captures(text).ok_or_else(|| {
@@ -517,10 +553,20 @@ impl Expansion {
         Ok(())
     }
 }
+pub fn parse_size(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let (digits, unit) = if let Some(d) = s.strip_suffix("MiB") {
+        (d, 1048576)
+    } else if let Some(d) = s.strip_suffix("KiB") {
+        (d, 1024)
+    } else {
+        (s.strip_suffix('B').unwrap_or(s), 1)
+    };
+    digits.trim().parse::<u32>().ok()?.checked_mul(unit)
+}
 pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
-    if b.source.contains("@!include") || b.source.contains("@!repo") || b.source.contains("!@repo")
-    {
-        let mut e = Expansion::default();
+    let mut e = Expansion::default();
+    if b.source.contains("@!") || b.source.contains("!@repo") {
         e.visit(
             if b.library { "/lib.mbr" } else { "/main" },
             &b.source,
@@ -533,12 +579,51 @@ pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> R
             },
             &mut b.included,
         )?;
-        if !b.included.is_empty() || !e.repos.is_empty() {
+        if !b.included.is_empty()
+            || !e.repos.is_empty()
+            || e.memory.is_some()
+            || e.stack_size.is_some()
+        {
             b.repos = e.repos;
             b.source = e.rows.join("\n");
             b.origins = e.origins;
         }
     }
+    let first = Span {
+        line: 1,
+        col: 1,
+        ..Default::default()
+    };
+    let error = |at: Span, msg: String| Diagnostic {
+        at,
+        file: Some("/main".into()),
+        reason: msg,
+    };
+    let cap = b.target.memory.unwrap_or(ember_cpu::STACK_TOP);
+    let (mem, at) = e.memory.unwrap_or((cap, first));
+    let stack_cap = b.target.stack.unwrap_or(mem);
+    let (stack, st) = e
+        .stack_size
+        .unwrap_or((b.target.stack.unwrap_or(65536), at));
+    if mem > cap || cap > ember_cpu::STACK_TOP || mem == 0 || mem % 4 != 0 {
+        return Err(error(
+            at,
+            format!(
+                "Memory request {mem} bytes must be word aligned and fit the target limit of {} bytes",
+                cap.min(ember_cpu::STACK_TOP)
+            ),
+        ));
+    }
+    if stack > stack_cap || stack < 8 || stack >= mem || stack % 4 != 0 {
+        return Err(error(
+            st,
+            format!(
+                "Stack request {stack} bytes must be word aligned, at least 8 bytes, within the target limit of {stack_cap} and smaller than {mem} bytes of memory. Set @!stack(...)"
+            ),
+        ));
+    }
+    b.memory_bytes = mem;
+    b.stack_bytes = stack;
     Ok(())
 }
 

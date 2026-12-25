@@ -1,18 +1,19 @@
 //! Host-independent Ember compilation. Node IDs index a stable arena shared
 //! by type information, debug data and generated assembly source mappings.
 use ember_asm::Program;
-use ember_cpu::STACK_BOTTOM;
+use ember_cpu::STACK_TOP;
 use indexmap::{IndexMap as Map, IndexSet as Set};
 use serde::Serialize;
 mod check;
 mod generate;
+mod inline;
 mod modules;
 mod parse;
 mod source;
 mod types;
 pub use check::*;
 pub use parse::upgrade;
-pub use source::{KEYWORDS, Origin, TOKEN_PATTERN, lex, valid_path};
+pub use source::{KEYWORDS, Origin, TOKEN_PATTERN, lex, parse_size, valid_path};
 pub use types::*;
 pub type Id = usize;
 pub type Result<T> = std::result::Result<T, Diagnostic>;
@@ -80,6 +81,10 @@ impl Token {
 #[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub noinline: bool,
     #[serde(flatten)]
     pub span: Span,
     pub kind: &'static str,
@@ -123,6 +128,10 @@ impl Node {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Build {
+    #[serde(skip)]
+    target: Target,
+    pub memory_bytes: u32,
+    pub stack_bytes: u32,
     #[serde(skip)]
     pub(crate) library: bool,
     #[serde(skip)]
@@ -176,9 +185,21 @@ impl Build {
 /// paths. On failure, error identifies the original file and successful
 /// earlier stages remain available for editor inspection.
 pub fn compile(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
-    build(source, read, None, false)
+    compile_for(source, read, Target::default())
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Target {
+    pub memory: Option<u32>,
+    pub stack: Option<u32>,
+}
+pub fn compile_for(
+    source: &str,
+    read: impl FnMut(&str) -> Option<String>,
+    target: Target,
+) -> Build {
+    build(source, read, None, false, target)
+}
 const PROBE: &str = "<value>";
 
 /// Compile a single expression in the project's declaration environment.
@@ -189,11 +210,11 @@ pub fn compile_value(
     read: impl FnMut(&str) -> Option<String>,
     expression: &str,
 ) -> Build {
-    build(source, read, Some(expression), false)
+    build(source, read, Some(expression), false, Target::default())
 }
 
 pub fn check_library(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
-    build(source, read, None, true)
+    build(source, read, None, true, Target::default())
 }
 
 fn build(
@@ -201,9 +222,11 @@ fn build(
     mut read: impl FnMut(&str) -> Option<String>,
     expression: Option<&str>,
     library: bool,
+    target: Target,
 ) -> Build {
     let mut b = Build {
         library,
+        target,
         source: source.into(),
         nodes: vec![Node::default()],
         ..Default::default()
@@ -255,7 +278,8 @@ fn pipeline(
             n.docs.clone_from(text);
         }
     }
-    let a = check::analyze(b, root)?;
+    let mut a = check::analyze(b, root)?;
+    a.standalone = inline::validate(b, &a)?;
     b.analysis = Some(a);
     if b.library {
         return Ok(());

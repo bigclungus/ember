@@ -58,6 +58,7 @@ function text(node: HTMLElement, value: string) {
 
 export function createDebugger(cpu: Cpu) {
   let program: Program | undefined;
+  let memoryTop = TOP, bottom = BOTTOM;
   const devices = new Map<number, Device>();
   const names = new Map<number, string[]>();
   const flashUntil = new Float64Array(TOP);
@@ -107,7 +108,7 @@ export function createDebugger(cpu: Cpu) {
 
   function createView(id: View) {
     const stack = id === 'stack';
-    const start = stack ? BOTTOM : 0;
+    let start = stack ? bottom : 0;
     const pane = element('side-pane');
     const panel = element('panel-' + id);
     const grid = element(id + '-grid');
@@ -126,13 +127,13 @@ export function createDebugger(cpu: Cpu) {
       if (saved && Array.from(rows.options).some(o => o.value === saved)) rows.value = saved;
     } catch { /* Auto sizing works without storage. */ }
 
-    let selected = stack ? TOP - 4 : 0;
+    let selected = stack ? memoryTop - 4 : 0;
     let columns = 0, count = 0, height = 0;
     let first = -1;
     let cells: HTMLButtonElement[] = [];
     let pendingJump = true;
     const pointer = () => (stack ? cpu.register_sp() : cpu.pc()) >>> 0;
-    const inRange = (a: number) => a >= start && a < TOP;
+    const inRange = (a: number) => a >= start && a < memoryTop;
     const visible = () => !!program && !panel.hidden && !element('panel-debugger').hidden;
 
     function layout() {
@@ -159,7 +160,7 @@ export function createDebugger(cpu: Cpu) {
       grid.style.setProperty('--columns', String(columns));
       grid.style.setProperty('--row-height', height + 'px');
       grid.style.height = ((count + 1) * height + 2) + 'px';
-      space.style.height = ((TOP - start) / columns / stride * height) + 'px';
+      space.style.height = (Math.ceil((memoryTop - start) / columns / stride) * height) + 'px';
       header.replaceChildren();
       const titles = stack ? ['Address', 'Word'] : ['Address', ...Array.from({ length: columns }, (_, i) => '+' + i*stride)];
       for (const label of titles) {
@@ -175,7 +176,7 @@ export function createDebugger(cpu: Cpu) {
       const top = Math.floor((address - start) / columns / stride) * height;
       // Keep as many occupied words as possible in view when following SP.
       if (stack && follow.checked) {
-        grid.scrollTop = Math.min(top, ((TOP - start)/stride - count) * height);
+        grid.scrollTop = Math.min(top, ((memoryTop - start)/stride - count) * height);
       } else if (center || top < grid.scrollTop || top + height > grid.scrollTop + count * height) {
         grid.scrollTop = Math.max(0, top - Math.floor(count / 2) * height);
       }
@@ -200,7 +201,7 @@ export function createDebugger(cpu: Cpu) {
         first = head;
         cells = [];
         space.replaceChildren();
-        for (let i = 0; i <= count && base + i * columns * stride < TOP; i++) {
+        for (let i = 0; i <= count && base + i * columns * stride < memoryTop; i++) {
           const row = document.createElement('div');
           row.className = 'word-row';
           row.style.top = (head + i) * height + 'px';
@@ -209,6 +210,7 @@ export function createDebugger(cpu: Cpu) {
           row.append(label);
           for (let j = 0; j < columns; j++) {
             const address = base + i * columns * stride + j*stride;
+            if (address >= memoryTop) break;
             const cell = document.createElement('button');
             cell.type = 'button';
             cell.tabIndex = -1;
@@ -226,8 +228,8 @@ export function createDebugger(cpu: Cpu) {
       for (const [i, cell] of cells.entries()) {
         const a = base + i*stride;
         const value = formatWord(read(a,stride), format.value as Format, cpu,stride);
-        const reserved = !!program?.stackEnabled && a >= BOTTOM;
-        const occupied = reserved && sp >= BOTTOM && a >= sp;
+        const reserved = !!program?.stackEnabled && a >= bottom;
+        const occupied = reserved && sp >= bottom && a >= sp;
         const classes = ['word'];
         if (isDevice(a,stride)) classes.push('io');
         if (reserved) classes.push(occupied ? 'occupied' : 'reserved');
@@ -261,14 +263,14 @@ export function createDebugger(cpu: Cpu) {
         const sp = pointer();
         grid.hidden = !program?.stackEnabled;
         const message = grid.hidden ? 'Enable the stack with @conf:stack.'
-          : sp < BOTTOM || sp > TOP || sp%4 ? `Invalid SP (${sp}). Expected ${BOTTOM} to ${TOP}.`
-          : `${sp === TOP ? 'Empty' : sp === BOTTOM ? 'Full' : (TOP - sp)/4 + ' of 1024 words'} · ${BOTTOM} to ${TOP - 1} · grows down`;
+          : sp < bottom || sp > memoryTop || sp%4 ? `Invalid SP (${sp}). Expected ${bottom} to ${memoryTop}.`
+          : `${sp === memoryTop ? 'Empty' : sp === bottom ? 'Full' : (memoryTop - sp)/4 + ' of ' + (memoryTop-bottom)/4 + ' words'} · ${bottom} to ${memoryTop - 1} · grows down`;
         text(element('stack-status'), message);
         if (grid.hidden) return;
       }
       layout();
       if (follow.checked) {
-        const a = stack && pointer() === TOP ? TOP - 4 : pointer();
+        const a = stack && pointer() === memoryTop ? memoryTop - 4 : pointer();
         if (inRange(a)) {
           selected = a;
           reveal(a, false);
@@ -286,7 +288,7 @@ export function createDebugger(cpu: Cpu) {
       if (!program || !visible() || grid.hidden) return;
       const address = lookupAddress(input.value, program.symbols);
       if (address === undefined || !inRange(address)) {
-        error.textContent = `Enter a label or address from ${start} to ${TOP - 1}.`;
+        error.textContent = `Enter a label or address from ${start} to ${memoryTop - 1}.`;
         return;
       }
       if (address % stride) {
@@ -317,17 +319,21 @@ export function createDebugger(cpu: Cpu) {
     grid.addEventListener('keydown', e => {
       const steps: Record<string, number> = {
         ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns,
-        PageDown: count * columns, PageUp: -count * columns, Home: -TOP, End: TOP,
+        PageDown: count * columns, PageUp: -count * columns, Home: -memoryTop, End: memoryTop,
       };
       if (!Object.hasOwn(steps, e.key)) return;
       e.preventDefault();
-      select(Math.max(start, Math.min(TOP - stride, selected + steps[e.key]*stride)));
+      select(Math.max(start, Math.min(memoryTop - stride, selected + steps[e.key]*stride)));
       grid.focus({ preventScroll: true });
     });
     return {
       draw,
       reset() {
-        selected = stack ? TOP - 4 : 0;
+        start = stack ? bottom : 0;
+        input.placeholder = (stack ? 'Stack address' : 'Address') + ' (' + start + ' to ' + (memoryTop-1) + ')';
+        first = -1;
+        columns = 0;
+        selected = stack ? memoryTop - 4 : 0;
         pendingJump = true;
         error.textContent = input.value = '';
       },
@@ -358,6 +364,8 @@ export function createDebugger(cpu: Cpu) {
     refresh,
     load(next?: Program) {
       program = next;
+      memoryTop = next?.memoryBytes ?? TOP;
+      bottom = next ? memoryTop - next.stackBytes : BOTTOM;
       devices.clear();
       names.clear();
       flashUntil.fill(0);

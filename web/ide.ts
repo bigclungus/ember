@@ -15,7 +15,7 @@ import {
 } from './ide-files.js';
 import { compile, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
 import { assemble, type Program, type LineAddresses } from './assembler.js';
-import { cpuExports, MEMORY_BYTES, STACK_BOTTOM } from './cpu.js';
+import { cpuExports, STACK_BOTTOM } from './cpu.js';
 import { valueView } from './value.js';
 import { instance } from './toolchain.js';
 import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
@@ -839,7 +839,7 @@ function pane(view: string) {
       : view;
   for (const p of ['ram', 'output', 'tree', 'problems', 'value']) $(p).hidden = p !== key;
   follow = true;
-  page = view === 'stack' ? STACK_BOTTOM : 0;
+  page = view === 'stack' ? session ? session.program.memoryBytes - session.program.stackBytes : STACK_BOTTOM : 0;
   if (key === 'ram') memory();
   if (key === 'tree') tree();
   if (key === 'value' && !compact.matches) input('value-expr').focus();
@@ -1211,6 +1211,8 @@ function memory() {
     table.append(element('caption', 'muted', 'Run or debug a program to inspect memory.'));
     return;
   }
+  const MEMORY_BYTES = session.program.memoryBytes;
+  const STACK_BOTTOM = MEMORY_BYTES - session.program.stackBytes;
   const width = +input('unit').value;
   const stack = panel === 'stack',
     start = stack ? STACK_BOTTOM : 0;
@@ -1218,7 +1220,7 @@ function memory() {
     pc = cpu.pc() >>> 0;
   if (follow) page = stack ? sp : pc;
   const size = width * 4;
-  page = Math.floor(Math.min(MEMORY_BYTES - size, Math.max(page, start)) / size) * size;
+  page = Math.max(start, Math.floor(Math.min(MEMORY_BYTES - 1, Math.max(page, start)) / size) * size);
   if (follow && stack) page = Math.max(start, Math.min(page, MEMORY_BYTES - 8 * size));
   const head = element('tr');
   for (const text of ['Address', '+0', '+' + width, '+' + 2 * width, '+' + 3 * width])
@@ -1227,7 +1229,7 @@ function memory() {
   for (let a = page; a < Math.min(page + size * 16, MEMORY_BYTES); a += size) {
     const tr = element('tr');
     tr.append(element('th', '', String(a)));
-    for (let i = a; i < a + size; i += width) {
+    for (let i = a; i < Math.min(MEMORY_BYTES,a + size); i += width) {
       const n = width === 1 ? cpu.memory_byte(i) : cpu.memory_read(i) >>> 0;
       const td = element(
         'td',
@@ -1244,7 +1246,7 @@ $('jump').onsubmit = (e) => {
   e.preventDefault();
   if (!session) return;
   const n = lookupAddress(input('address').value, session.program.symbols);
-  if (n === undefined || (panel === 'stack' && n < STACK_BOTTOM)) {
+  if (n === undefined || n >= session.program.memoryBytes || (panel === 'stack' && n < session.program.memoryBytes - session.program.stackBytes)) {
     notify('Unknown address or label');
     return;
   }
@@ -1607,6 +1609,7 @@ on('commands', () =>
 window.addEventListener(
   'keydown',
   (e) => {
+    if (e.target instanceof Element && e.target.closest('.crt-input')) return;
     if (e.altKey || document.querySelector('dialog[open]')) return;
     if (compact.matches && !$('chat').hidden) {
       if (e.key === 'Escape') {

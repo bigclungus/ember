@@ -78,7 +78,16 @@ halt
 
 ## Byte addressing
 
-One flat 128 KiB address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four and cannot overlap a device.
+The default machine has 1 MiB of memory and a 64 KiB stack. Change the emulator layout in the application entry file.
+
+```ember
+@!memory(512 KiB)
+@!stack(32 KiB)
+```
+
+Specify bytes, KiB or MiB. Sizes must be multiples of four. The stack needs at least eight bytes and must leave room for code. Direct addresses use 20 bits, so 1 MiB is the maximum. For a smaller target use `emberc --target-memory 128KiB --target-stack 4KiB --check main.mbr`. These limits also supply the defaults when directives are absent. The compiler checks the static image, devices and individual frames. Recursion and heap exhaustion still depend on execution. Use the same layout when loading a raw binary. JSON and generated assembly preserve the configuration.
+
+One flat address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four and cannot overlap a device.
 
 ```ember
 fn main() {
@@ -188,7 +197,7 @@ io light: Lamp;
 
 fn onKey() {
     let c = *key;
-    display[0] = if c == '\n' { ' ' } else { c };
+    if c as Uint >= 32 && c as Uint < 127 { display[0] = c; }
 }
 
 fn main() {
@@ -196,7 +205,7 @@ fn main() {
 }
 ```
 
-- Declare IO first. Allocation proceeds down from 126976 in bytes. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example converts newline to a space for the display.
+- Declare IO first. Allocation proceeds down from the stack boundary (983040 by default) in bytes. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example filters control keys because the display accepts printable ASCII and zero.
 
 ### Functions and values
 
@@ -318,7 +327,7 @@ The method name must start on the same logical line as the end of the receiver. 
 
 ### Lambdas
 
-A lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
+Outside inline callbacks, a lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
 
 ```ember
 fn apply(n: Uint, f: (Uint) -> Uint): Uint { f(n) }
@@ -335,6 +344,33 @@ fn main() {
 Ember infers the result from the last expression and explicit returns. To specify a result, annotate the function pointer as in `positive`. An expected function type supplies missing parameter types. With exactly one expected parameter, omit the header to use `it`. With none, use `{ -> 42 }` or simply `{ 42 }` when a function pointer is expected. Otherwise braces without an arrow still form a block.
 
 A final lambda can follow the argument list. If it is the only argument, `visit({ x -> f(x) })`, `visit() { x -> f(x) }` and `visit { x -> f(x) }` are equivalent. In an `if` or `while` condition, parenthesize a trailing call, for example `if (any { it > 0 }) { ... }`, to distinguish the two blocks.
+
+### Inline functions
+
+Direct calls to `inline fn` expand in the caller after generic specialization. Arguments evaluate once, left to right. A lambda passed directly to an inline callback parameter can read and change surrounding locals.
+
+```ember
+inline fn foreach(count: Uint, action: (Uint) -> ()) {
+  let i = 0
+  while i < count {
+    action(i)
+    i = i + 1
+  }
+}
+fn sum(): Uint {
+  let n = 0
+  foreach(10) {
+    if it == 2 { return@foreach }
+    if it == 6 { return n }
+    n = n + it
+  }
+  999
+}
+```
+
+Here `return@foreach` skips 2 and `return n` exits `sum` with 13. The label names the call that received the lambda. A loop inside a lambda can use `break` and `continue` locally. Direct recursive inline calls are errors.
+
+Call inline callback parameters directly or forward them to another inline callback parameter. Write `inline fn keep(noinline f: () -> Uint): () -> Uint = f;` to keep a normal function pointer that can escape. Stored callbacks cannot capture locals. Taking the address of an inline function emits a standalone body. Calls through runtime pointers use the usual calling convention. Direct calls to `inline asm fn` expand their assembly with local labels and a local exit for `ret`.
 
 ### Function pointers
 
@@ -466,12 +502,31 @@ An `asm fn` uses the declared signature for type checking and receives arguments
 
 ### Calling convention
 
-The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array, struct, tuple and enum returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 1024 words, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array, struct, tuple and enum returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 16384 words by default, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
 
 
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** steps over calls on the current line. **Step into line** follows calls into Ember or raw assembly functions. **Step out** runs until the current call returns to its caller. All three pause at breakpoints, stops, faults or after 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
 
 The Ember project, EmberASM draft and pane split persist locally. Ember reads previous drafts, slots and display preferences on the same browser and origin. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
+
+### Software interrupts
+
+EmberASM reserves no table automatically. Put a jump at address zero, followed by vector words in order. Fill unused slots with zero. The CPU reads the word on every INT, so the table is writable like any other memory. It cannot distinguish a missing slot from program data that happens to be a valid address.
+
+```asm
+@conf:stack
+jmp start
+@asm:data increment
+start:
+  mov a, 41
+  int 0
+  halt
+increment:
+  add a, 1
+  iret
+```
+
+A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers choose which general registers to preserve. There is no privilege transition or built-in syscall ABI. Use an EmberASM image for this layout. The Ember compiler's ordinary startup code does not install a vector table.
 
 ### Planned work
 
@@ -479,7 +534,6 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Backlog
 
-- Support `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 - Revisit `io` devices now that Ember has outgrown the original device model.
 - Explore automatic freeing of locals.
 - Explore additional Git hosts and offline library storage.
@@ -516,6 +570,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 | `CALL` | `CALL addr` | Push the next PC and jump to addr. |
 | `RET` | `RET` | Pop PC and jump directly; an out-of-memory address faults without popping. |
 | `ENABLEINT` / `DISABLEINT` | `ENABLEINT` / `DISABLEINT` | Set or clear S bit 2, enabling or disabling interrupts. |
+| `INT` | `INT n` | Invoke vector n (0 to 255) even if device interrupts are disabled. The word at 4 + 4 × n holds the handler address. Saves PC + 4 and S on the stack. A missing, zero or invalid target or nested INT faults. |
 | `IRET` | `IRET` | Restore S and PC from the interrupt stack frame and leave the handler; faults outside a handler or on invalid frame. |
 | `JMP` | `JMP addr` | Jump unconditionally. |
 | `JE` | `JE addr` | Jump if S bit 0 is set. |
@@ -531,16 +586,17 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 | Directive | Syntax | Effect |
 | --- | --- | --- |
 | `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
-| `@conf:stack` | `@conf:stack` | Enable the downward-growing stack at 126976 through 131071. Use once after I/O declarations and before code, labels or assembly directives. |
+| `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. Enable the stack separately with @conf:stack. |
+| `@conf:stack` | `@conf:stack` | Enable the downward-growing stack (983040 through 1048575 by default). Use once after I/O declarations and before code, labels or assembly directives. |
 | `@asm:push` | `@asm:push reg, ...` | Emit a PUSH for each register from left to right. Requires at least one register. |
 | `@asm:pop` | `@asm:pop reg, ...` | Emit a POP for each register from left to right. To undo `@asm:push A, B`, use `@asm:pop B, A`. Each instruction steps separately. |
-| `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 131071). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
+| `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
 | `@asm:byte` | `@asm:byte "hi", 0, 0` | Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes. |
 | `@asm:data` | `@asm:data value, ...` | Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. `WORD` is not supported. |
 | `@io:lamp` | `@io:lamp name, device_addr` | Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC. |
 | `@io:switch` | `@io:switch name, device_addr[, handler]` | Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault. |
 | `@io:textout` | `@io:textout name, device_addr, width` | Write-only fixed display of `width` cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault. |
-| `@io:textin` | `@io:textin name, device_addr[, handler]` | Read-only single-character input. Send one printable ASCII character, or empty for newline. New input is dropped while occupied. Reading consumes it or returns 0 when empty, writes fault. Interrupt pending while unread if a handler is specified. |
+| `@io:textin` | `@io:textin name, device_addr[, handler]` | Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault. Interrupt pending while unread if a handler is specified. |
 
 ## Term definitions
 
@@ -552,16 +608,16 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 | `expr` | Chain numbers, labels and ASCII character literals with `+` or `-` from left to right. For example, `end - start + 1`. The assembler checks the final result against its field size. |
 | `src` | Register or unsigned 20-bit immediate expression (0 to 1,048,575). Each instruction occupies one word. Larger constants can be stored with `@asm:data` and read from memory. |
 | `[base + offset]` | One register plus an optional signed 16-bit offset in bytes (-32768 through 32767). Examples include `[A]`, `[SP - 8]` and `[B + %size]`. The CPU adds the offset at runtime and faults if the address falls outside memory. |
-| `addr` | An expression resolving to a byte address from 0 to 131071. |
+| `addr` | An expression resolving to a byte address from 0 to 1048575. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
 | `value` | An expression fitting a `word32`, or a string for `@asm:data` or `@asm:byte`. |
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
-| `device_addr` | Address expression using numbers and labels, from 0 to 131071. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
+| `device_addr` | Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
 | Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, not a device; requires `@conf:stack`. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
-| SP / stack | PUSH subtracts four and POP adds four. SP starts at 131072 with a stack, otherwise 0. Stack operations require the directive and validate SP between 126976 and 131072: push at 126976 overflows, pop at 131072 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
-| Memory / PC | 131,072 bytes shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
+| SP / stack | PUSH subtracts four and POP adds four. With default sizes SP starts at 1048576 with a stack, otherwise 0. Stack operations require the directive and validate SP between 983040 and 1048576: push at 983040 overflows, pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
+| Memory / PC | 1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again. |
 | Arithmetic / S bit 1 | ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state. |
 
@@ -570,7 +626,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 Load a program and open **Debugger** beside **EmberASM** to see the registers and flags while stepping or running.
 
 - **Memory** shows decimal row addresses. Add the column offset to get the byte address. Select **Word** for four-byte steps or **Byte** for single-byte steps. Jumping to an unaligned address switches to bytes. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
-- **Stack** shows the reserved words from 126976 to 131071 when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP 131072.
+- **Stack** shows the reserved words (983040 to 1048575 by default) when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP equal to the memory size.
 - Choose **DEC**, **HEX**, **ASCII** or **ASM** for the grid. Select a word to inspect all four formats together. Arrow keys move the selection within the grid. Selecting a word or jumping to an address turns off following.
 - Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
 - Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.
@@ -584,7 +640,7 @@ Unused bits must be zero.
 | Form | Bits 8 to 11 | Bits 12 to 15 | Bits 16 to 31 |
 | --- | --- | --- | --- |
 | Two registers | First | Second | Zero |
-| Direct read or write | Data register | Low 4 bits of address | High 13 bits of address, then 3 zero bits |
+| Direct read or write | Data register | Low 4 bits of address | High 16 bits of address |
 | Register-relative read or write | First register | Second register | Signed two’s complement offset |
 | Immediate | Destination | Low 4 bits of immediate | High 16 bits of immediate |
 | PUSH or POP | Register | Zero | Zero |
@@ -592,9 +648,9 @@ Unused bits must be zero.
 MOV uses opcodes 2 and 3 for immediate and register copies, 6 and 7 for
 register-relative reads and writes, and 36 and 37 for direct reads and writes.
 Byte transfers use 38 and 39 for register-relative reads and writes, and 40 and 41 for direct reads and writes.
-Direct operands resolve to 17-bit byte addresses at assembly time. Other binary
+Direct operands resolve to 20-bit byte addresses at assembly time. Other binary
 operations set opcode bit 7 for an immediate. Branches and CALL store their
-17-bit absolute byte target starting at bit 8. See [instructions.rs](src/instructions.rs)
+20-bit absolute byte target starting at bit 8. See [instructions.rs](src/instructions.rs)
 for the opcode mapping. Reassemble programs written for earlier encodings.
 
 ## Building the browser app

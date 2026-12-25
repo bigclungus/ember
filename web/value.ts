@@ -6,7 +6,8 @@ import { displayWord, type Ty } from './types.js';
 const faults: Record<number,string> = {
   2:'Invalid instruction', 3:'Memory access fault', 6:'Stack overflow', 7:'Stack underflow',
   8:'Invalid stack pointer', 9:'Invalid return address', 10:'Division by zero',
-  12:'Halted before producing a value', 13:'Alignment fault'
+  11:'IRET outside an interrupt handler', 12:'Halted before producing a value', 13:'Alignment fault',
+  14:'Invalid software interrupt vector', 15:'Nested software interrupt'
 };
 
 export function evaluate(main:string, files:Map<string,string>, expression:string) {
@@ -14,7 +15,7 @@ export function evaluate(main:string, files:Map<string,string>, expression:strin
   if (build.error) throw build.error;
   const result = build.analysis!.main.variables.find(v=>v.node.text==='<value>')!;
   const cpu = cpuExports(new WebAssembly.Instance(cpuModule));
-  cpu.reset();
+  cpu.configure(build.program!.memoryBytes,build.program!.stackBytes);
   cpu.enable_stack();
   for (const w of build.program!.words) if (!cpu.append(w)) throw Error('Cannot load expression');
   for (const d of build.program!.devices) {
@@ -39,9 +40,7 @@ function el<K extends keyof HTMLElementTagNameMap>(kind:K, text='', cls='') {
   node.textContent = text;
   return node;
 }
-function valid(at:number, bytes:number) {
-  return at>=0 && at+bytes<=MEMORY_BYTES;
-}
+
 function hex(cpu:Cpu, at:number, bytes:number) {
   const raw = Array.from({length:Math.min(16,bytes)},(_,i)=>cpu.memory_byte(at+i).toString(16).padStart(2,'0'));
   return raw.join(' ')+(bytes>16?' …':'');
@@ -51,6 +50,7 @@ function hex(cpu:Cpu, at:number, bytes:number) {
 // and its first field). Only cut cycles on the current typed ancestry.
 export function describe(state:State, type:Ty, at:number) {
   const {cpu,build} = state;
+  const valid = (at:number,bytes:number) => at>=0 && at+bytes <= (build.program?.memoryBytes ?? MEMORY_BYTES);
   if (!valid(at,type.bytes)) return {error:'Outside memory'};
   if (type.bytes && !type.narrow && !type.array && at%4) return {error:'Unaligned address'};
   const word = type.narrow ? cpu.memory_byte(at) : type.bytes>=4 && at%4===0 ? cpu.memory_read(at)>>>0 : 0;

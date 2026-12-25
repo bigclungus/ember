@@ -304,7 +304,7 @@ impl Types {
                 t.bytes = t.bytes.max(bytes);
             }
         }
-        if t.bytes > STACK_BOTTOM {
+        if t.bytes > STACK_TOP {
             return Err(at.err(if t.is("array") {
                 "Array does not fit in memory".into()
             } else {

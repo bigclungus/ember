@@ -20,6 +20,7 @@ export type SymbolInfo = {
 };
 const directives = [
   '@pp:define',
+  '@conf:memory',
   '@conf:stack',
   '@asm:push',
   '@asm:pop',
@@ -34,6 +35,8 @@ const directives = [
 const instructions = Object.keys(ops).map((x) => x.toLowerCase());
 const words = [
   ...keywords,
+  '@!memory',
+  '@!stack',
   'switch',
   'Self',
   'self',

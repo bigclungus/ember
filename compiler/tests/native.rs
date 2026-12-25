@@ -22,7 +22,7 @@ fn run_native_image() {
 }
 
 fn execute(p: ember_asm::Program) -> Cpu {
-    let mut cpu = Cpu::default();
+    let mut cpu = Cpu::configured(p.memory_bytes, p.stack_bytes).unwrap();
     assert!(p.stack_enabled && cpu.enable_stack());
     for (i, word) in p.words.into_iter().enumerate() {
         cpu.memory.write(i as u32 * 4, word).unwrap()
@@ -609,4 +609,175 @@ fn newline_incomplete_declarations_cannot_include() {
         let b = compile(&src, |_| panic!("misplaced include should not load"));
         assert!(b.error.unwrap().reason.contains("top level"), "{prefix}");
     }
+}
+
+#[test]
+fn inline_loop_captures_and_returns_to_lexical_targets() {
+    let source = r#"@!memory(512 KiB)
+@!stack(32 KiB)
+inline fn foreach(count: Uint, action: (Uint) -> ()) {
+  let i = 0
+  while i < count {
+    action(i)
+    i = i + 1
+  }
+}
+fn sum(): Uint {
+  let n = 0
+  foreach(10) {
+    if it == 2 { return@foreach }
+    if it == 6 { return n }
+    n = n + it
+  }
+  999
+}
+fn main() { *(4000 as *Uint) = sum(); }"#;
+    let b = compile(source, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let asm = b.assembly.unwrap();
+    assert!(
+        !asm.contains("call fn_foreach") && !asm.contains("__lambda_") && !asm.contains("__invoke")
+    );
+    let p = b.program.unwrap();
+    assert_eq!((p.memory_bytes, p.stack_bytes), (524288, 32768));
+    assert_eq!(execute(p).memory.read(4000).unwrap(), 13);
+}
+
+#[test]
+fn inline_forwarding_and_pointers() {
+    let src = r#"
+        static count:Uint=0;
+        fn next():Uint { count=count+1; count }
+        inline fn twice(x:Uint):Uint=x+x;
+        inline fn apply<T>(x:T, action:(T)->T):T=action(x);
+        inline fn forward(x:Uint, action:(Uint)->Uint):Uint=apply(x,action);
+        inline fn store(noinline f:(Uint)->Uint):(Uint)->Uint=f;
+        fn indirect(g:(Uint)->Uint):Uint = apply(5,g);
+        fn main(){
+            let value=10;
+            let result=forward(twice(next())) { it + value };
+            let f=store(twice);
+            *(4000 as *Uint)=result + indirect(f) + count;
+        }"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let asm = b.assembly.unwrap();
+    assert!(asm.contains("fn_twice:") && asm.contains("call __invoke"));
+    assert!(!asm.contains("call fn_twice") && !asm.contains("__lambda_"));
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 23);
+}
+
+#[test]
+fn inline_methods_preserve_captures_and_shadowing() {
+    let src = r#"
+    struct Box<T> { item:T }
+    impl<T> Box<T> {
+        inline fn visit(self,action:(T)->()) {action(self.item);}
+    }
+    inline fn once(body:()->()){body();}
+    fn main(){
+        let b=Box<Uint>{item:7};
+        let sum=0;
+        b.visit {
+           let v=it;
+           once { sum=sum+v; }
+           once { let v=2; sum=sum+v; }
+        }
+        b.visit { sum=sum+it; }
+        *(4000 as *Uint)=sum;
+    }"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 16);
+}
+
+#[test]
+fn inline_asm_rewrites_labels_and_returns() {
+    let src = r#"inline asm fn last(a:Uint,b:Uint,c:Uint,d:Uint):Uint {
+        mov a, [sp + 4]
+        jmp done
+        done: ret
+    }
+    fn main(){*(4000 as *Uint)=last(0,0,0,10)+last(1,1,1,32);}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert!(!b.assembly.unwrap().contains("call fn_last"));
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn inline_diagnostics() {
+    for (src, err) in [
+        (
+            "inline fn bad(f:()->Uint):()->Uint=f; fn main(){}",
+            "cannot escape",
+        ),
+        (
+            "inline fn bad(f:()->Uint){let saved=f;} fn main(){}",
+            "cannot escape",
+        ),
+        ("inline fn bad(noinline f:Uint){} fn main(){}", "noinline"),
+        (
+            "inline fn run(noinline f:()->Uint)=f(); fn main(){let a=1; run {a};}",
+            "cannot capture",
+        ),
+        (
+            "inline fn a(){b();} inline fn b(){a();} fn main(){}",
+            "Recursive inline",
+        ),
+        (
+            "inline fn run(f:()->()){f();} fn main(){run {return@wrong;}}",
+            "return@wrong",
+        ),
+        (
+            "inline fn run(f:()->()){f();} fn main(){loop{run {break;}}}",
+            "outside a loop",
+        ),
+        (
+            "inline fn run(f:()->()){f();} fn store(f:()->()){} inline fn bad(f:()->()){store(f);} fn main(){}",
+            "cannot escape",
+        ),
+    ] {
+        let b = compile(src, |_| None);
+        assert!(
+            b.error.as_ref().is_some_and(|d| d.reason.contains(err)),
+            "{src}: {:?}",
+            b.error
+        );
+    }
+}
+
+#[test]
+fn target_limits_and_layout() {
+    use ember_compiler::{Target, compile_for};
+    let target = Target {
+        memory: Some(8192),
+        stack: Some(1024),
+    };
+    for (src, reason) in [
+        ("@!memory(16 KiB)\nfn main(){}", "target limit"),
+        ("@!stack(2 KiB)\nfn main(){}", "target limit"),
+        (
+            "@!memory(128)\n@!stack(120)\nfn main(){}",
+            "exceeds available memory",
+        ),
+        ("@!stack(8)\nfn main(){let x=1;}", "Frame needs"),
+        ("@!stack(9)\nfn main(){}", "aligned"),
+        ("@!memory(1 KiB)\n@!memory(1 KiB)\nfn main(){}", "Duplicate"),
+        ("fn main(){\n@!stack(8)\n}", "top level"),
+    ] {
+        let b = compile_for(src, |_| None, target);
+        assert!(
+            b.program.is_none() && b.error.as_ref().is_some_and(|e| e.reason.contains(reason)),
+            "{src}: {:?}",
+            b.error
+        );
+    }
+    let p = compile_for("io light:Lamp; fn main(){}", |_| None, target)
+        .program
+        .unwrap();
+    assert_eq!(
+        (p.memory_bytes, p.stack_bytes, p.devices[0].address),
+        (8192, 1024, 7167)
+    );
 }

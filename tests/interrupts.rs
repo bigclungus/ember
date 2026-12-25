@@ -75,3 +75,26 @@ fn encodings_and_invalid_device_handlers() {
     assert!(!c.memory.set_interrupt_handler(10, STACK_TOP));
     assert!(!c.memory.set_interrupt_handler(11, 1));
 }
+
+#[test]
+fn software_interrupts_are_synchronous_and_atomic() {
+    let mut c = cpu();
+    c.pc = 2048;
+    c.memory.write(4 + 255 * 4, 1028).unwrap();
+    let trap = I::SoftwareInterrupt(255);
+    assert_eq!(I::decode(trap.encode().unwrap()), Ok(trap));
+    assert!(I::decode(42 | (1 << 16)).is_err());
+    let mut handler = trap.execute(&c).unwrap();
+    assert_eq!((handler.pc, handler.s, handler.sp), (1028, 0x81, STACK_TOP - 8));
+    assert_eq!(trap.execute(&handler), Err(E::NestedInterrupt));
+    handler.s = 0;
+    handler.a = 42;
+    let next = I::InterruptReturn.execute(&handler).unwrap();
+    assert_eq!((next.pc, next.s, next.sp, next.a), (2052, 0x81, STACK_TOP, 42));
+    c.sp = STACK_BOTTOM + 4;
+    assert_eq!(trap.execute(&c), Err(E::StackOverflow));
+    assert_eq!(I::SoftwareInterrupt(0).execute(&c), Err(E::InvalidVector(0)));
+    let mut bare = Cpu::default();
+    bare.memory.write(4, 12).unwrap();
+    assert_eq!(I::SoftwareInterrupt(0).execute(&bare), Err(E::StackDisabled));
+}

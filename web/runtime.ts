@@ -58,38 +58,76 @@ export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[]
         if (display.textContent !== text) display.textContent = text;
       });
     } else {
-      const form = document.createElement('form');
-      form.className = 'crt-input';
-      const control = document.createElement('input');
-      control.type = 'text';
-      control.className = 'crt-screen';
+      const pad = document.createElement('div');
+      pad.className = 'crt-input crt-screen';
+      // Native editing surface for software keyboards. Never retain an input history.
+      const control = document.createElement('textarea');
       control.autocomplete = 'off';
-      control.maxLength = 1;
-      control.setAttribute('aria-label', `${device.name} input character`);
-      const send = document.createElement('button');
-      send.type = 'submit';
-      send.textContent = 'Send character (empty = Enter)';
+      control.autocapitalize = 'off';
+      control.spellcheck = false;
+      control.setAttribute('autocorrect', 'off');
+      control.setAttribute('aria-label', device.name + ' keyboard. Press Escape to release.');
+      const hint = document.createElement('span');
+      hint.textContent = 'Tap to use keyboard';
       const display = document.createElement('div');
       display.className = 'device-notice';
       const notice = document.createElement('div');
       notice.className = 'device-notice';
       notice.setAttribute('role', 'status');
-      form.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const char = control.value;
-        if (char && !/^[\x20-\x7e]$/.test(char)) {
-          notice.textContent = 'One printable ASCII character only.';
+      function key(byte: number) {
+        if (byte < 1 || byte > 127) {
+          notice.textContent = 'Only ASCII keys are supported.';
           return;
         }
+        notice.textContent = '';
         cpu.text_stage_clear();
-        cpu.text_stage_push(char ? char.charCodeAt(0) : 10);
-        const accepted = cpu.text_submit(device.address);
-        control.value = '';
-        notice.textContent = accepted ? '' : 'Character dropped: input occupied.';
+        cpu.text_stage_push(byte);
+        cpu.text_submit(device.address);
         changed();
+      }
+      const codes: Record<string, number> = {
+        Enter: 10, Tab: 9, Backspace: 8, Delete: 127,
+        ArrowLeft: 28, ArrowRight: 29, ArrowUp: 30, ArrowDown: 31,
+      };
+      control.addEventListener('focus', () => { hint.textContent = 'Keyboard active · Esc to release'; });
+      control.addEventListener('blur', () => {
+        hint.textContent = 'Tap to use keyboard';
+        control.value = '';
       });
-      form.append(control, send);
-      row.append(form, display, notice);
+      control.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          control.blur();
+          return;
+        }
+        if (e.metaKey || e.altKey) return;
+        const code = e.ctrlKey
+          ? (/^[a-z]$/i.test(e.key) ? e.key.toUpperCase().charCodeAt(0) - 64 : undefined)
+          : e.key.length === 1 ? e.key.charCodeAt(0) : codes[e.key];
+        if (code === undefined) return;
+        e.preventDefault();
+        key(code);
+      });
+      control.addEventListener('beforeinput', e => {
+        if (e.isComposing) return;
+        const code = e.inputType === 'deleteContentBackward' ? 8 :
+          e.inputType === 'deleteContentForward' ? 127 :
+          e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph' ? 10 : undefined;
+        if (code !== undefined && e.cancelable) {
+          e.preventDefault();
+          key(code);
+        }
+      });
+      control.addEventListener('input', e => {
+        if ((e as InputEvent).isComposing) return;
+        const value = control.value;
+        control.value = '';
+        if (value) key(value.charCodeAt(value.length - 1));
+      });
+      pad.append(control, hint);
+      row.append(pad, display, notice);
       refreshDevices.push(() => {
         display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
       });
@@ -101,7 +139,7 @@ export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[]
 
 export function loadImage(cpu: Cpu, assembled: Program, build?: Build) {
   const { words } = assembled;
-  cpu.reset();
+  if (!cpu.configure(assembled.memoryBytes, assembled.stackBytes)) throw Error("Invalid target memory layout.");
   if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
   for (const word of words) {
     if (!cpu.append(word)) throw new Error('Could not load program into memory.');
@@ -142,6 +180,8 @@ export function instructionStatus(result: number, cpu: Cpu, length: number, buil
   if (result === 10) {
     return 'Division by zero. EmberCPU state unchanged.';
   }
+  if (result === 14) return 'Invalid software interrupt vector. Check the handler address at 4 + 4 × n.';
+  if (result === 15) return 'Cannot invoke INT inside an interrupt handler.';
   if (result === 11) {
     return 'IRET outside an interrupt handler.';
   }
@@ -218,7 +258,9 @@ export function localRows(cpu: Cpu, snapshot?: Build) {
       (fn) => fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody',
     );
     if (raw) rows.push(raw.node.text + '()    asm fn · arguments in registers / stack');
-    while (f >= STACK_BOTTOM && f <= MEMORY_BYTES - 8) {
+    const top = snapshot?.program?.memoryBytes ?? MEMORY_BYTES;
+    const bottom = top - (snapshot?.program?.stackBytes ?? MEMORY_BYTES - STACK_BOTTOM);
+    while (f >= bottom && f <= top - 8) {
       const fn = functions.find((fn) => fn.frame <= pc && pc < fn.exit);
       if (!fn) break;
       rows.push(fn.node.text + '()    F = ' + f);

@@ -33,7 +33,7 @@ IRET`;
   assert.equal(cpu.pc(), 4);
   assert.equal(cpu.register_a(), 0);
   assert.equal(cpu.register_b(), 0);
-  assert.equal(cpu.register_sp(), 131072);
+  assert.equal(cpu.register_sp(), 1048576);
   cpu.reset();
   assert.equal(cpu.append(cpu.encode(2, 0, 5)), 1);
   assert.equal(cpu.step(), 1);

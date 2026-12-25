@@ -9,6 +9,8 @@ export type Kind = 'TypeAlias' | 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Con
   'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Field' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
   docs?: string;
+  inline?: boolean;
+  noinline?: boolean;
   kind: Kind;
   text: string;
   children: Tree[];
@@ -50,7 +52,7 @@ export function symbolTokens(source: string) {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (pending && /\n[ \t\r]*(?:\n|\/\/\/\/)/.test(source.slice(end, t.start))) pending = undefined;
-    if (t.text === '@' && /^(identifier|keyword)$/.test(tokens[i + 1]?.kind)) {
+    if (t.text === '@' && tokens[i-1]?.text !== 'return' && /^(identifier|keyword)$/.test(tokens[i + 1]?.kind)) {
       pending = t.docs ?? pending;
       i++;
       if (tokens[i + 1]?.text === '(') {
@@ -77,7 +79,7 @@ export function symbolTokens(source: string) {
 export function declarationStart(tokens: Token[], i: number) {
   while (i > 0) {
     const prev = tokens[i - 1];
-    if (prev.text !== 'asm' && prev.text !== 'infix' &&
+    if (prev.text !== 'asm' && prev.text !== 'infix' && prev.text !== 'inline' &&
         (prev.line !== tokens[i].line || !['identifier', 'keyword'].includes(prev.kind))) break;
     i--;
   }

@@ -8,12 +8,28 @@ pub use instructions::*;
 
 pub type Word = u32;
 
-pub const CHUNK_COUNT: usize = 32;
+pub const CHUNK_COUNT: usize = 256;
 pub const WORDS_PER_CHUNK: usize = 1024;
 pub const MEMORY_WORDS: usize = CHUNK_COUNT * WORDS_PER_CHUNK;
 pub const MEMORY_BYTES: usize = MEMORY_WORDS * 4;
 pub const STACK_TOP: Word = MEMORY_BYTES as Word;
-pub const STACK_BOTTOM: Word = STACK_TOP - 4096;
+pub const STACK_BOTTOM: Word = STACK_TOP - 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout { top: Word, bottom: Word }
+impl Default for Layout {
+    fn default() -> Self { Self { top: STACK_TOP, bottom: STACK_BOTTOM } }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pages(Arc<Vec<Option<Arc<Chunk>>>>);
+impl Default for Pages {
+    fn default() -> Self { Self(Arc::new(vec![None; CHUNK_COUNT])) }
+}
+impl std::ops::Deref for Pages {
+    type Target = [Option<Arc<Chunk>>];
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
 
 type Chunk = [Word; WORDS_PER_CHUNK];
 
@@ -21,7 +37,8 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 /// Clones share chunks until a write needs to copy one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
-    chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
+    chunks: Pages,
+    layout: Layout,
     devices: BTreeMap<Word, Device>,
     text: BTreeMap<Word, Option<u8>>,
     stack_enabled: bool,
@@ -38,9 +55,11 @@ pub struct MemoryAccessError {
 }
 
 impl Memory {
-    fn location(address: Word) -> Result<(usize, usize), MemoryAccessError> {
+    pub fn top(&self) -> Word { self.layout.top }
+    pub fn stack_bottom(&self) -> Word { self.layout.bottom }
+    fn location(&self, address: Word) -> Result<(usize, usize), MemoryAccessError> {
         let index = (address / 4) as usize;
-        if index >= MEMORY_WORDS {
+        if address >= self.top() {
             return Err(MemoryAccessError { address });
         }
         Ok((index / WORDS_PER_CHUNK, index % WORDS_PER_CHUNK))
@@ -48,7 +67,7 @@ impl Memory {
 
     /// Map a new zero-initialized device. Loading code must check collisions first.
     pub fn map_device(&mut self, address: Word, device: Device) -> bool {
-        if Self::location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= STACK_BOTTOM) { return false; }
+        if self.location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= self.stack_bottom()) { return false; }
         if matches!(device, Device::TextIn | Device::TextOut) {
             self.text.insert(address, None);
         }
@@ -66,7 +85,7 @@ impl Memory {
     }
 
     pub fn set_interrupt_handler(&mut self, address: Word, handler: Word) -> bool {
-        if !self.stack_enabled || handler >= STACK_TOP || handler & 3 != 0 || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
+        if !self.stack_enabled || handler >= self.top() || handler & 3 != 0 || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
         self.interrupt_handlers.insert(address, handler); true
     }
 
@@ -81,11 +100,10 @@ impl Memory {
         })
     }
 
-    /// Accept one printable character or newline; drop new input while occupied.
+    /// One key latch. An unread key keeps the device interrupt pending until consumed.
     pub fn submit_text(&mut self, address: Word, line: &[u8]) -> bool {
-        if self.device(address) != Some(Device::TextIn) || line.len() != 1 || !(line[0] == 10 || (32..=126).contains(&line[0])) { return false; }
+        if self.device(address) != Some(Device::TextIn) || line.len() != 1 || !(1..=127).contains(&line[0]) { return false; }
         let cell = self.text.get_mut(&address).unwrap();
-        if cell.is_some() { return false; }
         *cell = Some(line[0]);
         true
     }
@@ -98,7 +116,7 @@ impl Memory {
     // Devices occupy one byte each. A word touching any mapped lane faults
     // before any effects, even if the first byte is ordinary RAM.
     fn aligned_ram(&self, address: Word) -> Result<(usize, usize), MemoryAccessError> {
-        let location = Self::location(address)?;
+        let location = self.location(address)?;
         if address & 3 != 0 || self.devices.range(address..address+4).next().is_some() {
             return Err(MemoryAccessError { address });
         }
@@ -118,7 +136,7 @@ impl Memory {
 
     /// Inspect one byte without consuming input.
     pub fn read_byte(&self, address: Word) -> Result<Word, MemoryAccessError> {
-        let (chunk, offset) = Self::location(address)?;
+        let (chunk, offset) = self.location(address)?;
         match self.devices.get(&address) {
             Some(Device::Lamp(_) | Device::TextOut) => return Err(MemoryAccessError { address }),
             Some(Device::Switch(value)) => return Ok(Word::from(*value)),
@@ -140,7 +158,7 @@ impl Memory {
 
     pub fn write_byte(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let value = value & 255;
-        let (chunk, offset) = Self::location(address)?;
+        let (chunk, offset) = self.location(address)?;
         match self.devices.get_mut(&address) {
             Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
             Some(Device::Switch(_) | Device::TextIn) => return Err(MemoryAccessError { address }),
@@ -159,7 +177,7 @@ impl Memory {
 
     fn set_word(&mut self, chunk: usize, offset: usize, value: Word) {
         if value == 0 && self.chunks[chunk].is_none() { return; }
-        let words = self.chunks[chunk].get_or_insert_with(|| Arc::new([0; WORDS_PER_CHUNK]));
+        let words = Arc::make_mut(&mut self.chunks.0)[chunk].get_or_insert_with(|| Arc::new([0; WORDS_PER_CHUNK]));
         Arc::make_mut(words)[offset] = value;
     }
 }
@@ -182,11 +200,18 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// Construct a new machine before loading code or mapping devices.
+    pub fn configured(memory: Word, stack: Word) -> Option<Self> {
+        if memory > STACK_TOP || stack < 8 || stack >= memory || (memory | stack) & 3 != 0 { return None; }
+        let mut cpu = Self::default();
+        cpu.memory.layout = Layout { top: memory, bottom: memory - stack };
+        Some(cpu)
+    }
     /// Enable an empty stack only if no devices occupy its reserved addresses.
     pub fn enable_stack(&mut self) -> bool {
-        if self.memory.stack_enabled || self.memory.devices.range(STACK_BOTTOM..).next().is_some() { return false; }
+        if self.memory.stack_enabled || self.memory.devices.range(self.memory.stack_bottom()..).next().is_some() { return false; }
         self.memory.stack_enabled = true;
-        self.sp = STACK_TOP;
+        self.sp = self.memory.top();
         true
     }
 
@@ -196,19 +221,25 @@ impl Cpu {
     pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
         if self.halted || self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
         let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
+        let mut next = self.enter_interrupt(handler, self.pc)?;
+        next.memory.pending_switches.remove(&address);
+        *self = next;
+        Ok(true)
+    }
+
+    fn enter_interrupt(&self, handler: Word, resume: Word) -> Result<Self, InstructionExecutionError> {
+        if self.in_interrupt { return Err(InstructionExecutionError::NestedInterrupt); }
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
-        if self.sp & 3 != 0 || !(STACK_BOTTOM..=STACK_TOP).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
-        if self.sp < STACK_BOTTOM + 8 { return Err(InstructionExecutionError::StackOverflow); }
+        if self.sp & 3 != 0 || !(self.memory.stack_bottom()..=self.memory.top()).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
+        if self.sp < self.memory.stack_bottom() + 8 { return Err(InstructionExecutionError::StackOverflow); }
         let mut next = self.clone();
-        next.memory.write(next.sp - 4, self.pc).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.memory.write(next.sp - 4, resume).map_err(InstructionExecutionError::MemoryAccess)?;
         next.memory.write(next.sp - 8, self.s).map_err(InstructionExecutionError::MemoryAccess)?;
         next.sp -= 8;
         next.s &= !INTERRUPT_FLAG;
         next.pc = handler;
         next.in_interrupt = true;
-        next.memory.pending_switches.remove(&address);
-        *self = next;
-        Ok(true)
+        Ok(next)
     }
 }
 
@@ -222,6 +253,8 @@ pub enum InstructionExecutionError {
     InvalidStackPointer(Word),
     InvalidReturnAddress(Word),
     NotInInterrupt,
+    InvalidVector(u8),
+    NestedInterrupt,
     /// Division by zero leaves the CPU state unchanged.
     DivisionByZero,
 }
@@ -331,6 +364,7 @@ pub fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Wo
     if op > 255 || dst > 15 || (!matches!(op, 6 | 7 | 38 | 39) && offset != 0) { return 0; }
     let word = match op {
         9..=11 | 15 | 20 | 32..=35 if dst == 0 && operand < MEMORY_BYTES as Word => op | operand << 8,
+        42 if dst == 0 && operand <= 255 => op | operand << 8,
         36 | 37 | 40 | 41 if operand < MEMORY_BYTES as Word => op | dst << 8 | operand << 12,
         2 | 128..=255 if operand < (1 << 20) => op | dst << 8 | operand << 12,
         3..=8 | 12..=14 | 22..=27 | 38 | 39 if operand < 16 && i16::try_from(offset).is_ok() =>

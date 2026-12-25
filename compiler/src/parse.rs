@@ -161,10 +161,10 @@ impl Parser<'_> {
     fn count(&mut self) -> Result<u32> {
         let t = self.peek();
         let n = number(&t.text).unwrap_or(0);
-        if t.kind != "number" || n == 0 || n > STACK_BOTTOM {
+        if t.kind != "number" || n == 0 || n > STACK_TOP {
             return Err(t
                 .span
-                .err(format!("Array length must be 1 through {STACK_BOTTOM}")));
+                .err(format!("Array length must be 1 through {STACK_TOP}")));
         }
         self.i += 1;
         Ok(n)
@@ -491,11 +491,35 @@ impl Parser<'_> {
         Ok(owner)
     }
 
-    fn function(&mut self, at: Span, infix: bool, raw: bool, name: String) -> Result<Id> {
+    fn modifiers(&mut self) -> Result<(bool, bool, bool)> {
+        let (mut inline, mut infix) = (false, false);
+        while matches!(self.text(), "inline" | "infix") {
+            let t = self.next();
+            let flag = if t.text == "inline" {
+                &mut inline
+            } else {
+                &mut infix
+            };
+            if *flag {
+                return Err(t.span.err(format!("Duplicate {}", t.text)));
+            }
+            *flag = true;
+        }
+        Ok((inline, infix, self.eat("asm")))
+    }
+    fn function(
+        &mut self,
+        at: Span,
+        inline: bool,
+        infix: bool,
+        raw: bool,
+        name: String,
+    ) -> Result<Id> {
         let mut args = vec![];
         self.need("(")?;
         while self.text() != ")" {
             let at = self.at();
+            let noinline = self.eat("noinline");
             let param = self.name()?;
             let ty = if param == "self" && self.owner.is_some() {
                 if !args.is_empty() || self.text() == ":" {
@@ -506,7 +530,13 @@ impl Parser<'_> {
                 self.need(":")?;
                 self.ty()?
             };
+            if noinline && (!inline || !self.b.types[&ty].is("function")) {
+                return Err(
+                    at.err("noinline requires a function pointer parameter of an inline function")
+                );
+            }
             let arg = self.node(at, "Parameter", param, vec![]);
+            self.b.nodes[arg].noinline = noinline;
             args.push(self.declare(arg, ty));
             if !self.eat(",") {
                 break;
@@ -557,6 +587,7 @@ impl Parser<'_> {
         }
         args.push(body);
         let n = self.node(at, "Function", name, args);
+        self.b.nodes[n].inline = inline;
         self.b.nodes[n].owner = self.owner.clone().unwrap_or_default();
         if infix {
             self.b.nodes[n].form = "infix";
@@ -745,15 +776,13 @@ impl Parser<'_> {
             self.need("{")?;
             while !self.eat("}") {
                 let loc = self.at();
-                let infix = self.eat("infix");
-                let raw = self.eat("asm");
+                let (inline, infix, raw) = self.modifiers()?;
                 self.need("fn")?;
                 let name = format!("{base}::{}", self.name()?);
-                decls.push(self.function(loc, infix, raw, name)?);
+                decls.push(self.function(loc, inline, infix, raw, name)?);
             }
         } else {
-            let infix = self.eat("infix");
-            let raw = self.eat("asm");
+            let (inline, infix, raw) = self.modifiers()?;
             self.need("fn")?;
             let name = if self.text() == "<"
                 || self.records.contains(self.peek().path())
@@ -789,7 +818,7 @@ impl Parser<'_> {
                 self.parameters()?;
                 name
             };
-            decls.push(self.function(at, infix, raw, name)?);
+            decls.push(self.function(at, inline, infix, raw, name)?);
         }
 
         Ok(())
@@ -817,7 +846,7 @@ impl Parser<'_> {
                 {
                     break;
                 }
-                "fn" | "struct" | "enum" | "static" | "typealias" | "impl" | "infix"
+                "fn" | "struct" | "enum" | "static" | "typealias" | "impl" | "inline" | "infix"
                     if item && braces == 0 && self.i > start =>
                 {
                     break;
@@ -884,13 +913,18 @@ impl Parser<'_> {
             let n = self.node(start, "Let", id, vec![x]);
             self.declare(n, ty)
         } else if self.eat("return") {
+            let label = if !self.newline() && self.eat("@") {
+                self.name()?
+            } else {
+                String::new()
+            };
             let args = if self.at_end() {
                 vec![]
             } else {
                 vec![self.expr(1)?]
             };
             self.terminator()?;
-            self.node(start, "Return", "", args)
+            self.node(start, "Return", label, args)
         } else if matches!(self.text(), "break" | "continue") {
             let kind = if self.next().text == "break" {
                 "Break"

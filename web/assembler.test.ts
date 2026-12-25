@@ -7,7 +7,7 @@ test('numeric literals and address forms, with bounds', () => {
   assert.deepEqual(parse('#0B1000\n@asm:data 0XfF\nmov a, 0b0011\njmp 0x10'), [0, 0, 255, 2 | (3 << 12), 9 | (16 << 8)]);
   assert.deepEqual(parse('@asm:data 0xffffffff, 0B101, 123'), [0xffffffff, 5, 123]);
   assert.deepEqual(parse('@asm:address 8\nnop'), [0, 0, 1]);
-  for (const s of ['@asm:data 0b102', '@asm:data 0x', '@asm:data 4294967296', 'mov a, 0x400000', '#0x20000', 'jmp 131072', '#target', '# 4', '@asm:address target', 'word 123']) assert.throws(() => parse(s), /Line 1/);
+  for (const s of ['@asm:data 0b102', '@asm:data 0x', '@asm:data 4294967296', 'mov a, 0x400000', '#0x100000', 'jmp 1048576', '#target', '# 4', '@asm:address target', 'word 123']) assert.throws(() => parse(s), /Line 1/);
 });
 
 test('labels, aliases and case insensitive references', () => {
@@ -56,27 +56,27 @@ test('device definitions, forward aliases, cycles, collisions and limits', () =>
   for (const s of [
     '@io:lamp x, x', '@io:lamp x, y\n@io:switch y, x', '@io:lamp x, missing',
     '@io:lamp x, 4\n@io:switch y, 4', '@io:lamp x, 0\nnop', '@io:lamp x, 2\n@asm:data "abc"',
-    '@io:lamp x, 3\nX: nop', 'nop\n@io:switch x, 5', '@io:lamp x, #5', '@io:lamp 1x, 5', '@io:lamp x, 131072'
+    '@io:lamp x, 3\nX: nop', 'nop\n@io:switch x, 5', '@io:lamp x, #5', '@io:lamp 1x, 5', '@io:lamp x, 1048576'
   ]) assert.throws(() => assemble(s), /Line/);
   assert.doesNotThrow(() => assemble('@io:lamp x, 3\n#4\nnop'));
 });
 
 test('multiword end of memory and address gutter', () => {
   const addresses: LineAddresses = [];
-  assert.equal(parse('#131064\n@asm:data "ab"', addresses).length, 32768);
-  assert.deepEqual(addresses[1], {start:131064, end:131068});
-  assert.throws(() => parse('#131068\n@asm:data "ab"'), /Line 2/);
+  assert.equal(parse('#1048568\n@asm:data "ab"', addresses).length, 262144);
+  assert.deepEqual(addresses[1], {start:1048568, end:1048572});
+  assert.throws(() => parse('#1048572\n@asm:data "ab"'), /Line 2/);
 });
 
 test('stack placement, collisions and operand forms', () => {
-  const result = assemble('@io:lamp light, 126975\n@conf:stack\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072');
+  const result = assemble('@io:lamp light, 983039\n@conf:stack\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072');
   assert.equal(result.stackEnabled, true);
   assert.equal(result.words.length, 5);
-  assert.deepEqual(result.devices, [{kind:'lamp', name:'light', address:126975}]);
+  assert.deepEqual(result.devices, [{kind:'lamp', name:'light', address:983039}]);
   assert.equal(assemble('nop').stackEnabled, false);
-  for (const source of ['@conf:stack 1', '@conf:stack\n@conf:stack', 'x:\n@conf:stack', '@asm:address 0\n@conf:stack', '@conf:stack\n@io:lamp x, 1', '@io:lamp x, 126976\n@conf:stack', '@conf:stack\n#126976\nnop', '@conf:stack\n#126972\n@asm:data 1,2', '@conf:stack\n#126976\nx:', 'push', 'pop a,b', 'ret a', 'call 131072']) assert.throws(() => assemble(source), /Line/);
-  assert.equal(assemble('@conf:stack\n#126972\nnop').words.length, 31744);
-  assert.equal(assemble('#131068\nnop').words.length, 32768);
+  for (const source of ['@conf:stack 1', '@conf:stack\n@conf:stack', 'x:\n@conf:stack', '@asm:address 0\n@conf:stack', '@conf:stack\n@io:lamp x, 1', '@io:lamp x, 983040\n@conf:stack', '@conf:stack\n#983040\nnop', '@conf:stack\n#983036\n@asm:data 1,2', '@conf:stack\n#983040\nx:', 'push', 'pop a,b', 'ret a', 'call 1048576']) assert.throws(() => assemble(source), /Line/);
+  assert.equal(assemble('@conf:stack\n#983036\nnop').words.length, 245760);
+  assert.equal(assemble('#1048572\nnop').words.length, 262144);
 });
 
 test('nested textual defines respect quotes, comments, bare labels, commas and use sites', () => {
@@ -118,9 +118,9 @@ after: jmp first + 12
   assert.deepEqual(parse('#4 + 8\nnop'), [0,0,0,1]);
   for (const bad of [
     '@asm:address future\nfuture: nop', '@asm:data 0 - 1', 'mov a, 2 +',
-    'jmp 131071 + 1', 'mov a, 1 2', 'mov a, 1 - -1', '@asm:data 2*2',
+    'jmp 1048575 + 1', 'mov a, 1 2', 'mov a, 1 - -1', '@asm:data 2*2',
     '@io:lamp x, y + 1\n@io:lamp y, x - 1', '@io:lamp x, 1\n@asm:push a,b',
-    '@conf:stack\n#126972\n@asm:pop a,b', '@asm:push', '@asm:pop a, 1',
+    '@conf:stack\n#983036\n@asm:pop a,b', '@asm:push', '@asm:pop a, 1',
     'push a,b', 'pop a,b', 'movi a, 0', 'load a, b', 'store a, b', '@asm:stack',
     'addi a, 1', 'mov [a], [b]', 'mov [a], 1', 'mov a, [b+c]', 'mov a, b + 1',
     'mov a, 1048576', 'mov a, [b + 20012312371289]', 'mov [sp - 32769], a',

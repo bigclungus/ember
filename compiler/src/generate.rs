@@ -1,4 +1,5 @@
 use super::*;
+use crate::inline::{Dispatch, Plan};
 use ember_asm::{arguments, branch, code, reg, tokenize};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -16,6 +17,8 @@ struct Generator<'a> {
     div: bool,
     indirect: bool,
     variables: Vec<Id>,
+    plan: Plan,
+    context: usize,
 }
 macro_rules! emit{($s:expr,$i:expr,$($row:expr),+ $(,)?)=>{{$( $s.emit($i,$row); )+}}}
 pub fn generate(b: &mut Build) -> Result<String> {
@@ -33,6 +36,8 @@ pub fn generate(b: &mut Build) -> Result<String> {
         div: false,
         indirect: false,
         variables: vec![],
+        plan: Plan::default(),
+        context: 0,
     };
     let r = g.program().map(|_| g.output.join("\n"));
     b.analysis = Some(a);
@@ -101,6 +106,15 @@ impl Generator<'_> {
         );
     }
     fn program(&mut self) -> Result<()> {
+        if self.b.memory_bytes != ember_cpu::STACK_TOP || self.b.stack_bytes != 65536 {
+            self.emit(
+                self.a.functions[self.a.entry_name()].node,
+                format!(
+                    "@conf:memory {}, {}",
+                    self.b.memory_bytes, self.b.stack_bytes
+                ),
+            );
+        }
         let mut wrappers = Map::new();
         for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
             let p = &self.a.ports[&name];
@@ -154,12 +168,30 @@ impl Generator<'_> {
                 format!("; end interrupt wrapper for {target}")
             );
         }
-        for name in self.a.functions.keys().cloned().collect::<Vec<_>>() {
-            let f = self.a.functions[&name].clone();
+        let original = self.a.functions.clone();
+        for (name, f) in &original {
+            if !self.a.standalone.contains(&f.node) {
+                if self.b.nodes[self.b.nodes[f.node].last()].kind == "AsmBody" {
+                    self.embedded(
+                        self.b.nodes[f.node].last(),
+                        true,
+                        self.b.nodes[f.node].declared == "!",
+                    )?;
+                }
+                continue;
+            }
+            self.plan = Plan::build(self.b, self.a, &original, f)?;
+            let name = name.clone();
             let id = f.node;
             let body = self.b.nodes[id].last();
-            self.variables = f.variables;
+            self.context = 0;
+            self.variables = f.variables.clone();
+            self.a.functions[&name].slots = self.plan.slots;
+            self.a.functions[&name]
+                .variables
+                .extend_from_slice(&self.plan.locals);
             self.exit = self.label();
+            self.plan.frames[0].exit = self.exit.clone();
             self.a.functions[&name].entry = self.pc;
             self.function_header(id);
             self.emit(id, format!("{}:", f.label));
@@ -202,7 +234,7 @@ impl Generator<'_> {
                 word += size;
                 self.a.variables[&v].from = self.pc;
             }
-            self.reserve(id, f.slots - word);
+            self.reserve(id, self.plan.slots - word);
             self.visit(body)?;
             self.emit(id, format!("{}:", self.exit));
             let ret = self.b.types[&self.b.nodes[id].declared].clone();
@@ -243,6 +275,7 @@ impl Generator<'_> {
         if runtime {
             self.emit(main, "; end runtime helpers");
         }
+        self.fit(main)?;
         for (id, name) in self.a.literals.clone() {
             self.append(id, &name, self.ascii(id), true)?
         }
@@ -263,6 +296,12 @@ impl Generator<'_> {
         }
         Ok(())
     }
+    fn fit(&self, id: Id) -> Result<()> {
+        if self.pc > self.a.limit {
+            return Err(self.b.nodes[id].span.err(format!("Program exceeds available memory by {} bytes. Code and data need {} bytes, {} available after reserving {} bytes for stack and {} for I/O and alignment ({} total).", self.pc-self.a.limit,self.pc,self.a.limit,self.b.stack_bytes,self.b.memory_bytes-self.b.stack_bytes-self.a.limit,self.b.memory_bytes)));
+        }
+        Ok(())
+    }
     fn append(&mut self, id: Id, name: &str, mut values: Vec<String>, packed: bool) -> Result<()> {
         if packed {
             while !values.len().is_multiple_of(4) {
@@ -270,11 +309,7 @@ impl Generator<'_> {
             }
         }
         self.pc += values.len() as u32 * if packed { 1 } else { 4 };
-        if self.pc > self.a.limit {
-            return Err(self.b.nodes[id]
-                .span
-                .err("Static data would overlap IO or stack"));
-        }
+        self.fit(id)?;
         self.emit(id, format!("{name}:"));
         let op = if packed { "byte" } else { "data" };
         for chunk in values.chunks(64) {
@@ -411,6 +446,9 @@ impl Generator<'_> {
         self.depth -= 1
     }
     fn local(&mut self, id: Id, offset: i32, r: &str) {
+        self.frame_address(id, offset + self.plan.frames[self.context].base, r)
+    }
+    fn frame_address(&mut self, id: Id, offset: i32, r: &str) {
         emit!(
             self,
             id,
@@ -519,7 +557,13 @@ impl Generator<'_> {
         match n.kind {
             "Name" => {
                 if let Some(i) = self.a.bindings.get(&id) {
-                    self.local(id, self.a.variables[i].offset, "a")
+                    let var = self.plan.binding(self.context, *i);
+                    if var != *i {
+                        // Preserve a source reference for each expansion's live variable.
+                        self.a.bindings.insert(self.b.nodes.len(), var);
+                        self.b.nodes.push(n);
+                    }
+                    self.frame_address(id, self.a.variables[&var].offset, "a")
                 } else {
                     let name = self
                         .ports
@@ -578,12 +622,92 @@ impl Generator<'_> {
         }
         Ok(())
     }
+    fn receiver(&mut self, id: Id, callee: Id, base: Id) -> Result<()> {
+        match self.a.borrowed.get(&callee).copied() {
+            None => self.visit(base)?,
+            Some(None) => self.address(base)?,
+            Some(Some(slot)) => {
+                self.visit(base)?;
+                self.local(id, slot, "c");
+                self.store(id, &self.ty(base));
+                self.local(id, slot, "a");
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_call(
+        &mut self,
+        id: Id,
+        child: usize,
+        callee: Id,
+        receiver: Option<Id>,
+        args: &[Id],
+    ) -> Result<()> {
+        let def = self.b.nodes[self.plan.frames[child].function].clone();
+        let (body, params) = def.children.split_last().unwrap();
+        // Evaluate arguments once, left to right, in the caller. Known
+        // callbacks have no runtime representation or evaluation effects.
+        for (i, &param) in params.iter().enumerate() {
+            if self.plan.frames[child].skip(param) {
+                continue;
+            }
+            if i == 0
+                && let Some(base) = receiver
+            {
+                self.receiver(id, callee, base)?;
+            } else {
+                self.visit(args[i - receiver.is_some() as usize])?;
+            }
+            let slot = self.plan.binding(child, param);
+            self.frame_address(id, self.a.variables[&slot].offset, "c");
+            self.store(id, &self.ty(param));
+        }
+        let exit = self.label();
+        self.plan.frames[child].exit = exit.clone();
+        self.plan.frames[child].depth = self.depth;
+        let parent = std::mem::replace(&mut self.context, child);
+        let vars: Vec<_> = self.plan.frames[child]
+            .variables
+            .values()
+            .copied()
+            .collect();
+        let outer = std::mem::replace(&mut self.variables, vars);
+        for &param in params {
+            if !self.plan.frames[child].skip(param) {
+                let slot = self.plan.binding(child, param);
+                self.a.variables[&slot].from = self.pc;
+            }
+        }
+        self.emit(id, format!("; inline {}", def.text));
+        self.visit(*body)?;
+        self.emit(id, format!("{exit}:"));
+        for var in &self.variables {
+            let bind = &mut self.a.variables[var];
+            if bind.until == 0 {
+                bind.until = self.pc
+            }
+        }
+        self.variables = outer;
+        self.context = parent;
+        let t = self.ty(id);
+        if t.agg() {
+            let slot = self.a.temps[&id];
+            self.local(id, slot, "c");
+            self.store(id, &t);
+            self.local(id, slot, "a");
+        }
+        Ok(())
+    }
+
     fn call(&mut self, id: Id) -> Result<()> {
         let n = self.b.nodes[id].clone();
         let callee = n.x();
         let target = &self.b.nodes[callee];
         let receiver = self.a.receivers.get(&callee).copied();
-        let direct = target.kind == "Lambda"
+        let dispatch = self.plan.frames[self.context].calls.get(&id).copied();
+        let direct = dispatch.is_some()
+            || target.kind == "Lambda"
             || receiver.is_some()
             || target.kind == "Name"
                 && !self.a.bindings.contains_key(&callee)
@@ -594,6 +718,9 @@ impl Generator<'_> {
             1
         };
         let args = &n.children[first..];
+        if let Some(Dispatch::Inline(child)) = dispatch {
+            return self.expand_call(id, child, callee, receiver, args);
+        }
         let count = receiver.is_some() as u32 + args.iter().map(|&c| self.ty(c).size).sum::<u32>();
         let returning = self.ty(id).agg();
         if !direct {
@@ -609,16 +736,7 @@ impl Generator<'_> {
         self.depth += count as i32;
         let mut i = 0;
         if let Some(base) = receiver {
-            match self.a.borrowed.get(&callee).copied() {
-                None => self.visit(base)?,
-                Some(None) => self.address(base)?,
-                Some(Some(slot)) => {
-                    self.visit(base)?;
-                    self.local(id, slot, "c");
-                    self.store(id, &self.ty(base));
-                    self.local(id, slot, "a");
-                }
-            }
+            self.receiver(id, callee, base)?;
             self.emit(id, "mov [sp], a");
             i = 1;
         }
@@ -648,12 +766,53 @@ impl Generator<'_> {
         for r in ["a", "b", "c"].into_iter().take(count as usize) {
             self.pop(id, r)
         }
-        let label = if direct {
-            self.named(callee)
-        } else {
-            "__invoke".into()
-        };
-        self.emit(id, format!("call {label}"));
+        match dispatch {
+            Some(Dispatch::Assembly(def)) => {
+                let body = self.b.nodes[def].last();
+                let (rows, _) = self.embedded(body, true, self.b.nodes[def].declared == "!")?;
+                // Preserve the raw ABI, including the position of spilled
+                // arguments relative to the return word, without a CALL.
+                let done = self.label();
+                let uses_sp = rows.iter().any(|(_, row)| {
+                    row.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|s| s.eq_ignore_ascii_case("sp"))
+                });
+                if uses_sp {
+                    emit!(
+                        self,
+                        id,
+                        "push d",
+                        "push d",
+                        format!("mov d, {done}"),
+                        "mov [sp + 4], d",
+                        "pop d"
+                    );
+                }
+                for (at, row) in rows {
+                    if row == "ret" {
+                        self.emit(at, format!("jmp {done}"))
+                    } else {
+                        self.emit(at, row)
+                    }
+                }
+                self.emit(id, format!("{done}:"));
+                if uses_sp {
+                    self.emit(id, "add sp, 4");
+                }
+            }
+            Some(Dispatch::Direct(def)) => {
+                let label = &self.a.functions[&self.b.nodes[def].text].label;
+                self.emit(id, format!("call {label}"));
+            }
+            _ => {
+                let label = if direct {
+                    self.named(callee)
+                } else {
+                    "__invoke".into()
+                };
+                self.emit(id, format!("call {label}"));
+            }
+        }
         if count > 3 {
             self.emit(id, format!("add sp, {}", (count - 3) * 4));
             self.depth -= count as i32 - 3
@@ -668,9 +827,7 @@ impl Generator<'_> {
         Ok(())
     }
     fn visit(&mut self, id: Id) -> Result<()> {
-        if self.pc > STACK_BOTTOM {
-            return Err(self.b.nodes[id].span.err("Program exceeds memory"));
-        }
+        self.fit(id)?;
         let n = self.b.nodes[id].clone();
         let (x, y, z) = (n.x(), n.y(), n.z());
         let op = n.text.as_str();
@@ -819,9 +976,10 @@ impl Generator<'_> {
                     if let Some(&tag) = self.a.tags.get(&aid) {
                         emit!(self, aid, format!("cmp a, {tag}"), format!("jne {next}"))
                     }
-                    self.a.variables[&arm.x()].from = self.pc;
+                    let bind = self.plan.binding(self.context, arm.x());
+                    self.a.variables[&bind].from = self.pc;
                     self.visit(arm.y())?;
-                    self.a.variables[&arm.x()].until = self.pc;
+                    self.a.variables[&bind].until = self.pc;
                     emit!(self, aid, format!("jmp {end}"), format!("{next}:"));
                 }
                 if self.b.nodes[n.last()].text != "_" {
@@ -867,10 +1025,14 @@ impl Generator<'_> {
                     self.local(id, offset, "c");
                     self.store(id, &t)
                 }
-                if let Some(old) = self.a.variables[&id].previous {
+                if let Some(old) = self.a.variables[&id].previous
+                    && !self.plan.frames[self.context].skip(old)
+                {
+                    let old = self.plan.binding(self.context, old);
                     self.a.variables[&old].until = self.pc
                 }
-                self.a.variables[&id].from = self.pc;
+                let var = self.plan.binding(self.context, id);
+                self.a.variables[&var].from = self.pc;
             }
             "Assign" => {
                 self.address(x)?;
@@ -883,7 +1045,19 @@ impl Generator<'_> {
                 if x != 0 {
                     self.visit(x)?
                 }
-                out!(format!("jmp {}", self.exit))
+                let target = self.a.returns[&id];
+                let mut ctx = self.context;
+                while self.plan.frames[ctx].function != target {
+                    ctx = self.plan.frames[ctx].lexical.ok_or_else(|| {
+                        n.span
+                            .err("Return cannot cross a function pointer boundary")
+                    })?;
+                }
+                let depth = self.plan.frames[ctx].depth;
+                if self.depth > depth && ctx != 0 {
+                    out!(format!("add sp, {}", (self.depth - depth) * 4))
+                }
+                out!(format!("jmp {}", self.plan.frames[ctx].exit))
             }
             "Call" => {
                 if let Some(reason) = self.a.panics.get(&id).cloned() {
@@ -1087,7 +1261,7 @@ impl Generator<'_> {
                 return Err(n.span.err(format!("{op} is not allowed in this asm body")));
             }
             for args in sets {
-                if !branch(op) && !matches!(op, "PUSH" | "CMP") && !args.is_empty() {
+                if !branch(op) && !matches!(op, "PUSH" | "CMP" | "INT") && !args.is_empty() {
                     let dst = args[0].to_ascii_uppercase();
                     if dst == "PC" || !raw && matches!(dst.as_str(), "SP" | "F") {
                         return Err(n.span.err(format!("Cannot write {dst} in this asm body")));

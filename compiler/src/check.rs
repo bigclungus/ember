@@ -4,6 +4,12 @@ mod methods;
 #[derive(Default, Serialize, Debug)]
 pub struct Analysis {
     pub functions: Map<String, Function>,
+    #[serde(skip)]
+    pub(crate) standalone: Set<Id>,
+    #[serde(skip)]
+    pub(crate) inline_inputs: Map<Id, String>,
+    #[serde(skip)]
+    pub(crate) returns: Map<Id, Id>,
     pub templates: Map<String, Id>,
     pub records: Map<String, Id>,
     pub ports: Map<String, Port>,
@@ -49,7 +55,7 @@ pub struct Function {
     pub exit: u32,
     pub end: u32,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub struct Binding {
     pub node: Id,
     pub ty: String,
@@ -75,6 +81,7 @@ struct Checker<'a> {
     methods: Map<String, Vec<Id>>,
     env: Vec<Map<String, Id>>,
     boundary: usize,
+    lambda_parents: Map<Id, Id>,
     loops: Vec<bool>,
     static_init: bool,
     current: String,
@@ -91,6 +98,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         methods: Map::new(),
         env: vec![],
         boundary: 0,
+        lambda_parents: Map::new(),
         loops: vec![],
         static_init: false,
         current: String::new(),
@@ -140,7 +148,7 @@ impl Checker<'_> {
         }
     }
     fn register_all(&mut self, root: Id) -> Result<()> {
-        let mut addr = STACK_BOTTOM;
+        let mut addr = self.b.memory_bytes - self.b.stack_bytes;
         let mut names = Set::<String>::new();
         for id in self.b.nodes[root].children.clone() {
             let n = self.b.nodes[id].clone();
@@ -483,8 +491,9 @@ impl Checker<'_> {
     fn reserve(&mut self, id: Id, ty: &str) -> Result<i32> {
         let f = &mut self.a.functions[&self.current];
         f.slots += self.b.types[ty].size;
-        if f.slots > 1022 {
-            return Err(self.err(id, "Frame exceeds the 1024-word stack"));
+        if f.slots > self.b.stack_bytes / 4 - 2 {
+            let required = (f.slots + 2) * 4;
+            return Err(self.err(id, format!("Frame needs {required} bytes including saved F and return PC, stack has {} bytes",self.b.stack_bytes)));
         }
         Ok(-(f.slots as i32) * 4)
     }
@@ -601,6 +610,31 @@ impl Checker<'_> {
     }
     // A noncapturing lambda is a function with its own stack frame. Check
     // it immediately, since the surrounding expression may need its result.
+    // Mark literal callbacks before generic inference can visit their bodies.
+    fn mark_callbacks(&mut self, def: Id, args: &[Id], skip: usize) {
+        let f = &self.b.nodes[def];
+        if !f.inline || self.b.nodes[f.last()].kind == "AsmBody" {
+            return;
+        }
+        let label = f
+            .text
+            .rsplit("::")
+            .next()
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap();
+        for (&param, &arg) in f.children[..f.children.len() - 1]
+            .iter()
+            .skip(skip)
+            .zip(args)
+        {
+            let p = &self.b.nodes[param];
+            if !p.noinline && self.b.types[&p.declared].is("function") {
+                self.a.inline_inputs.insert(arg, label.to_string());
+            }
+        }
+    }
     fn lambda(&mut self, id: Id, hint: &Ty) -> Result<String> {
         // A generic callback may have concrete inputs but an unknown
         // result. Infer that result from the body just like a free lambda.
@@ -687,7 +721,14 @@ impl Checker<'_> {
         let outer = std::mem::replace(&mut self.current, name.clone());
         let loops = std::mem::take(&mut self.loops);
         let was_static = std::mem::take(&mut self.static_init);
-        let boundary = std::mem::replace(&mut self.boundary, self.env.len());
+        let boundary = self.boundary;
+        let frames = self.env.len();
+        if self.a.inline_inputs.contains_key(&id) {
+            self.lambda_parents
+                .insert(id, self.a.functions[&outer].node);
+        } else {
+            self.boundary = frames;
+        }
         self.env.push(Map::new());
         let checked = (|| -> Result<String> {
             for (&p, ty) in params.iter().zip(&args) {
@@ -705,7 +746,7 @@ impl Checker<'_> {
 
             Ok(ret)
         })();
-        self.env.truncate(self.boundary);
+        self.env.truncate(frames);
         self.boundary = boundary;
         self.static_init = was_static;
         self.loops = loops;
@@ -756,7 +797,7 @@ impl Checker<'_> {
             && self.env[..self.boundary].iter().any(|e| e.contains_key(op))
         {
             return Err(n.span.err(format!(
-                "Lambda cannot capture local {op}. Pass it as a parameter instead"
+                "Lambda cannot capture local {op}. Only a lambda passed directly to an inline callback can capture. Pass {op} explicitly for a stored or noinline callback"
             )));
         }
         if self.static_init
@@ -946,9 +987,26 @@ impl Checker<'_> {
                 }
             }
             "Return" => {
-                let ret = self.b.nodes[self.a.functions[&self.current].node]
-                    .declared
-                    .clone();
+                let mut target = self.a.functions[&self.current].node;
+                if op.is_empty() {
+                    while let Some(&parent) = self.lambda_parents.get(&target) {
+                        target = parent
+                    }
+                } else {
+                    loop {
+                        if self.a.inline_inputs.get(&target) == Some(&n.text) {
+                            break;
+                        }
+                        let Some(&parent) = self.lambda_parents.get(&target) else {
+                            return Err(n.span.err(format!(
+                                "return@{op} needs an enclosing inline callback passed to {op}"
+                            )));
+                        };
+                        target = parent;
+                    }
+                }
+                self.a.returns.insert(id, target);
+                let ret = self.b.nodes[target].declared.clone();
                 if ret == "!" {
                     return Err(n.span.err("A diverging function cannot return"));
                 }
@@ -958,7 +1016,7 @@ impl Checker<'_> {
                     "()".into()
                 };
                 if ret.is_empty() && t != "!" {
-                    self.b.nodes[self.a.functions[&self.current].node].declared = t;
+                    self.b.nodes[target].declared = t;
                 } else {
                     self.expect(id, &t, &ret)?;
                 }
@@ -1005,6 +1063,15 @@ impl Checker<'_> {
                         }
                     };
                     let implicit = self.a.receivers.contains_key(&x) as usize;
+                    if !self.a.bindings.contains_key(&x)
+                        && (left.kind == "Name" || implicit == 1)
+                        && let Some(def) = self
+                            .a
+                            .functions
+                            .get(self.a.targets.get(&x).unwrap_or(&left.text))
+                    {
+                        self.mark_callbacks(def.node, &n.children[1..], implicit);
+                    }
                     let f = self.b.types[&callee].clone();
                     if !f.is("function") {
                         return Err(left.span.err("Expected a function"));
@@ -1186,7 +1253,7 @@ impl Checker<'_> {
                 } else {
                     n.children.len() as u32
                 };
-                if !value(&elem) || count.saturating_mul(self.b.types[&elem].bytes) > STACK_BOTTOM {
+                if !value(&elem) || count.saturating_mul(self.b.types[&elem].bytes) > STACK_TOP {
                     return Err(n.span.err("Invalid array size"));
                 }
                 for &child in &n.children[1..] {

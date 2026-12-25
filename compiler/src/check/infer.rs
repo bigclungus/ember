@@ -111,6 +111,7 @@ impl Checker<'_> {
             solution.learn(&self.b.types, &f.owner, &self.b.nodes[id].owner, at)?;
         }
         if let Some(args) = call {
+            self.mark_callbacks(template, args, 0);
             if params.len() != args.len() {
                 return Err(at.err(format!("{} expects {} arguments", f.text, params.len())));
             }

@@ -1,7 +1,8 @@
 //! WebAssembly execution session around the EmberCPU library.
 mod toolchain;
 use std::cell::RefCell;
-use ember_cpu::{encode_instruction, Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word, MEMORY_BYTES, STACK_BOTTOM};
+use ember_cpu::{encode_instruction, Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word};
+#[cfg(test)] use ember_cpu::MEMORY_BYTES;
 
 #[derive(Default)]
 struct Session {
@@ -26,7 +27,7 @@ impl Session {
     }
 
     fn append(&mut self, word: Word) -> bool {
-        if self.length >= MEMORY_BYTES || (self.cpu.stack_enabled() && self.length >= STACK_BOTTOM as usize) { return false; }
+        if self.length >= self.cpu.memory.top() as usize || (self.cpu.stack_enabled() && self.length >= self.cpu.memory.stack_bottom() as usize) { return false; }
         self.cpu.memory.write(self.length as Word, word).unwrap();
         self.length += 4;
         true
@@ -59,7 +60,12 @@ impl Session {
                         self.note_word(address);
                     }
                 }
-                if matches!(instruction, EncodedInstruction::Call(_)) {
+                if matches!(instruction, EncodedInstruction::SoftwareInterrupt(_)) {
+                    if next.pc as usize >= self.length { return 14; }
+                    self.note_word(next.sp + 4);
+                    self.note_word(next.sp);
+                }
+                if matches!(instruction, EncodedInstruction::Call(_) | EncodedInstruction::SoftwareInterrupt(_)) {
                     self.caller_sp.push(self.cpu.sp);
                 }
                 while self.caller_sp.last().is_some_and(|&sp| next.sp >= sp) {
@@ -84,6 +90,8 @@ fn error_code(error: InstructionExecutionError) -> u32 {
         InstructionExecutionError::InvalidReturnAddress(_) => 9,
         InstructionExecutionError::DivisionByZero => 10,
         InstructionExecutionError::NotInInterrupt => 11,
+        InstructionExecutionError::InvalidVector(_) => 14,
+        InstructionExecutionError::NestedInterrupt => 15,
     }
 }
 
@@ -98,8 +106,14 @@ pub extern "C" fn valid_instruction(word: Word) -> u32 { u32::from(EncodedInstru
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() { SESSION.with(|s| *s.borrow_mut() = Session::default()); }
 #[unsafe(no_mangle)]
+pub extern "C" fn configure(memory: Word, stack: Word) -> u32 {
+    let Some(cpu) = Cpu::configured(memory, stack) else {return 0};
+    SESSION.with(|s| *s.borrow_mut() = Session { cpu, ..Default::default() });
+    1
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn enable_stack() -> u32 {
-    SESSION.with(|s| { let mut session = s.borrow_mut(); if session.length > STACK_BOTTOM as usize { return 0; } u32::from(session.cpu.enable_stack()) })
+    SESSION.with(|s| { let mut session = s.borrow_mut(); if session.length > session.cpu.memory.stack_bottom() as usize { return 0; } u32::from(session.cpu.enable_stack()) })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borrow_mut().append(word))) }
@@ -167,7 +181,7 @@ pub extern "C" fn text_stage_clear() { SESSION.with(|s| s.borrow_mut().input_sta
 pub extern "C" fn text_stage_push(byte: u32) -> u32 {
     SESSION.with(|s| {
         let mut s = s.borrow_mut();
-        if !(byte == 10 || (32..=126).contains(&byte)) || s.input_staging.is_some() { return 0; }
+        if !(1..=127).contains(&byte) || s.input_staging.is_some() { return 0; }
         s.input_staging = Some(byte as u8);
         1
     })
@@ -220,9 +234,9 @@ mod tests {
         assert!(s.writes.is_empty());
         assert!(s.cpu.memory.set_switch(100, true));
         assert_eq!(s.step(), 1);
-        assert_eq!(s.writes, [131068, 131069, 131070, 131071, 131064, 131065, 131066, 131067]);
+        assert_eq!(s.writes, [1048572, 1048573, 1048574, 1048575, 1048568, 1048569, 1048570, 1048571]);
         assert_eq!(s.step(), 3);
-        assert_eq!(s.writes, [131068, 131069, 131070, 131071, 131064, 131065, 131066, 131067]);
+        assert_eq!(s.writes, [1048572, 1048573, 1048574, 1048575, 1048568, 1048569, 1048570, 1048571]);
     }
     #[test]
     fn devices_route_reads_writes_faults_and_reset() {
@@ -334,7 +348,7 @@ mod tests {
         for (op, dst, arg) in [(1,0,0), (2,2,0xfffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
             assert_eq!(valid_instruction(encode_instruction(op, dst, arg, 0)), 1);
         }
-        for word in [0, 0x101, 3 | (1 << 16), 9 | (131072 << 8)] {
+        for word in [0, 0x101, 3 | (1 << 16), 9 | (1048576 << 8)] {
             assert_eq!(valid_instruction(word), 0);
         }
     }

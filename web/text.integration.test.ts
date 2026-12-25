@@ -35,13 +35,13 @@ MOV B, 'Z'
 MOV C, screen
 MOV byte [C], B`);
   assert.equal(send(30000, 'H'), 1);
-  assert.equal(send(30000, 'i'), 0);
-  assert.equal(cpu.memory_byte(30000), 72);
-  assert.equal(cpu.memory_byte(30000), 72);
+  assert.equal(send(30000, 'i'), 1);
+  assert.equal(cpu.memory_byte(30000), 105);
+  assert.equal(cpu.memory_byte(30000), 105);
   for (let i = 0; i < 7; i++) assert.equal(cpu.step(), 1);
   assert.equal(cpu.text_byte(30001, 0), 90);
   assert.equal(cpu.text_byte(30002, 0), 0);
-  assert.equal(cpu.text_byte(30003, 0), 72);
+  assert.equal(cpu.text_byte(30003, 0), 105);
   assert.equal(cpu.text_length(30000), 0);
   cpu.reset(); assert.equal(cpu.text_length(30003), 0);
 });
@@ -70,6 +70,7 @@ MOV C, byte [B]
 IRET`);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
   assert.equal(cpu.device_set_switch(100, 1), 1);
+  assert.equal(send(101, 'X'), 1);
   assert.equal(send(101, 'Q'), 1);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 8);
   assert.equal(cpu.step(), 1); assert.equal(cpu.register_a(), 7);
@@ -77,16 +78,16 @@ IRET`);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 16);
   assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1); assert.equal(cpu.register_c(), 81);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
-  assert.equal(cpu.register_sp(), 131072); assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
+  assert.equal(cpu.register_sp(), 1048576); assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
   load('@io:switch x, 100, 0\n@conf:stack\nENABLEINT');
   assert.equal(cpu.step(), 1); assert.equal(cpu.device_set_switch(100, 1), 1); assert.equal(cpu.step(), 0);
 });
 
 test('assembler validates cell ranges and interrupt declarations', () => {
   for (const src of [
-    '@io:textout x, 131071, 2\nNOP', '@io:textout x, 5, 0\nNOP',
+    '@io:textout x, 1048575, 2\nNOP', '@io:textout x, 5, 0\nNOP',
     '@io:textout x, 5, 3\n@io:lamp y, 7\nNOP', '@io:textout x, 1, 2\nNOP\nNOP',
-    '@io:textout x, 126975, 2\n@conf:stack\nNOP', '@io:textin x, 100, h\nh: NOP',
+    '@io:textout x, 983039, 2\n@conf:stack\nNOP', '@io:textin x, 100, h\nh: NOP',
     '@io:switch x, 100, 101\n@conf:stack\nNOP', '@io:lamp x, 100, 0\nNOP',
     '@asm:interrupt x, 0\nNOP', 'EI', 'DI', 'CP'
   ]) assert.throws(() => assemble(src), /Line/);
@@ -155,4 +156,35 @@ buf:`);
   assert.equal(cpu.memory_read(p.symbols.get('BUF_END')!),start+5);
   assert.equal(cpu.memory_byte(start+5),0);
   assert.equal(String.fromCharCode(...Array.from({length:5},(_,i)=>cpu.text_byte(1001+i,0))),'Ember');
+});
+
+test('software interrupts use vector words even while masked, track frames and restore PC', () => {
+  load(`@conf:stack
+jmp start
+@asm:data handler
+start: mov a, 41
+int 0
+halt
+handler: add a, 1
+iret`);
+  for(let i = 0; i < 3; ++i) assert.equal(cpu.step(), 1);
+  assert.equal(cpu.pc(),20);
+  assert.equal(cpu.call_depth(),1);
+  assert.equal(cpu.register_sp(),1048568);
+  assert.equal(cpu.memory_read(1048572),16);
+  assert.equal(cpu.step(),1);
+  assert.equal(cpu.step(),1);
+  assert.equal(cpu.pc(),16);
+  assert.equal(cpu.call_depth(),0);
+  assert.equal(cpu.register_a(),42);
+  assert.equal(cpu.step(),12);
+  for(const vector of ['0', '3', '128']) {
+    load('@conf:stack\njmp start\n@asm:data '+vector+'\nstart: int 0\nhalt');
+    assert.equal(cpu.step(),1);
+    assert.equal(cpu.step(),14);
+    assert.equal(cpu.pc(),8);
+    assert.equal(cpu.register_sp(),1048576);
+    assert.equal(cpu.call_depth(),0);
+  }
+  for (const bad of ['int', 'int 256', 'int -1', 'int a, b']) assert.throws(() => assemble(bad));
 });

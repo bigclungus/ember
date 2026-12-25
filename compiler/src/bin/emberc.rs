@@ -6,12 +6,13 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: emberc [--check | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
+const USAGE: &str = "Usage: emberc [--target-memory SIZE] [--target-stack SIZE] [--check | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
 Use lib.mbr or lib.ember to check a library without an entry point.
 Default output is FILE.bin. Use -o - for stdout.
 Absolute Ember include paths start in the entry file's directory.";
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut target = ember_compiler::Target::default();
     let mut args = env::args_os().skip(1);
     let (mut entry, mut output) = (None, None);
     let mut emit = String::from("bin");
@@ -20,6 +21,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return Ok(());
+            }
+            Some(option @ ("--target-memory" | "--target-stack")) => {
+                let size = ember_compiler::parse_size(&args.next().ok_or(USAGE)?.to_string_lossy())
+                    .ok_or("Expected target size in bytes, KiB or MiB")?;
+                if option == "--target-memory" {
+                    target.memory = Some(size)
+                } else {
+                    target.stack = Some(size)
+                }
             }
             Some("--emit") => {
                 emit = args
@@ -58,18 +68,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    let compile = if library {
-        ember_compiler::check_library
-    } else {
-        ember_compiler::compile
-    };
-    let b = compile(&src, |name: &str| {
+    let read = |name: &str| {
         let path = root.join(name.strip_prefix('/')?).canonicalize().ok()?;
         if !path.starts_with(root) || !path.is_file() {
             return None;
         }
         fs::read_to_string(path).ok()
-    });
+    };
+    let b = if library {
+        ember_compiler::check_library(&src, read)
+    } else {
+        ember_compiler::compile_for(&src, read, target)
+    };
     if !b.diagnostics.is_empty() {
         let messages: Vec<_> = b
             .diagnostics

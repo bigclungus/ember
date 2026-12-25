@@ -42,7 +42,7 @@ test('inspect nested generic structs, enum variants, invalid pointers and arrays
   const field = shape.fields[0];
   assert.equal(describe(v,field.type,v.address+field.offset).text,'19');
   assert.match(describe(v,field.type,101).error!,/Unaligned/);
-  assert.match(describe(v,field.type,131072).error!,/Outside/);
+  assert.match(describe(v,field.type,1048576).error!,/Outside/);
   const a = evaluate('',new Map(),"['a', 'b']");
   assert.match(describe(a,a.type,a.address).text!,/"ab"/);
 });

@@ -8,6 +8,8 @@ export type Device = { name: string; address: number } & (
   | { kind: 'textout'; width: number; handler?: never }
 );
 export interface Program {
+  memoryBytes: number;
+  stackBytes: number;
   words: number[];
   devices: Device[];
   stackEnabled: boolean;

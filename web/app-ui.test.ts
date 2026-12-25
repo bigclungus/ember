@@ -36,6 +36,7 @@ class Element {
   append(...items: Element[]) { this.children.push(...items); }
   replaceChildren(...items: Element[]) { this.children = items; }
   focus() { this.focused = true; }
+  blur() { this.focused = false; }
 }
 
 const values = new Map<string, string>();
@@ -173,9 +174,10 @@ MOV byte [C], B`;
   const checkbox = toggle.children[1].children[0];
   checkbox.checked = true;
   checkbox.dispatchEvent(new Event('change'));
-  const form = keys.children[1];
-  form.children[0].value = 'Z';
-  form.dispatchEvent(new Event('submit'));
+  const pad = keys.children[1].children[0];
+  pad.focus();
+  for (const key of ['X','Enter','Z','Escape']) pad.dispatchEvent(Object.assign(new Event('keydown'), {key}));
+  assert.equal(pad.focused,false);
   assert.equal(keys.children[2].textContent, 'One character waiting');
   for (let i = 0; i < 8; i++) get('step').click();
   assert.equal(light.children[1].getAttribute('aria-label'), 'light: on');
@@ -276,25 +278,25 @@ buf: @asm:data 72, 10, 0`;
   assert.equal(cell(2056).textContent, '\\0');
   cell(2052).click();
   assert.equal(get('selected-dec').textContent, '10');
-  jump('131072');
-  assert.match(get('memory-error').textContent, /131071/);
+  jump('1048576');
+  assert.match(get('memory-error').textContent, /1048575/);
   assert.equal(get('selected-address').textContent, '2052');
   get('step').click();
   get('step').click();
   get('tab-stack').click();
   assert.equal(get('panel-reference').hidden, true);
   assert.equal(get('panel-debugger').hidden, false);
-  assert.equal(get('selected-address').textContent, '131068');
+  assert.equal(get('selected-address').textContent, '1048572');
   assert.equal(get('selected-dec').textContent, '72');
-  assert.match(get('stack-status').textContent, /1 of 1024/);
+  assert.match(get('stack-status').textContent, /1 of 16384/);
   get('tab-memory').click();
   get('step').click();
   assert.match(cell(2048).className, /written/);
   jump('keys');
   assert.match(cell(4000).className, /io/);
-  const form = get('devices').children[0].children[1];
-  form.children[0].value = 'Y';
-  form.dispatchEvent(new Event('submit'));
+  const pad = get('devices').children[0].children[1].children[0];
+  pad.value = 'Y';
+  pad.dispatchEvent(new Event('input'));
   assert.equal(get('selected-ascii').textContent, 'Y');
   get('step').click();
   assert.equal(get('b').textContent, '89');

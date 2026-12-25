@@ -12,7 +12,7 @@ function load(source: string, files?: Map<string,string>) {
   assert.ok(result.program, result.error?.message);
   const p = result.program;
   assert.equal(p.words.length, Math.ceil(result.locations.length / 4));
-  cpu.reset();
+  assert.equal(cpu.configure(p.memoryBytes,p.stackBytes),1);
   assert.equal(cpu.enable_stack(), 1);
   for (const word of p.words) assert.equal(cpu.append(word), 1);
   for (const d of p.devices) {
@@ -21,11 +21,11 @@ function load(source: string, files?: Map<string,string>) {
   }
   return result;
 }
-function run() {
+function run(top = 1048576) {
   for (let i=0;i<5000;i++) {
     const status = cpu.step();
     if (status === 12) {
-      assert.equal(cpu.register_sp(), 131072);
+      assert.equal(cpu.register_sp(), top);
       assert.equal(cpu.register_f(), 0);
       return;
     }
@@ -79,7 +79,7 @@ fn keyInt() { display[0] = *key; }
 fn main() { let a = 0; loop { a = a + 1; *(1000 as *Uint) = a; } }`);
   const [key,button,display] = b.program!.devices;
   assert.equal(button.handler,undefined);
-  assert.equal(display.address,126942);
+  assert.equal(display.address,983006);
   for (let i=0;i<24;i++) assert.equal(cpu.step(),1);
   const state = () => [cpu.pc(),cpu.register_f(),cpu.register_sp(),cpu.register_s(),cpu.register_a(),cpu.register_b(),cpu.register_c()];
   const before = state();
@@ -174,7 +174,7 @@ test('errors retain earlier stages and never return runnable output', () => {
     ['fn main(){ foo(); }', /Unknown function/],
     ['fn main(){ let x = 0; { let y = x; } x = y; }', /Unknown variable/],
     ['io key: Switch = switch(bad); fn bad(x:Uint) {} fn main(){}', /no parameters/],
-    ['io out: TextOut = textOut(126976); fn main(){}', /overlap|collid/i],
+    ['io out: TextOut = textOut(983040); fn main(){}', /exceeds available memory/i],
   ] as const) {
     const build = compile(source);
     assert.equal(build.program,undefined);
@@ -354,7 +354,7 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   for(let i=0;i<6;i++) {
     for(let j=0;j<13;j++) assert.equal(cpu.step(),1);
     cpu.text_stage_clear(); cpu.text_stage_push(65+i);
-    assert.equal(cpu.text_submit(126975),1);
+    assert.equal(cpu.text_submit(983039),1);
     for(let j=0;j<500;j++) assert.equal(cpu.step(),1);
     assert.equal(cpu.memory_byte(addr+1),65+i);
   }
@@ -617,7 +617,9 @@ test('panic halts at the originating line and skips subsequent side effects', ()
 });
 
 test('indirect allocator failures point at the library panic', () => {
-  const b=load(`fn main() {
+  const b=load(`@!memory(128 KiB)
+@!stack(4 KiB)
+fn main() {
   let make: (Uint) -> &Byte = lib::alloc;
   let first = make(70000);
   first[69999] = 77;
@@ -1047,7 +1049,7 @@ test('generic diagnostics preserve file locations and reject unbounded expansion
     ['fn f<T>(x:T){} fn main(){ f<Uint>(true); }',/Expected Uint, got Bool/],
     ['fn f<T>(){ f<*T>(); } fn main(){ f<Uint>(); }',/specialization limit/],
     ['fn f<T>(){ f<(T,T) -> T>(); } fn main(){ f<Uint>(); }',/grows too large/],
-    ['fn f<T>(){ sizeOf<&100000 T>(); } fn main(){ f<Uint>(); }',/does not fit/],
+    ['fn f<T>(){ sizeOf<&300000 T>(); } fn main(){ f<Uint>(); }',/does not fit/],
     ['fn f<T>(){} fn main(){ let x: T = 0; }',/Expected a type/]
   ] as const) assert.match(compile(src).error!.message,pattern,src);
 });
@@ -2127,8 +2129,8 @@ test('heap() is a function returning all aligned storage after the program image
   assert.doesNotMatch(build.assembly!,/^__(alloc|free):/m);
   run();
   assert.equal(cpu.memory_byte(base),23);
-  assert.equal(cpu.memory_byte(126971),42);
-  assert.equal(cpu.text_byte(126973,0),65);
+  assert.equal(cpu.memory_byte(983035),42);
+  assert.equal(cpu.text_byte(983037,0),65);
 });
 
 test('heap() takes no arguments and can be shadowed',()=>{
@@ -2275,4 +2277,32 @@ test('a backslash joins one physical line and leaves repeated arrays intact', ()
   }`);
   run();
   assert.equal(cpu.memory_read(4000),24);
+});
+
+test('inline captures and local exits work in a smaller machine with a custom stack', () => {
+  const b = load(`@!memory(512 KiB)
+@!stack(32 KiB)
+inline fn foreach(count: Uint, action: (Uint) -> ()) {
+  let i = 0
+  while i < count {
+    action(i)
+    i = i + 1
+  }
+}
+fn sum(): Uint {
+  let n = 0
+  foreach(10) {
+    if it == 2 { return@foreach }
+    if it == 6 { return n }
+    n = n + it
+  }
+  999
+}
+fn main() { *(4000 as *Uint) = sum(); }`);
+  assert.equal(b.program!.stackBytes,32768);
+  run(524288);
+  assert.equal(cpu.memory_read(4000),13);
+  load('fn main(){ *(970000 as *Uint) = 42; }');
+  run();
+  assert.equal(cpu.memory_read(970000),42);
 });

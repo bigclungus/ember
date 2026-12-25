@@ -1,18 +1,18 @@
 use ember_cpu::{Cpu, Device, Instruction, Load, Memory, Register, Store};
 
 #[test]
-fn single_character_input_drops_new_and_consumes_atomically() {
+fn single_character_input_keeps_latest_and_consumes_atomically() {
     let mut m = Memory::default();
     assert!(m.map_device(100, Device::TextIn));
-    for bad in [&b""[..], &b"ab"[..], &b"\x7f"[..]] { assert!(!m.submit_text(100, bad)); }
+    for bad in [&b""[..], &b"ab"[..], &b"\0"[..], &b"\x80"[..]] { assert!(!m.submit_text(100, bad)); }
     assert!(m.submit_text(100, b"a"));
-    assert!(!m.submit_text(100, b"b"));
-    assert_eq!(m.read_byte(100), Ok(97));
-    assert_eq!(m.read_byte(100), Ok(97));
+    assert!(m.submit_text(100, b"b"));
+    assert_eq!(m.read_byte(100), Ok(98));
+    assert_eq!(m.read_byte(100), Ok(98));
     let mut clone = m.clone();
-    assert_eq!(clone.read_byte_consuming(100), Ok(97));
+    assert_eq!(clone.read_byte_consuming(100), Ok(98));
     assert_eq!(clone.read_byte_consuming(100), Ok(0));
-    assert_eq!(m.read_byte(100), Ok(97));
+    assert_eq!(m.read_byte(100), Ok(98));
     assert!(clone.submit_text(100, b"\n"));
     assert_eq!(clone.read_byte_consuming(100), Ok(10));
     assert!(clone.write_byte(100, 1).is_err());

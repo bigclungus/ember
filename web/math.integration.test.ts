@@ -63,11 +63,11 @@ test('32-bit shift and rotate counts 0, 31, 32, 33 and huge', () => {
 });
 
 test('every operand form round trips through the WASM decoder and the inspector', () => {
-  const forms = ['MOV A, byte [131071]', 'MOV byte [B - 1], C', 'MOV byte [512], B', 'MOV E, byte [D + 1]', 'MOV F, [0]', 'MOV [131068], SP', 'MOV A, [B]', 'MOV [F - 32768], D', 'MOV E, [SP + 32767]', 'PUSH F', 'POP SP', 'HALT'];
+  const forms = ['MOV A, byte [1048575]', 'MOV byte [B - 1], C', 'MOV byte [512], B', 'MOV E, byte [D + 1]', 'MOV F, [0]', 'MOV [1048572], SP', 'MOV A, [B]', 'MOV [F - 32768], D', 'MOV E, [SP + 32767]', 'PUSH F', 'POP SP', 'HALT'];
   for (const op of ['MOV','ADD','SUB','MUL','DIV','AND','OR','XOR','SHL','SHR','ROL','ROR','CMP']) {
     forms.push(`${op} F, 1048575`, `${op} F, E`);
   }
-  for (const op of ['JMP','JO','JE','JNE','JLT','JGT','JLE','JGE','CALL']) forms.push(`${op} 131068`);
+  for (const op of ['JMP','JO','JE','JNE','JLT','JGT','JLE','JGE','CALL']) forms.push(`${op} 1048572`);
   const { words } = assemble(forms.join('\n'));
   assert.deepEqual(words.map(w => disassemble(w)), forms);
   for (const offset of [32768, -32769]) assert.equal(cpu.encode(6, 0, 1, offset), 0);
@@ -110,7 +110,7 @@ div d, 0`);
 });
 
 test('effective addresses reject out-of-range cells without wrapping or mutating state', () => {
-  for (const [init, bad] of [['mov e, 0', 'mov f, [e - 1]'], ['mov e, 131071', 'mov [e + 1], f'], ['sub e, 1', 'mov [e + 1], f']]) {
+  for (const [init, bad] of [['mov e, 0', 'mov f, [e - 1]'], ['mov e, 1048575', 'mov [e + 1], f'], ['sub e, 1', 'mov [e + 1], f']]) {
     load(init + '\n' + bad);
     const before = cpu.memory_read(0);
     assert.equal(cpu.step(), 1);
@@ -121,19 +121,19 @@ test('effective addresses reject out-of-range cells without wrapping or mutating
 });
 
 test('direct MOV resolves labels, expressions and absolute addresses in one word', () => {
-  const source = `@pp:define last, 0x1fffc
+  const source = `@pp:define last, 0xffffc
 mov b, table_1
 mov a, [ table_1 ]
 mov [table_1 + 4], a
 mov f, [TABLE_1+4]
 mov [%last], f
-mov d, [131068]
+mov d, [1048572]
 halt
 table_1: @asm:data 42, 0`;
   const { words } = assemble(source);
   assert.equal(words.length, 9);
   assert.deepEqual(words.slice(0, 6).map(word => disassemble(word)),
-    ['MOV B, 28', 'MOV A, [28]', 'MOV [32], A', 'MOV F, [32]', 'MOV [131068], F', 'MOV D, [131068]']);
+    ['MOV B, 28', 'MOV A, [28]', 'MOV [32], A', 'MOV F, [32]', 'MOV [1048572], F', 'MOV D, [1048572]']);
   load(source);
   for (let i = 0; i < 6; i++) assert.equal(cpu.step(), 1);
   assert.equal(cpu.step(), 12);
@@ -141,18 +141,18 @@ table_1: @asm:data 42, 0`;
   assert.equal(cpu.register_a(), 42);
   assert.equal(cpu.register_d(), 42);
   assert.equal(cpu.memory_read(32), 42);
-  assert.equal(cpu.memory_read(131068), 42);
+  assert.equal(cpu.memory_read(1048572), 42);
 });
 
 test('direct MOV checks operands and bounds before encoding', () => {
-  for (const form of ['mov a, []', 'mov [131072], a', 'mov a, [-1]', 'mov a, [missing]',
-    'mov a, [100', 'mov [3], 4', 'mov [1], [2]', 'mov a, [1 + b]', 'mov a, [0x1ffff + 1]']) {
+  for (const form of ['mov a, []', 'mov [1048576], a', 'mov a, [-1]', 'mov a, [missing]',
+    'mov a, [100', 'mov [3], 4', 'mov [1], [2]', 'mov a, [1 + b]', 'mov a, [0xfffff + 1]']) {
     assert.throws(() => assemble(form), /Line 1/, form);
   }
   for (const opcode of [36, 37, 40, 41]) {
-    assert.equal(cpu.encode(opcode, 0, 131072), 0);
+    assert.equal(cpu.encode(opcode, 0, 1048576), 0);
     assert.equal(cpu.encode(opcode, 0, 10, 1), 0);
-    assert.equal(cpu.valid_instruction(opcode | (1 << 29)), 0);
+    assert.equal(cpu.valid_instruction(opcode | (1 << 29)), 1);
   }
 });
 

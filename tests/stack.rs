@@ -41,7 +41,7 @@ fn boundaries_and_device_collision() {
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::StackDisabled));
     let mut c = stack();
     assert_eq!(Pop { reg: Register::A }.execute(&c), Err(InstructionExecutionError::StackUnderflow));
-    for _ in 0..1024 {
+    for _ in 0..(STACK_TOP-STACK_BOTTOM)/4 {
         c = Push { reg: Register::SP }.execute(&c).unwrap();
     }
     assert_eq!(c.sp, STACK_BOTTOM);
@@ -49,7 +49,7 @@ fn boundaries_and_device_collision() {
     assert_eq!(Push { reg: Register::A }.execute(&c), Err(InstructionExecutionError::StackOverflow));
     assert_eq!(Call { target: 0 }.execute(&c), Err(InstructionExecutionError::StackOverflow));
     assert_eq!(c, before);
-    for _ in 0..1024 {
+    for _ in 0..(STACK_TOP-STACK_BOTTOM)/4 {
         c = Pop { reg: Register::A }.execute(&c).unwrap();
     }
     assert_eq!(c.sp, STACK_TOP);
