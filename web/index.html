@@ -183,7 +183,7 @@ let tail = arr[1..];       // size 2
 let ptr = tail as *Char;   // &amp;arr[1]
 ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p><code>textOut(10)</code> is a write-only <code>&amp;10 Char</code>. Use <code>display[i] = c</code>. Direct reads fail to compile. Reads through raw pointer aliases fault at runtime.</p>
+            <p><code>textOut(10)</code> is a write-only <code>&amp;10 Char</code>. Use <code>display[i] = c</code>. Pass <code>display</code> to a function expecting <code>&amp;Char</code> to share the display’s address and width. Reading a cell or copying the array by value faults at runtime.</p>
             <p><code>sizeOf&lt;T&gt;()</code> counts bytes. A Byte, Bool or Char takes one, an Int, Uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
             <p>Import <code>alloc</code> and <code>free</code> from your library or define them in your program. If both <code>alloc</code> and <code>alloc&lt;T&gt;</code> exist, <code>alloc(n)</code> calls the plain function and <code>alloc&lt;Uint&gt;(n)</code> calls the generic one.</p>
             <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>

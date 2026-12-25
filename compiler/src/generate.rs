@@ -341,6 +341,9 @@ impl Generator<'_> {
                 vec![self.a.literals[&id].clone(), n.value.len().to_string()]
             }
             "Char" | "String" => self.ascii(id),
+            "Name" if self.a.decay.contains_key(&id) => {
+                vec![self.named(id), self.a.decay[&id].to_string()]
+            }
             "Name" | "Lambda" => vec![self.named(id)],
             "Sizeof" => vec![self.b.types[&n.declared].bytes.to_string()],
             "Number" => vec![n.num().to_string()],

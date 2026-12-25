@@ -662,13 +662,70 @@ test('textout is a fixed write-only array that can be passed as a slice or raw a
   assert.equal(cpu.memory_read(4000),10);
   assert.equal(String.fromCharCode(...[0,1,2,3,4,9].map(i=>cpu.text_byte(port.address+i,0))),'abcde!');
   const prefix='io display: TextOut = textOut(10); fn main(){ ';
-  for(const stmt of ['let c = display[0];','let copy = display;'])
-    assert.match(compile(prefix+stmt+' }').error!.message,/write only/);
   assert.match(compile(prefix+"display[10] = 'a'; }").error!.message,/bounds/);
-  load(prefix+'let p = display.ptr; let x = p[0]; }');
-  let status=1;
-  for(let i=0;i<100 && status===1;i++) status=cpu.step();
-  assert.equal(status,3);
+  assert.match(compile(prefix+'let c = display[10]; }').error!.message,/bounds/);
+  assert.match(compile(prefix+'let wrong: &Byte = display; }').error!.message,/Expected &Byte, got &Char/);
+  assert.match(compile(prefix+'let wrong: *&Char = &display; }').error!.message,/Expected \*&Char, got \*&10 Char/);
+  assert.match(compile('io d:TextOut=textOut(3); static copy:&3 Char=d; fn main(){}').error!.message,/static initializer/);
+});
+
+test('TextOut reads and value copies fault only when the load executes',()=>{
+  for(const stmt of [
+    'let c = display[0];',
+    'let copy = display;',
+    'let p = display.ptr; let c = p[0];',
+    'let s: &Char = display; let c = s[0];',
+    'read(display);',
+    'copy(display);',
+  ]) {
+    const b=load(`io display: TextOut = textOut(10);
+      fn read(s:&Char) { let c = s[1]; }
+      fn copy(a:&10 Char) {}
+      fn main(){
+        if false { let c = display[0]; }
+        display[0]='A';
+        ${stmt}
+        display[0]='B';
+      }`);
+    let status=1;
+    for(let i=0;i<500 && status===1;i++) status=cpu.step();
+    assert.equal(status,3,stmt);
+    assert.equal(cpu.text_byte(b.analysis!.ports.get('display')!.address,0),65);
+    const pc=cpu.pc();
+    assert.equal(cpu.step(),3);
+    assert.equal(cpu.pc(),pc);
+  }
+});
+
+test('TextOut supplies a bounded Char slice for generic inference without reading a cell',()=>{
+  const b=load(`io display: TextOut = textOut(16);
+    io toggle: Switch = switch(_);
+    static view: &Char = display;
+    struct String { chars: &Char }
+    fn size<T>(s:&T):Uint { s.size }
+    fn copySlice<T>(src:&T, dest:&T) {
+      let i=0;
+      while i<src.size { dest[i]=src[i]; i=i+1; }
+    }
+    fn main(){
+      let str = String {chars:"Hello Clungus"};
+      copySlice(str.chars, display);
+      *(4000 as *Uint)=size(display);
+      view[view.size-1]='!';
+      while !*toggle {}
+      copySlice("Goodbye Clungus", display);
+    }`);
+  const port=b.analysis!.ports.get('display')!;
+  const output=(n:number)=>String.fromCharCode(...Array.from({length:n},(_,i)=>cpu.text_byte(port.address+i,0)));
+  for(let i=0;i<3000;i++)assert.equal(cpu.step(),1);
+  assert.equal(output(13),'Hello Clungus');
+  assert.equal(cpu.memory_read(4000),16);
+  assert.equal(cpu.text_byte(port.address+15,0),33);
+  assert.equal(cpu.device_set_switch(b.analysis!.ports.get('toggle')!.address,1),1);
+  run();
+  assert.equal(output(15),'Goodbye Clungus');
+  assert.ok(b.analysis!.functions.has('copySlice<Char>'));
+  assert.ok(b.analysis!.functions.has('size<Char>'));
 });
 
 test('field names parse generically and diagnostic spans point at the missing member',()=>{

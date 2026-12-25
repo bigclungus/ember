@@ -465,10 +465,13 @@ impl Checker<'_> {
             && !self.a.bindings.contains_key(&base)
             && let Some(p) = self.a.ports.get(&n.text)
         {
-            let input = matches!(
-                self.b.nodes[p.node].annotation.as_str(),
-                "switch" | "textin"
-            );
+            let kind = self.b.nodes[p.node].annotation.as_str();
+            // A display is addressable like any Char buffer. The CPU faults
+            // on loads from it, including loads through an alias.
+            if kind == "textout" {
+                return Ok(());
+            }
+            let input = matches!(kind, "switch" | "textin");
             if input == (access == Write) {
                 return Err(self.err(
                     id,
@@ -809,10 +812,20 @@ impl Checker<'_> {
                     self.a.variables[&var].ty.clone()
                 } else if let Some(p) = self.a.ports.get(op) {
                     let t = self.a.types[&p.node].clone();
-                    if self.b.types[&t].is("array") {
-                        self.device(id, id, access)?
+                    if access == Read
+                        && self.b.nodes[p.node].annotation == "textout"
+                        && hint_ty.is("slice")
+                    {
+                        // Pass only the device address and width. This also
+                        // supplies Char for an unconstrained &T parameter.
+                        self.a.decay.insert(id, p.width);
+                        self.b.types.slice("Char")
+                    } else {
+                        if self.static_init && access == Read && self.b.types[&t].is("array") {
+                            return Err(n.span.err("A static initializer cannot copy a device"));
+                        }
+                        t
                     }
-                    t
                 } else if let Some(&g) = self.a.globals.get(op) {
                     if self.static_init {
                         return Err(n.span.err("A static cannot read another variable"));
@@ -1047,20 +1060,6 @@ impl Checker<'_> {
                     self.a.types.insert(x, "Uint".into());
                     result = "Int".into()
                 } else {
-                    if op == "*"
-                        && left.kind == "Name"
-                        && (left.absolute || self.find(&left.text).is_none())
-                        && self
-                            .a
-                            .ports
-                            .get(&left.text)
-                            .is_some_and(|p| self.b.nodes[p.node].annotation == "textout")
-                    {
-                        return Err(n.span.err(format!(
-                            "{} is a write only array. Use {}[0] to write its first character",
-                            left.text, left.text
-                        )));
-                    }
                     let t = self.check(
                         x,
                         scope,
