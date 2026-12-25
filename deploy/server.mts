@@ -9,6 +9,7 @@ const files: Record<string, [string, string]> = {
   '/ide.html': ['ide.html', 'text/html; charset=utf-8'],
   '/ide.css': ['ide.css', 'text/css; charset=utf-8'],
   '/ide-reference.json': ['ide-reference.json', 'application/json; charset=utf-8'],
+  '/ide-stdlib.json': ['ide-stdlib.json', 'application/json; charset=utf-8'],
   '/ide-chat.js': ['ide-chat.js', 'text/javascript; charset=utf-8'],
   '/ide-check.js': ['ide-check.js', 'text/javascript; charset=utf-8'],
   '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],

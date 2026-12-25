@@ -10,6 +10,10 @@ export type SymbolInfo = {
   name: string;
   detail: string;
   kind: string;
+  qualified?: string;
+  aliases?: string[];
+  docs?: string;
+  path?: string;
 };
 const directives = [
   '@pp:define',
@@ -60,6 +64,35 @@ export function symbols(model: Model): SymbolInfo[] {
     });
   });
   return result;
+}
+
+function qualifier(model: Model, line: number, start: number) {
+  return model.getLineContent(line).slice(0, start - 1).match(/(?:\w+::)+$/)?.[0];
+}
+function matches(s: SymbolInfo, prefix: string) {
+  return [s.qualified, ...(s.aliases ?? [])].some(q =>
+    q === prefix + s.name || q?.endsWith('::' + prefix + s.name));
+}
+const labelFor = (s: SymbolInfo) => s.aliases?.[0] ?? s.qualified;
+const docFor = (s: SymbolInfo) => [labelFor(s), s.docs, s.path && s.path + ':' + s.line]
+  .filter(Boolean).join('\n\n');
+
+export function definition(index: SymbolInfo[], model: Model, pos: M.IPosition) {
+  const id = model.getLanguageId();
+  const asm = id === 'emberasm';
+  const token = model.getWordAtPosition(pos);
+  if (!token) return;
+  const word = token.word;
+  const prefix = !asm && qualifier(model, pos.lineNumber, token.startColumn);
+  const defs = index.filter(s => s.model.getLanguageId() === id).filter((s) =>
+    asm ? s.name.toLowerCase() === word.toLowerCase() : s.name === word,
+  );
+  if (prefix) {
+    const match = defs.find(s => matches(s, prefix));
+    if (match || prefix.startsWith('std::')) return match;
+  }
+  const local = defs.filter(s => s.model === model && s.line <= pos.lineNumber).at(-1);
+  return local ?? defs.find(s => !s.qualified) ?? defs.find(s => s.aliases?.length) ?? defs[0];
 }
 
 export function registerLanguages(
@@ -153,13 +186,7 @@ export function registerLanguages(
     });
     const Kind = m.languages.CompletionItemKind;
     const pool = () => index().filter((s) => s.model.getLanguageId() === id);
-    const lookup = (model: Model, pos: M.Position) => {
-      const word = model.getWordAtPosition(pos)?.word;
-      const defs = pool().filter((s) =>
-        asm ? s.name.toLowerCase() === word?.toLowerCase() : s.name === word,
-      );
-      return defs.filter((s) => s.model === model && s.line <= pos.lineNumber).at(-1) ?? defs[0];
-    };
+    const lookup = (model: Model, pos: M.Position) => definition(index(), model, pos);
     m.languages.registerCompletionItemProvider(id, {
       triggerCharacters: asm ? ['@', '%'] : ['.', ':'],
       provideCompletionItems(model, pos) {
@@ -176,6 +203,7 @@ export function registerLanguages(
           kind: M.languages.CompletionItemKind,
           detail: string,
           insertText = label,
+          documentation?: string,
         ) {
           if (used.has(label)) return;
           used.add(label);
@@ -183,13 +211,23 @@ export function registerLanguages(
             label,
             kind,
             detail,
+            documentation,
             insertText,
             range,
             insertTextRules:
               label === insertText ? undefined : m.languages.CompletionItemInsertTextRule.InsertAsSnippet,
           });
         }
-        for (const s of pool()) add(s.name, s.kind === 'fn' ? Kind.Function : Kind.Variable, s.detail);
+        const prefix = !asm && qualifier(model, pos.lineNumber, w.startColumn);
+        const candidates = pool();
+        const scoped = prefix ? candidates.filter(s => matches(s, prefix)) : [];
+        const restricted = scoped.length > 0 || (prefix && prefix.startsWith('std::'));
+        for (const s of restricted ? scoped : candidates) {
+          const kind = s.kind === 'fn' ? Kind.Function : s.kind === 'mod' ? Kind.Module :
+            s.kind === 'struct' ? Kind.Struct : s.kind === 'enum' ? Kind.Enum : Kind.Variable;
+          add(s.name, kind, s.detail, s.name, s.qualified ? docFor(s) : undefined);
+        }
+        if (restricted) return { suggestions };
         if (!asm) {
           add('fn', Kind.Snippet, 'Declare a function', 'fn ${1:name}(${2}) {\n  $0\n}');
           add('let', Kind.Snippet, 'Bind a variable', 'let ${1:name} = $0');
@@ -209,7 +247,9 @@ export function registerLanguages(
           return {
             contents: [
               { value: '\`\`\`' + id + '\n' + s.detail + '\n\`\`\`' },
-              { value: s.model.uri.path + ' · ' + s.line },
+              ...(s.qualified ? [{ value: '`' + labelFor(s) + '`' }] : []),
+              ...(s.docs ? [{ value: s.docs }] : []),
+              { value: (s.path ?? s.model.uri.path) + ' · ' + s.line },
             ],
           };
       },

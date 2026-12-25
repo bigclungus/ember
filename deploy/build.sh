@@ -21,4 +21,4 @@ cp node_modules/@vscode/codicons/dist/{codicon.css,codicon.ttf} dist/
 cp node_modules/@vscode/codicons/LICENSE dist/codicon-license.txt
 cp node_modules/@vscode/codicons/LICENSE-CODE dist/codicon-code-license.txt
 node build/deploy/reference.mjs
-node build/deploy/stamp.mjs dist/ide-reference.json dist/{index.html,style.css,ide.html,ide.css} "${modules[@]/#/dist/}"
+node build/deploy/stamp.mjs dist/ide-stdlib.json dist/ide-reference.json dist/{index.html,style.css,ide.html,ide.css} "${modules[@]/#/dist/}"

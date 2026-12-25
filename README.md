@@ -28,6 +28,10 @@ Load models queries `/models`. Select a model or a custom pool ID and choose a r
 
 Each build indexes this manual, the playground guides and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.
 
+The IDE also indexes [ember-std](https://github.com/Centronias/ember-std) at build time. Type `std::mem::` for suggestions, hover a name for its declaration and doc comments, or use F12 or Ctrl/Cmd-click to open the read-only source. On phones, put the cursor on a name and tap **Go to definition** on the editing toolbar. The standard library snapshot is for reference only. Declare your repository and imports as usual. The snapshot revision appears in the file tree and may differ from a project pin. Unqualified names use a name-based lookup, so prefer qualified paths for ambiguous names.
+
+The build fetches the current master revision with Git. Set `EMBER_STD_REV` to a full commit SHA to reproduce a snapshot. A previously fetched SHA works offline. The build emits `ide-stdlib.json` with source and declarations, and adds the same signatures, docs and locations to the chat reference.
+
 ## Compile from a terminal
 
 Install the native compiler from this checkout with stable Rust and Cargo.

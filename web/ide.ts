@@ -1,6 +1,7 @@
+import type { StdLibrary } from './ide-stdlib.js';
 import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
-import { registerLanguages, symbols, type Model, type SymbolInfo } from './ide-language.js';
+import { definition, registerLanguages, symbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
   browserProject,
   storageKey,
@@ -426,6 +427,16 @@ function discard(path: string) {
   bp.delete(path);
   dirty.delete(path);
 }
+let stdlib: StdLibrary | undefined;
+const stdIndex = new Map<Model, SymbolInfo[]>();
+function installStdlib() {
+  if (!stdlib) return;
+  for (const file of stdlib.files) {
+    const path = 'ember-std@' + stdlib.revision.slice(0, 8) + '/' + file.path;
+    const model = modelFor(path, file.source);
+    stdIndex.set(model, file.symbols.map(s => ({ ...s, model, path })));
+  }
+}
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   invalidate();
   chat.reset();
@@ -435,6 +446,7 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   for (const path of [...files.keys()]) discard(path);
   originals.clear();
   bp.clear();
+  stdIndex.clear();
   library = new Libraries();
   folder = dir;
   active = '';
@@ -451,6 +463,7 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   }
   entry =
     project.entry !== undefined && (!project.entry || files.has(project.entry)) ? project.entry : primary();
+  installStdlib();
   tabs = project.tabs.filter((p) => files.has(p));
   $('project').textContent = dir?.name ?? 'Browser workspace';
   $('browser').hidden = !dir;
@@ -994,7 +1007,9 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     for (const [p, model] of files) m.editor.setModelMarkers(model, 'ember', markers.get(p) ?? []);
     index = [...files]
       .filter(([p]) => p !== generated || active === generated)
-      .flatMap(([, model]) => symbols(model));
+      .filter(([, model]) => !stdIndex.has(model))
+      .flatMap(([, model]) => symbols(model))
+      .concat(...stdIndex.values());
     drawFiles();
     if (n) message = n + ' error' + (n === 1 ? '' : 's');
     status(message, n > 0);
@@ -1403,6 +1418,12 @@ on('file-menu', () => {
   if (open) document.querySelector('#tabs .active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 });
 on('done-edit', endEditing);
+on('edit-definition', () => {
+  const target = definition(index, editor.getModel()!, editor.getPosition()!);
+  if (!target) return notify('No definition found at the cursor.');
+  endEditing();
+  show(pathOf(target.model), target.line, target.col);
+});
 on('edit-chat', () => {
   endEditing();
   chat.open(editor);
@@ -1609,6 +1630,16 @@ $('dock').hidden = compact.matches;
 responsive();
 stop();
 restore();
+// Load independently so missing reference data never blocks editing or builds.
+const stdURL = new URL('./ide-stdlib.json', import.meta.url);
+stdURL.search = new URL(import.meta.url).search;
+void fetch(stdURL).then(async response => {
+  if (!response.ok) throw Error('Missing stdlib');
+  stdlib = await response.json() as StdLibrary;
+  installStdlib();
+  index = index.concat(...stdIndex.values());
+  drawFiles();
+}).catch(() => notify('Standard library reference unavailable. Reload to retry.'));
 log(
   compact.matches
     ? 'Tap Debug to step through code. Tap the gutter to set a breakpoint.'

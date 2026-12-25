@@ -1,3 +1,4 @@
+import { standardLibrary } from "./stdlib.mjs";
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 
 // Ship the public manual and the same two references shown by the playground.
@@ -39,4 +40,13 @@ add('EmberASM reference', excerpt('<div id="panel-reference"', '<div id="panel-d
 for (const file of readdirSync('examples'))
   if (/\.(ember|mbr|asm|emberasm)$/i.test(file))
     add('Example ' + file, readFileSync('examples/' + file, 'utf8'));
+const std = standardLibrary();
+for (const file of std.files) {
+  for (const s of file.symbols) {
+    const names = [...s.aliases, s.qualified].join(' · ');
+    add(names + ' · ember-std@' + std.revision.slice(0, 8) + '/' + file.path + ':' + s.line,
+      s.detail + '\n' + s.docs);
+  }
+}
+writeFileSync('dist/ide-stdlib.json', JSON.stringify(std));
 writeFileSync('dist/ide-reference.json', JSON.stringify(parts));
