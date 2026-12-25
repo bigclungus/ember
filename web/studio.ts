@@ -1,4 +1,4 @@
-import { Libraries, libraryName } from './github.js';
+import { Libraries, libraryName, commitUrl } from './github.js';
 import { valueView } from './value.js';
 import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
@@ -43,12 +43,12 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   // Keep one consistent tree per selector until refresh or page reload.
   let libs = new Libraries();
   const libraryBar = get('library-bar'), libraryInfo = get('library-info'), upgrade = button('update-libraries');
-  const project = (set=libs) => set.files.size ? new Map([...files,...set.files]) : files;
+  const project = () => libs.files.size ? new Map([...files,...libs.files]) : files;
   const values = valueView(()=>{
     if (dirty) update();
     return {main,files:project(),loading:!!current.missing};
   });
-  let failure = '', libraryMessage = '', refreshing = false;
+  let failure = '';
   const keyUrl = (key:string) => key.split('#')[0];
   async function fetchFile(build: Build) {
     try {
@@ -61,33 +61,12 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       showStatus();
     }
   }
-  // Stage reachable dependencies together. A failed update or a newer
-  // edit leaves the last working versions and the current draft untouched.
-  upgrade.onclick = async () => {
-    if (dirty) update();
-    const before = current;
-    const candidate = new Libraries();
-    refreshing = true;
-    showStatus();
-    try {
-      let next = compile(main,files);
-      while (next.missing) {
-        await candidate.load(next.missing);
-        if (dirty || current !== before) return;
-        next = compile(main,project(candidate));
-      }
-      if (next.error) throw next.error;
-      const changed = [...candidate.pins].some(([url,pin])=>libs.pins.get(url)?.commit !== pin.commit);
-      if (libs.files.has(active)) openFile(ENTRY);
-      libs = candidate;
-      libraryMessage = changed ? 'Libraries updated.' : 'Already up to date.';
-      update();
-    } catch (error) {
-      if (current===before && !dirty) libraryMessage = 'Update failed. '+(error instanceof Error ? error.message : String(error));
-    } finally {
-      refreshing = false;
-      if (!dirty) showStatus();
-    }
+  // Refresh exactly like a new page load. Compiler errors belong to the
+  // newly requested sources and must remain navigable in the editor.
+  upgrade.onclick = () => {
+    if (libs.files.has(active)) openFile(ENTRY);
+    libs = new Libraries();
+    update();
   };
   try {
     const entries = JSON.parse(read('files') ?? '[]');
@@ -173,7 +152,6 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   path.onkeydown = e => { if (e.key === 'Escape') showFiles(); };
   function changeFiles(next: string) {
     filesSaved = save('files',JSON.stringify([...files]));
-    libraryMessage = '';
     dirty = true;
     openFile(next);
     update();
@@ -363,11 +341,25 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const {error, program} = current;
     const urls = new Set([...current.included].filter(path=>path.includes('#')).map(keyUrl));
     const waiting = current.missing && !failure;
-    libraryBar.hidden = !current.missing && !urls.size;
-    upgrade.disabled = refreshing || !!waiting;
-    const revisions = [...urls].map(url=>libraryName(url)+' · '+libs.pins.get(url)?.commit.slice(0,8));
-    libraryInfo.textContent = refreshing ? 'Checking GitHub…' :
-      [libraryMessage,...revisions].filter(Boolean).join(' · ') || 'GitHub libraries';
+    if (current.missing) urls.add(keyUrl(current.missing));
+    libraryBar.hidden = !urls.size;
+    upgrade.disabled = !!waiting;
+    libraryInfo.replaceChildren();
+    for (const url of urls) {
+      if (libraryInfo.childNodes.length) libraryInfo.append(' · ');
+      libraryInfo.append(libraryName(url)+' ');
+      const pin = libs.pins.get(url);
+      if (pin) {
+        const link = create('a',pin.commit.slice(0,12));
+        link.title = pin.commit;
+        link.href = commitUrl(url,pin.commit);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        libraryInfo.append(link);
+      } else {
+        libraryInfo.append(waiting ? 'resolving…' : 'unresolved');
+      }
+    }
     notice.replaceChildren();
     notice.classList.toggle('error',!!error && !waiting);
     if (waiting) {
@@ -378,7 +370,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       notice.append(link);
       if (failure) {
         const retry = create('button','Retry','retry');
-        retry.onclick = () => { libraryMessage=''; update(); };
+        retry.onclick = update;
         notice.append(' · ',retry);
       }
     } else if (current.library) {
@@ -398,7 +390,6 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   source.oninput = () => {
     if (source.readOnly) return;
     values.clear();
-    libraryMessage = '';
     dirty = true;
     if (active === ENTRY) {
       main = source.value;

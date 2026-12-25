@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Libraries, libraryName } from './github.js';
+import { Libraries, libraryName, commitUrl } from './github.js';
 import { compile } from './compiler.js';
 
 const repo = 'https://github.com/example/ember.git';
@@ -169,4 +169,30 @@ test('a missing revision never falls back to another tree and can be retried',as
   assert.equal(calls,3);
   assert.equal(libs.pins.size,0);
   assert.equal(libs.files.size,0);
+});
+
+test('a fresh branch with compiler errors remains inspectable at the new commit',async t=>{
+  const src='!@repo(pkg, '+repo+')\nuse pkg::answer; fn main(){answer();}';
+  let head=commit;
+  t.mock.method(globalThis,'fetch',async (url:string)=>{
+    const code=head===commit?'fn answer(){}':'fn answer(){missing();}';
+    if(url.endsWith('/commits/master')) return Response.json({sha:head,commit:{tree:{sha:head}}});
+    if(url.includes('git/trees/')) return Response.json({
+      sha:head,tree:[{...entry,sha:head,path:'lib.mbr',size:code.length}]
+    });
+    return Response.json({sha:head,encoding:'base64',content:Buffer.from(code).toString('base64')});
+  });
+  const key=repo+'#/lib.mbr';
+  const first=new Libraries();
+  await first.load(key);
+  assert.ok(compile(src,first.files).program);
+  head='d'.repeat(40);
+  const refreshed=new Libraries();
+  await refreshed.load(key);
+  const result=compile(src,refreshed.files);
+  assert.match(result.error!.message,/Unknown function/);
+  assert.equal(result.error!.at.file,key);
+  assert.ok(result.included.has(key));
+  assert.match(refreshed.files.get(key)!,/missing/);
+  assert.equal(commitUrl(repo,refreshed.pins.get(repo)!.commit),'https://github.com/example/ember/commit/'+head);
 });

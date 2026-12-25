@@ -22,6 +22,10 @@ export function libraryName(key:string) {
   return repo+'@'+ref+(path??'');
 }
 
+export function commitUrl(key:string, commit:string) {
+  return 'https://github.com/'+library(key).repo+'/commit/'+commit;
+}
+
 async function request<T>(repo:string, path:string, ref?:string): Promise<T> {
   const endpoint = 'https://api.github.com/repos/' + repo + '/' + path;
   let r: Response;
