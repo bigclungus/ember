@@ -35,6 +35,7 @@
         <button id="search" data-icon="search" title="Search workspace (Ctrl+Shift+F)"></button>
         <button id="panels" data-icon="layout-panel" title="Toggle panels"></button>
         <button id="cpu" data-icon="debug-alt" title="Toggle debugger"></button>
+        <button id="ask" data-icon="sparkle" title="Ask about selection (Ctrl+I)"></button>
         <button id="generated" data-icon="code" title="View generated EmberASM"></button>
         <div class="space"></div>
         <button id="commands" data-icon="terminal" title="Command palette (F1)"></button>
@@ -74,13 +75,26 @@
           <button id="redo" data-icon="redo" title="Redo"></button>
           <button id="breakpoint" data-icon="debug-breakpoint" title="Toggle breakpoint at cursor"></button>
           <span id="path"></span><span class="space"></span
+          ><button id="split" data-icon="split-horizontal" title="Toggle live EmberASM split view">
+            Live ASM</button
           ><button id="addresses" title="Toggle instruction addresses" hidden>Show addresses</button
           ><button id="source-link" title="Jump to corresponding source or generated assembly">
             EmberASM</button
           ><button id="copyasm" hidden>Save as ASM</button
           ><button id="target" title="Choose Ember entry file"></button>
         </div>
-        <div id="editor"><span id="loading">Starting Monaco…</span></div>
+        <div id="editors">
+          <div id="editor"><span id="loading">Starting Monaco…</span></div>
+          <section id="assembly" hidden>
+            <div class="bar">
+              <h2>Live EmberASM</h2>
+              <span id="mapping"></span
+              ><button id="ask-asm" data-icon="sparkle" title="Ask about selected assembly"></button
+              ><button id="close-asm" data-icon="close" title="Close live assembly"></button>
+            </div>
+            <div id="asm-editor"></div>
+          </section>
+        </div>
         <div id="touchbar"><div id="symbols"></div></div>
         <section id="dock">
           <div class="resize" id="height"></div>
@@ -171,7 +185,87 @@
           <div id="points"></div>
         </details>
       </aside>
+      <aside id="chat" hidden aria-label="Ember assistant">
+        <div class="bar">
+          <h2>Ember chat</h2>
+          <button id="clear-chat" data-icon="add" title="New chat"></button
+          ><button id="config-chat" data-icon="settings-gear" title="RelayPool settings"></button
+          ><button id="close-chat" data-icon="close" title="Close chat"></button>
+        </div>
+        <section id="connection">
+          <strong>Connect to RelayPool</strong>
+          <p>
+            Use a trusted endpoint that allows this browser origin. Your token stays in this tab. No code is
+            sent until you press Send.
+          </p>
+          <label
+            >RelayPool API base<input
+              type="url"
+              placeholder="https://your-relay.example/v1"
+              id="relay-url"
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+          <label>Access token (if required)<input id="relay-key" type="password" autocomplete="off" /></label>
+          <button class="accent" id="connect-chat">Load models</button
+          ><button id="disconnect-chat">Disconnect</button>
+          <p id="connect-status" role="status"></p>
+        </section>
+        <div id="messages" role="log" aria-label="Conversation"></div>
+        <div id="composer">
+          <div class="choices">
+            <select id="chat-mode" aria-label="Chat mode">
+              <option>Ask</option>
+              <option>Agent</option></select
+            ><select id="chat-model" aria-label="Model">
+              <option>auto</option></select
+            ><select id="effort" aria-label="Reasoning effort">
+              <option value="">Effort: auto</option>
+              <option value="none">None</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+          </div>
+          <input
+            id="custom-model"
+            aria-label="Custom model ID"
+            placeholder="Model or pool ID"
+            autocomplete="off"
+            hidden
+          />
+          <div class="choices">
+            <select id="scope" aria-label="Code to share">
+              <option value="docs">Docs only</option>
+              <option value="selection">Selection</option>
+              <option value="file">Active file</option>
+              <option value="workspace">Workspace</option></select
+            ><button id="context-info" title="Preview shared code"></button>
+          </div>
+          <textarea
+            rows="3"
+            id="question"
+            aria-label="Ask about Ember"
+            placeholder="Ask about Ember or EmberASM…"
+            spellcheck="false"
+          ></textarea>
+          <div class="choices">
+            <button id="explain">Explain</button><button id="fix">Fix</button><button id="retry">Retry</button
+            ><span class="space"></span><button id="cancel-chat" data-icon="stop-circle" hidden>Stop</button
+            ><button class="accent" id="send" data-icon="send">Send</button>
+          </div>
+          <small id="chat-status" role="status"></small>
+        </div>
+      </aside>
     </main>
+    <dialog id="preview">
+      <div class="bar">
+        <strong id="preview-title"></strong><span class="space"></span
+        ><button id="accept" class="accent">Apply</button><button id="dismiss">Close</button>
+      </div>
+      <div id="diff"></div>
+    </dialog>
     <footer>
       <button id="reveal" title="Toggle bottom panel (Ctrl+J)" data-icon="layout-panel"></button>
       <button id="status" aria-live="polite">Loading compiler…</button>

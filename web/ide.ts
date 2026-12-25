@@ -1,3 +1,4 @@
+import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
 import { registerLanguages, symbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
@@ -206,6 +207,161 @@ window.addEventListener('beforeunload', (event) => {
     event.returnValue = true;
   }
 });
+let split = false,
+  syncing = false,
+  side: M.editor.IStandaloneCodeEditor | undefined;
+let asmMarks: M.editor.IEditorDecorationsCollection | undefined;
+const sourceMarks = editor.createDecorationsCollection();
+let reverse = new Map<string, number[]>();
+function highlighted(lines: number[]) {
+  return [...new Set(lines)].map((line) => ({
+    range: new m.Range(line, 1, line, 1),
+    options: { isWholeLine: true, className: 'line-pair' },
+  }));
+}
+function updateSelection() {
+  const sel = editor.getSelection();
+  if (!sel || syncing || $('assembly').hidden || !side) return;
+  sourceMarks.clear();
+  const matches: number[] = [];
+  for (let n = sel.startLineNumber; n <= sel.endLineNumber && n < sel.startLineNumber + 5000; n++)
+    matches.push(...(reverse.get(active + ':' + n) ?? []));
+  asmMarks?.set(highlighted(matches));
+  if (matches.length) side.revealLineInCenterIfOutsideViewport(matches[0]);
+  $('mapping').textContent = matches.length ? matches.length + ' mapped lines' : '';
+}
+function fromAsm(sel: M.Selection) {
+  if (syncing || $('assembly').hidden || !side) return;
+  const build = (session ?? image)?.build;
+  if (!build) return;
+  asmMarks?.clear();
+  sourceMarks.clear();
+  let path = '';
+  const rows: number[] = [];
+  for (let n = sel.startLineNumber; n <= sel.endLineNumber && n <= build.lines.length; n++) {
+    const loc = build.lines[n - 1];
+    if (!loc) continue;
+    const span = sourceSpan(build, loc);
+    const p = mapFile(span.file);
+    if (!files.has(p)) continue;
+    path ||= p;
+    if (p === path) rows.push(span.line);
+  }
+  if (!path) {
+    $('mapping').textContent = 'No source';
+    return;
+  }
+  syncing = true;
+  try {
+    if (active !== path) show(path);
+    sourceMarks.set(highlighted(rows));
+    editor.revealLineInCenterIfOutsideViewport(rows[0]);
+    $('mapping').textContent = nameOf(path) + ' · ' + rows[0];
+  } finally {
+    syncing = false;
+  }
+}
+function liveAsm() {
+  const enabled = split && !asmFile(active);
+  $('assembly').hidden = !enabled;
+  $('split').hidden = asmFile(active);
+  $('split').setAttribute('aria-pressed', String(enabled));
+  sourceMarks.clear();
+  asmMarks?.clear();
+  if (!enabled) {
+    side?.setModel(null);
+    return;
+  }
+  if (!side) {
+    side = m.editor.create($('asm-editor'), {
+      model: null,
+      theme: 'ember-coal',
+      automaticLayout: true,
+      readOnly: true,
+      ariaLabel: 'Live EmberASM',
+      fontFamily: 'EmberMono, monospace',
+      fontSize: 13,
+      lineHeight: 21,
+      lineNumbersMinChars: 3,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      stickyScroll: { enabled: false },
+      occurrencesHighlight: 'off',
+      wordWrap: 'on',
+      glyphMargin: true,
+    });
+    asmMarks = side.createDecorationsCollection();
+    side.onDidChangeCursorSelection((e) => fromAsm(e.selection));
+    side.onMouseDown((e) => {
+      if (e.target.type === m.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position)
+        toggle(generated, e.target.position.lineNumber);
+    });
+    chat.register(side);
+  }
+  const build = (session ?? image)?.build;
+  reverse.clear();
+  if (!build?.assembly) {
+    side.setModel(null);
+    $('mapping').textContent = image ? 'No assembly' : 'Check Problems';
+    return;
+  }
+  syncing = true;
+  try {
+    const model = files.get(generated) ?? modelFor(generated, build.assembly);
+    if (side.getModel() !== model) side.setModel(model);
+    build.lines.forEach((loc, i) => {
+      if (!loc) return;
+      const at = sourceSpan(build, loc),
+        key = mapFile(at.file) + ':' + at.line;
+      let arr = reverse.get(key);
+      if (!arr) reverse.set(key, (arr = []));
+      arr.push(i + 1);
+    });
+  } finally {
+    syncing = false;
+  }
+  updateSelection();
+}
+on('split', () => {
+  split = !split;
+  if (split && !image && !session) check();
+  if (split && compact.matches) $('dock').hidden = true;
+  liveAsm();
+  updateToggles();
+});
+on('close-asm', () => btn('split').click());
+on('ask-asm', () => {
+  if (side?.getModel()) chat.open(side);
+});
+editor.onDidChangeCursorSelection(updateSelection);
+
+let restoreInspector = false;
+function closeChat() {
+  if ($('chat').hidden) return;
+  $('chat').hidden = true;
+  if (restoreInspector && !compact.matches) $('inspector').hidden = false;
+  $('ask').classList.remove('selected');
+}
+const chat = createChat(m, {
+  files: () => [...files].map(([p, model]) => ({ path: p, model, editable: writable(p) })),
+  entry: () => entry,
+  editor: () => (side?.hasTextFocus() ? side : editor),
+  diagnostics: () => [...$('problems').children].map((x) => x.textContent).join('\n'),
+  reveal: (file) => {
+    closeChat();
+    show(file.path);
+  },
+  open: () => {
+    closeDrawers();
+    if ($('chat').hidden) restoreInspector = !$('inspector').hidden;
+    $('inspector').hidden = true;
+    $('chat').hidden = false;
+    $('ask').classList.add('selected');
+  },
+  close: closeChat,
+});
+chat.register(editor);
+
 function primary() {
   return (
     ['/main.mbr', '/main.ember'].find((p) => files.has(p)) ??
@@ -240,14 +396,16 @@ function show(path: string, line?: number, col = 1) {
     persist();
     paintPc();
     updateNumbers();
-    if (!session && !updating && path !== generated) schedule();
+    if (!syncing) liveAsm();
+    chat.summary();
+    if (!syncing && !session && !updating && path !== generated) schedule();
   }
   if (line) {
     editor.setPosition({ lineNumber: line, column: col });
     editor.revealLineInCenterIfOutsideViewport(line);
   }
   closeDrawers();
-  if (!compact.matches) editor.focus();
+  if (!compact.matches && !syncing && $('chat').hidden) editor.focus();
 }
 function closeTab(path: string) {
   if (tabs.length === 1) return;
@@ -268,6 +426,8 @@ function discard(path: string) {
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   invalidate();
+  chat.reset();
+  side?.setModel(null);
   updating = true;
   editor.setModel(null);
   for (const path of [...files.keys()]) discard(path);
@@ -712,6 +872,11 @@ function invalidate() {
 }
 function schedule() {
   clearTimeout(pending);
+  if (!$('assembly').hidden) {
+    $('mapping').textContent = 'Compiling…';
+    sourceMarks.clear();
+    asmMarks?.clear();
+  }
   status('Checking…');
   pending = window.setTimeout(() => check(), 210);
 }
@@ -795,7 +960,12 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
           message += ' · ' + nameOf(active) + ' outside build';
       }
       if (files.has(generated) && files.get(generated)!.getValue() !== (build.assembly ?? '')) {
-        files.get(generated)!.setValue(build.assembly ?? '');
+        syncing = true;
+        try {
+          files.get(generated)!.setValue(build.assembly ?? '');
+        } finally {
+          syncing = false;
+        }
         bp.delete(generated);
         paintPoints(generated);
       }
@@ -819,6 +989,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     status(message, n > 0);
     if (verbose || !$('output').childElementCount) log(message, n ? 'bad' : 'good');
     if (verbose && (n || !compact.matches)) pane(n ? 'problems' : 'output');
+    liveAsm();
     loadingLibrary = loading;
     updateNumbers();
     if (panel === 'ast' || panel === 'tokens' || panel === 'machine') tree();
@@ -1158,6 +1329,7 @@ function start(run: boolean, reset = false) {
   if (!s.program.devices.length) $('devices').textContent = 'No I/O devices declared.';
   updateStops();
   closeDrawers();
+  closeChat();
   if (!compact.matches) $('inspector').hidden = false;
   updateToggles();
   refresh();
@@ -1198,7 +1370,10 @@ editor.onDidFocusEditorText(() => {
   }
 });
 on('shade', closeDrawers);
-on('panels', () => btn('reveal').click());
+on('panels', () => {
+  closeChat();
+  btn('reveal').click();
+});
 on('breakpoint', () => toggle(active, editor.getPosition()!.lineNumber));
 for (const action of ['undo', 'redo']) on(action, () => editor.trigger('toolbar', action, null));
 for (const key of [
@@ -1241,11 +1416,16 @@ function updateToggles() {
   $('cpu').classList.toggle('selected', !$('inspector').hidden);
 }
 on('explore', () => {
+  if (compact.matches) closeChat();
   $('sidebar').hidden = !$('sidebar').hidden;
   if (narrow.matches) $('inspector').hidden = true;
   updateToggles();
 });
 on('cpu', () => {
+  if (!$('chat').hidden) {
+    restoreInspector = false;
+    closeChat();
+  }
   $('inspector').hidden = !$('inspector').hidden;
   if (narrow.matches) $('sidebar').hidden = true;
   updateToggles();
@@ -1276,7 +1456,7 @@ function responsive() {
   updateNumbers();
   positionControls();
   $('sidebar').hidden = narrow.matches;
-  $('inspector').hidden = compact.matches;
+  $('inspector').hidden = compact.matches || !$('chat').hidden;
   updateToggles();
 }
 narrow.onchange = compact.onchange = responsive;

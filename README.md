@@ -12,6 +12,18 @@ The first visit copies any existing playground drafts. The IDE then autosaves a 
 
 In browsers with a directory picker, Open local folder switches to a separate project. It reads UTF-8 Ember and assembly files up to 1 MB each, skipping hidden and build directories. Save (Ctrl+S) writes the active file explicitly and checks for external edits. Reopen the folder after reloading. Local file names and contents stay out of browser storage. Import and Download are also available without folder access.
 
+### Live assembly
+
+Select **Live ASM** on an Ember file to compile after a short pause while editing. The second editor shows the generated assembly beside your code or below it on a phone. Select a source line to find the corresponding instructions. Select instructions to highlight mapped lines in the first corresponding source file. Startup code and some labels have no mapping.
+
+### Optional RelayPool chat
+
+Select Ember or assembly in either editor and press Ctrl+I or tap the sparkle icon. Connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint. This IDE never embeds a shared service credential. Connection settings and conversation stay in memory until reload. Disconnect clears them.
+
+Load models queries `/models`. Select a model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Workspace allows reading other project files and diagnostics. Large files are excerpted and Agent mode can request more lines. Agent requires native tool calling and may make up to six model requests per turn. It can search the current manual, read shared code, check a scratch build in a separate worker and offer changes. Review the diff before applying. Local files still require Save.
+
+Each build indexes this manual, the playground guides and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.
+
 ## Compile from a terminal
 
 Install the native compiler from this checkout with stable Rust and Cargo.
