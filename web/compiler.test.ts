@@ -1698,6 +1698,47 @@ test('namespaces isolate records and mutable statics and honor local shadowing',
   assert.deepEqual([4000,4004].map(p=>cpu.memory_read(p)),[42,42]);
 });
 
+test('expression bodies lower to a block with one value, preserving the original source',()=>{
+  const source='fn someFun(): Uint = 0; fn main() = *(4000 as *Uint) = someFun() + 42;';
+  const result=load(source);
+  const body=result.ast!.children[0].children[0];
+  assert.equal(body.kind,'Block');
+  assert.deepEqual(body.children.map(n=>n.kind),['Number']);
+  assert.equal(source.slice(body.children[0].start,body.children[0].end),'0');
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  const braces=load('fn someFun(): Uint { 0 } fn main(){*(4000 as *Uint) = someFun() + 42}');
+  assert.deepEqual(result.program!.words,braces.program!.words);
+});
+
+test('expression bodies support generics, associated functions, conditional expressions and exports',()=>{
+  load(`use lib::twice;
+    fn main(){*(4000 as *Uint)=twice(21);}`,new Map([
+    ['/lib.mbr','mod math; export math::twice;'],
+    ['/math.mbr',`struct Box<T>{n:T}
+      impl Box<T>{
+        fn new(n:T):Self = Self{n};
+        fn get(self):T = self.n;
+      }
+      fn Box<T>.value(self):T = self.get();
+      fn id<T>(x:T):T = x;
+      fn twice(n:Uint):Uint =
+        if n == 0 { 0 } else { let b = Box<Uint>::new(id(n)); b.value() * 2 };`]
+  ]));
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('expression bodies require a value and terminator and check the declared return type',()=>{
+  for(const [decl,expected] of [
+    ['fn f():Uint = 1',/Expected ;/],
+    ['fn f():Uint = ;',/Expected .*expression/],
+    ['fn f():Uint = true;',/Uint.*Bool/],
+    ['fn f():Uint = if true {1}\n@!include(/bad)\nelse {2};',/only allowed at the top level/],
+    ['asm fn f():Uint = 0;',/Expected \{/]
+  ] as const) assert.match(compile(decl+' fn main(){}').error!.reason,expected,decl);
+});
+
 test('use keeps names inside the importing module, including through aliases and globs',()=>{
   const source=`mod mem {fn copySlice():Uint{42}}
     mod string {

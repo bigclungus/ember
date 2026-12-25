@@ -168,7 +168,10 @@ impl FileScope {
         }
         use Declaration::*;
         match (&self.item, text) {
-            // A static initializer can itself end in a closing brace.
+            // Initializers and expression bodies can contain braces before
+            // the semicolon. A generic result type can end with the token >=.
+            (UntilBrace, "=" | ">=") => self.item = UntilSemicolon,
+            (UntilSemicolon, _) if text != ";" => {}
             (_, "io" | "static" | "use" | "export") => self.item = UntilSemicolon,
             (_, "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,

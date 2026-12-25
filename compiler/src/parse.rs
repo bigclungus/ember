@@ -405,7 +405,20 @@ impl Parser<'_> {
         } else {
             "()".into()
         };
-        args.push(if raw { self.asm_body()? } else { self.block()? });
+        let body = if raw {
+            self.asm_body()?
+        } else if self.eat("=") {
+            let start = self.tokens[self.i - 1].span;
+            if matches!(self.text(), ";" | "}" | "") {
+                return Err(self.expected("an expression after ="));
+            }
+            let result = self.expr(1)?;
+            self.need(";")?;
+            self.node(start, "Block", "", vec![result])
+        } else {
+            self.block()?
+        };
+        args.push(body);
         let n = self.node(at, "Function", name, args);
         self.b.nodes[n].type_params = self.params.clone();
         Ok(self.declare(n, ret))
