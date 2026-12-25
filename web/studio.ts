@@ -1,12 +1,13 @@
 import { Libraries, libraryName, commitUrl } from './github.js';
 import { valueView } from './value.js';
-import { displayWord, type Ty } from './types.js';
+import { inspectValue, localRows } from './runtime.js';
+import { type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
 import { compile, ENTRY, validPath, sourceSpan, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
-import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
+import { type Cpu } from './cpu.js';
 import type { LineAddresses } from './assembler.js';
 
 const get = (id: string) => document.getElementById(id)!;
@@ -532,7 +533,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
           const pc = cpu.pc() >>> 0;
           const variable = refs.map(r=>snapshot!.analysis!.bindings.get(r)!).find(v=>pc >= v.from && pc < v.until);
           if (!variable) { name.title = ref.text+' · out of scope'; return; }
-          const value = inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset);
+          const value = inspectValue(cpu,snapshot,variable.type,(cpu.register_f()>>>0)+variable.offset);
           name.title = variable.node.text + ': ' + variable.type + ' = ' + value + ' ' + location(variable);
         };
         code.append(line.slice(cursor,ref.col-1), name);
@@ -561,33 +562,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   }
   button('show-source').onclick = () => { showSource = true; showListing(); };
   button('show-asm').onclick = () => { showSource = false; showListing(); };
-  function inspectValue(t: Ty, address: number, level = 0): string {
-    if (level >= 4) return '…';
-    if (t.record) {
-      const tag = t.kind === 'enum' ? cpu.memory_read(address)>>>0 : 0;
-      const shape = t.shapes[tag];
-      if (!shape) return 'invalid tag '+tag;
-      const name = t.kind === 'enum' ? shape.name : t.kind === 'tuple' ? '' : t.name;
-      if (shape.form === 'unit') return name;
-      const named = shape.form === 'fields';
-      const fields = shape.fields.slice(0,6).map(f=>(named ? f.name+': ' : '')+inspectValue(f.type,address+f.offset,level+1));
-      if (shape.fields.length>6) fields.push('…');
-      return name+(named ? ' { ' : '(')+fields.join(', ')+(named ? ' }' : t.kind==='tuple' && fields.length===1 ? ',)' : ')');
-    }
-    if (!t.size) return '0 bytes';
-    const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address)>>>0;
-    if (t.callable) return [...snapshot!.analysis!.functions.values()].find(fn=>fn.entry===word)?.node.text ?? 'fn @ '+word;
-    if (t.slice) return '@'+word+' · size '+(cpu.memory_read(address+4)>>>0);
-    if (t.array) {
-      if (t.element!.aggregate || t.element!.size !== 1) return '@'+address+' · size '+t.length;
-      const items = Array.from({length:Math.min(t.length!,6)},(_,i)=>displayWord(t.element!,t.element!.narrow ? cpu.memory_byte(address+i) : cpu.memory_read(address+i*t.stride)));
-      return '['+items.join(', ')+(t.length!>6 ? ', …' : '')+']';
-    }
-    return displayWord(t,word);
-  }
   function trace() {
     if (get('runtime').hidden) return;
-    let pc = cpu.pc()>>>0, f = cpu.register_f()>>>0;
+    const pc = cpu.pc()>>>0;
     const span = snapshot?.locations[pc];
     const index = showSource && span ? span.line-1 : pcLines[pc];
     const row = listing.children[index] as HTMLElement | undefined;
@@ -609,27 +586,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const instance = functions?.find(fn=>fn.template && fn.entry <= pc && pc < fn.end);
     if (instance) info.textContent += ' · '+instance.node.text;
     if (locals.hidden) return;
-    const rows: string[] = [];
-    if (functions) {
-      const raw = functions.find(fn=>fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody');
-      if (raw) rows.push(raw.node.text+'()    asm fn · arguments in registers / stack');
-      while (f >= STACK_BOTTOM && f <= MEMORY_BYTES - 8) {
-        const fn = functions.find(fn => fn.frame <= pc && pc < fn.exit);
-        if (!fn) break;
-        rows.push(fn.node.text + '()    F = ' + f);
-        const visible = new Map(fn.variables.filter(v=>pc>=v.from && pc<v.until).map(v=>[v.node.text,v]));
-        for (const v of visible.values())
-          rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + inspectValue(v.type,f+v.offset) + '    ' + location(v));
-        const parent = cpu.memory_read(f)>>>0;
-        if (parent <= f) break;
-        pc = (cpu.memory_read(f+4)>>>0)-4;
-        f = parent;
-      }
-    }
-    for (const [name,g] of snapshot?.analysis?.globals ?? []) {
-      const addr = snapshot?.program?.symbols.get(snapshot.analysis!.globalLabels.get(name)!.toUpperCase());
-      if (addr !== undefined) rows.push('static ' + name + ': ' + g.declared + ' = ' + inspectValue(g.declared!,addr));
-    }
+    const rows = localRows(cpu,snapshot);
     const text = rows.join('\n') || (functions ? 'No active source frame at this instruction.' : 'Load a compiled Ember program to see locals.');
     if (locals.textContent !== text) locals.textContent = text;
   }

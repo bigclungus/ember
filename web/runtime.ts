@@ -1,0 +1,253 @@
+import { location, stopReason, type Build } from './compiler.js';
+import { displayWord, type Ty } from './types.js';
+import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
+import type { Program, Device } from './assembler.js';
+
+export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[], changed: () => void) {
+  const refreshDevices: Array<() => void> = [];
+  container.replaceChildren();
+  if (!devices.length) {
+    container.textContent = 'No I/O devices declared.';
+    return refreshDevices;
+  }
+  for (const device of devices) {
+    const row = document.createElement('div');
+    row.className = `device device-${device.kind}`;
+    const label = document.createElement('div');
+    label.className = 'device-label';
+    label.textContent = `${device.name} · ${device.kind} · ${device.address}`;
+    row.append(label);
+    if (device.kind === 'lamp') {
+      const control = document.createElement('output');
+      control.className = 'indicator';
+      row.append(control);
+      refreshDevices.push(() => {
+        const on = cpu.device_state(device.address) === 1;
+        control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
+        control.classList.toggle('on', on);
+      });
+    } else if (device.kind === 'switch') {
+      const housing = document.createElement('label');
+      housing.className = 'toggle-housing';
+      const control = document.createElement('input');
+      control.type = 'checkbox';
+      control.setAttribute('aria-label', `${device.name} switch`);
+      const lever = document.createElement('span');
+      lever.className = 'toggle-lever';
+      lever.setAttribute('aria-hidden', 'true');
+      control.addEventListener('change', () => {
+        cpu.device_set_switch(device.address, Number(control.checked));
+        changed();
+      });
+      housing.append(control, lever);
+      row.append(housing);
+      refreshDevices.push(() => {
+        control.checked = cpu.device_state(device.address) === 1;
+      });
+    } else if (device.kind === 'textout') {
+      const display = document.createElement('pre');
+      display.className = 'crt-screen crt-output';
+      display.setAttribute('aria-label', `${device.name} text output`);
+      const notice = document.createElement('div');
+      notice.className = 'device-notice';
+      row.append(display, notice);
+      refreshDevices.push(() => {
+        let text = '';
+        for (let i = 0; i < device.width; i++)
+          text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
+        if (display.textContent !== text) display.textContent = text;
+      });
+    } else {
+      const form = document.createElement('form');
+      form.className = 'crt-input';
+      const control = document.createElement('input');
+      control.type = 'text';
+      control.className = 'crt-screen';
+      control.autocomplete = 'off';
+      control.maxLength = 1;
+      control.setAttribute('aria-label', `${device.name} input character`);
+      const send = document.createElement('button');
+      send.type = 'submit';
+      send.textContent = 'Send character (empty = Enter)';
+      const display = document.createElement('div');
+      display.className = 'device-notice';
+      const notice = document.createElement('div');
+      notice.className = 'device-notice';
+      notice.setAttribute('role', 'status');
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const char = control.value;
+        if (char && !/^[\x20-\x7e]$/.test(char)) {
+          notice.textContent = 'One printable ASCII character only.';
+          return;
+        }
+        cpu.text_stage_clear();
+        cpu.text_stage_push(char ? char.charCodeAt(0) : 10);
+        const accepted = cpu.text_submit(device.address);
+        control.value = '';
+        notice.textContent = accepted ? '' : 'Character dropped: input occupied.';
+        changed();
+      });
+      form.append(control, send);
+      row.append(form, display, notice);
+      refreshDevices.push(() => {
+        display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
+      });
+    }
+    container.append(row);
+  }
+  return refreshDevices;
+}
+
+export function loadImage(cpu: Cpu, assembled: Program, build?: Build) {
+  const { words } = assembled;
+  cpu.reset();
+  if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
+  for (const word of words) {
+    if (!cpu.append(word)) throw new Error('Could not load program into memory.');
+  }
+  for (const device of assembled.devices) {
+    for (let i = 0; i < (device.width || 1); i++) {
+      if (!cpu.device_add(device.address + i, { lamp: 1, switch: 2, textout: 3, textin: 4 }[device.kind]))
+        throw new Error('Could not map I/O device.');
+    }
+    if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler))
+      throw new Error('Could not configure interrupt handler.');
+  }
+  if (build?.analysis) {
+    const symbols = new Map(assembled.symbols);
+    for (const [name, fn] of build.analysis.functions) symbols.set(name.toUpperCase(), fn.entry);
+    for (const [name, port] of build.analysis.ports) symbols.set(name.toUpperCase(), port.address);
+    for (const name of build.analysis.globals.keys()) {
+      const address = symbols.get(build.analysis.globalLabels.get(name)!.toUpperCase());
+      if (address !== undefined) symbols.set(name.toUpperCase(), address);
+    }
+    assembled.symbols = symbols;
+  }
+}
+
+export function instructionStatus(result: number, cpu: Cpu, length: number, build?: Build) {
+  if (result === 13) {
+    return 'Alignment fault. Word accesses require an address divisible by four.';
+  }
+  if (result === 12) {
+    return (build && stopReason(build, cpu)) ?? 'Program halted. Load / reset to run again.';
+  }
+  if (result === 2) {
+    return 'Invalid instruction in memory.';
+  }
+  if (result === 3) {
+    return 'Memory access fault (out of range or invalid device access).';
+  }
+  if (result === 10) {
+    return 'Division by zero. EmberCPU state unchanged.';
+  }
+  if (result === 11) {
+    return 'IRET outside an interrupt handler.';
+  }
+  const stackErrors: Partial<Record<number, string>> = {
+    5: 'Stack is not enabled.',
+    6: 'Stack overflow.',
+    7: 'Stack underflow.',
+    8: 'Invalid stack pointer.',
+    9: 'Invalid return address.',
+  };
+  if (stackErrors[result]) {
+    return stackErrors[result];
+  }
+  if (result === 0 || cpu.pc() >>> 0 >= length) return 'Program finished.';
+  return 'Stepped one instruction.';
+}
+
+export function inspectValue(
+  cpu: Cpu,
+  snapshot: Build | undefined,
+  t: Ty,
+  address: number,
+  level = 0,
+): string {
+  if (level >= 4) return '…';
+  if (t.record) {
+    const tag = t.kind === 'enum' ? cpu.memory_read(address) >>> 0 : 0;
+    const shape = t.shapes[tag];
+    if (!shape) return 'invalid tag ' + tag;
+    const name = t.kind === 'enum' ? shape.name : t.kind === 'tuple' ? '' : t.name;
+    if (shape.form === 'unit') return name;
+    const named = shape.form === 'fields';
+    const fields = shape.fields
+      .slice(0, 6)
+      .map(
+        (f) =>
+          (named ? f.name + ': ' : '') + inspectValue(cpu, snapshot, f.type, address + f.offset, level + 1),
+      );
+    if (shape.fields.length > 6) fields.push('…');
+    return (
+      name +
+      (named ? ' { ' : '(') +
+      fields.join(', ') +
+      (named ? ' }' : t.kind === 'tuple' && fields.length === 1 ? ',)' : ')')
+    );
+  }
+  if (!t.size) return '0 bytes';
+  const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address) >>> 0;
+  if (t.callable)
+    return (
+      [...snapshot!.analysis!.functions.values()].find((fn) => fn.entry === word)?.node.text ?? 'fn @ ' + word
+    );
+  if (t.slice) return '@' + word + ' · size ' + (cpu.memory_read(address + 4) >>> 0);
+  if (t.array) {
+    if (t.element!.aggregate || t.element!.size !== 1) return '@' + address + ' · size ' + t.length;
+    const items = Array.from({ length: Math.min(t.length!, 6) }, (_, i) =>
+      displayWord(
+        t.element!,
+        t.element!.narrow ? cpu.memory_byte(address + i) : cpu.memory_read(address + i * t.stride),
+      ),
+    );
+    return '[' + items.join(', ') + (t.length! > 6 ? ', …' : '') + ']';
+  }
+  return displayWord(t, word);
+}
+
+export function localRows(cpu: Cpu, snapshot?: Build) {
+  let pc = cpu.pc() >>> 0,
+    f = cpu.register_f() >>> 0;
+  const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
+  const rows: string[] = [];
+  if (functions) {
+    const raw = functions.find(
+      (fn) => fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody',
+    );
+    if (raw) rows.push(raw.node.text + '()    asm fn · arguments in registers / stack');
+    while (f >= STACK_BOTTOM && f <= MEMORY_BYTES - 8) {
+      const fn = functions.find((fn) => fn.frame <= pc && pc < fn.exit);
+      if (!fn) break;
+      rows.push(fn.node.text + '()    F = ' + f);
+      const visible = new Map(
+        fn.variables.filter((v) => pc >= v.from && pc < v.until).map((v) => [v.node.text, v]),
+      );
+      for (const v of visible.values())
+        rows.push(
+          '  ' +
+            v.node.text +
+            ': ' +
+            v.type +
+            ' = ' +
+            inspectValue(cpu, snapshot, v.type, f + v.offset) +
+            '    ' +
+            location(v),
+        );
+      const parent = cpu.memory_read(f) >>> 0;
+      if (parent <= f) break;
+      pc = (cpu.memory_read(f + 4) >>> 0) - 4;
+      f = parent;
+    }
+  }
+  for (const [name, g] of snapshot?.analysis?.globals ?? []) {
+    const addr = snapshot?.program?.symbols.get(snapshot.analysis!.globalLabels.get(name)!.toUpperCase());
+    if (addr !== undefined)
+      rows.push(
+        'static ' + name + ': ' + g.declared + ' = ' + inspectValue(cpu, snapshot, g.declared!, addr),
+      );
+  }
+  return rows;
+}

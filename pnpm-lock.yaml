@@ -8,17 +8,35 @@ importers:
 
   .:
     devDependencies:
+      '@fontsource/jetbrains-mono':
+        specifier: 5.2.5
+        version: 5.2.5
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
+      '@vscode/codicons':
+        specifier: 0.0.36
+        version: 0.0.36
+      monaco-editor:
+        specifier: 0.52.2
+        version: 0.52.2
       typescript:
         specifier: 5.9.3
         version: 5.9.3
 
 packages:
 
+  '@fontsource/jetbrains-mono@5.2.5':
+    resolution: {integrity: sha512-TPZ9b/uq38RMdrlZZkl0RwN8Ju9JxuqMETrw76pUQFbGtE1QbwQaNsLlnUrACNNBNbd0NZRXiJJSkC8ajPgbew==}
+
   '@types/node@24.19.5':
     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
+
+  '@vscode/codicons@0.0.36':
+    resolution: {integrity: sha512-wsNOvNMMJ2BY8rC2N2MNBG7yOowV3ov8KlvUE/AiVUlHKTfWsw3OgAOQduX7h0Un6GssKD3aoTVH+TF3DSQwKQ==}
+
+  monaco-editor@0.52.2:
+    resolution: {integrity: sha512-GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6sTnMLnOZ3ztSiKcciFUkIJwQ==}
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
@@ -30,9 +48,15 @@ packages:
 
 snapshots:
 
+  '@fontsource/jetbrains-mono@5.2.5': {}
+
   '@types/node@24.19.5':
     dependencies:
       undici-types: 7.24.6
+
+  '@vscode/codicons@0.0.36': {}
+
+  monaco-editor@0.52.2: {}
 
   typescript@5.9.3: {}
 

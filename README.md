@@ -2,6 +2,16 @@
 
 [Open Ember](https://apps.clung.us/ember/) to write a program, inspect its compilation to EmberASM, and step through it on EmberCPU. The 32-bit processor is written in Rust and has six general-purpose registers, a status register, a program counter, a stack pointer and unified byte-addressed memory.
 
+## Full-page IDE
+
+[Open Ember IDE](https://apps.clung.us/ember/ide) for a Monaco workspace backed by the same Rust compiler, assembler and CPU as the playground. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
+
+Click the gutter or press F9 to toggle a breakpoint. F5 starts or resumes debugging. Step over with F10, into a call with F11 and out with Shift+F11. Use EmberASM above the editor to view generated instructions or save an editable copy. Value evaluates an expression on an isolated CPU. Memory accepts addresses and labels.
+
+The first visit copies any existing playground drafts. The IDE then autosaves a separate workspace in this browser. Clearing site storage removes browser files. Download files you want to keep elsewhere.
+
+In browsers with a directory picker, Open local folder switches to a separate project. It reads UTF-8 Ember and assembly files up to 1 MB each, skipping hidden and build directories. Save (Ctrl+S) writes the active file explicitly and checks for external edits. Reopen the folder after reloading. Local file names and contents stay out of browser storage. Import and Download are also available without folder access.
+
 ## Compile from a terminal
 
 Install the native compiler from this checkout with stable Rust and Cargo.

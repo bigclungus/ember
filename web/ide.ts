@@ -1,0 +1,1271 @@
+import type * as M from 'monaco-editor';
+import { registerLanguages, symbols, type Model, type SymbolInfo } from './ide-language.js';
+import {
+  browserProject,
+  storageKey,
+  isAsm,
+  picker,
+  readFolder,
+  saveLocal,
+  readText,
+  supported,
+  type Project,
+} from './ide-files.js';
+import { compile, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
+import { assemble, type Program, type LineAddresses } from './assembler.js';
+import { cpuExports, MEMORY_BYTES, STACK_BOTTOM } from './cpu.js';
+import { valueView } from './value.js';
+import { instance } from './toolchain.js';
+import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
+import { Libraries, libraryName } from './github.js';
+import { mountDevices, loadImage, localRows, instructionStatus } from './runtime.js';
+import type { Tree } from './language.js';
+
+const $ = (id: string) => document.getElementById(id)!;
+const btn = (id: string) => $(id) as HTMLButtonElement;
+const input = (id: string) => $(id) as HTMLInputElement;
+const dialog = (id: string) => $(id) as HTMLDialogElement;
+const cpu = cpuExports(instance);
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+function icon(id: string) {
+  const el = element('i', 'codicon codicon-' + id);
+  el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+for (const el of document.querySelectorAll<HTMLElement>('[data-icon]')) {
+  el.prepend(icon(el.dataset.icon!));
+  if (el.title) el.setAttribute('aria-label', el.title);
+}
+function row(id: string, text: string, action: () => void, extra = '') {
+  const b = element('button', 'item');
+  b.append(icon(id), element('span', '', text));
+  if (extra) b.append(element('small', '', extra));
+  b.title = text;
+  b.onclick = action;
+  return b;
+}
+let noticeTimer = 0;
+function notify(msg: string) {
+  $('notice').hidden = false;
+  $('notice').textContent = msg;
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => ($('notice').hidden = true), 5500);
+}
+function error(e: unknown) {
+  if (e instanceof DOMException && e.name === 'AbortError') return;
+  notify(e instanceof Error ? e.message : String(e));
+}
+function on(id: string, action: () => unknown) {
+  $(id).onclick = async () => {
+    try {
+      await action();
+    } catch (e) {
+      error(e);
+    }
+  };
+}
+const amd = (
+  window as unknown as {
+    require: {
+      config(opts: unknown): void;
+      (deps: string[], done: () => void, fail: (e: unknown) => void): void;
+    };
+  }
+).require;
+amd.config({ paths: { vs: './vs' } });
+const m = await new Promise<typeof M>((resolve, reject) =>
+  amd(['vs/editor/editor.main'], () => resolve((window as unknown as { monaco: typeof M }).monaco), reject),
+).catch((e) => {
+  $('loading').textContent = 'Monaco failed to load. Reload the page to retry.';
+  throw e;
+});
+const generated = ':generated';
+const files = new Map<string, Model>(),
+  views = new Map<string, M.editor.ICodeEditorViewState>();
+const originals = new Map<string, string>();
+const dirty = new Set<string>();
+const nameOf = (p: string) => (p === generated ? 'Generated.asm' : p.split('/').pop()!);
+const display = (p: string) =>
+  p === generated ? 'Generated.asm' : p.startsWith('/') ? p.slice(1) : libraryName(p);
+const asmFile = (p: string) => p === generated || isAsm(p);
+const writable = (p: string) => p.startsWith('/');
+const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
+const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
+let folder: FileSystemDirectoryHandle | undefined;
+let addressMode = false;
+let active = '',
+  entry = '',
+  tabs: string[] = [],
+  library = new Libraries(),
+  index: SymbolInfo[] = [];
+let pending = 0,
+  updating = false,
+  storeFailed = false,
+  storageBlocked = false;
+const bp = new Map<string, number[]>();
+const narrow = matchMedia('(max-width:700px)'),
+  compact = matchMedia('(max-width:920px)');
+registerLanguages(
+  m,
+  () => index,
+  (model, line, col) => show(pathOf(model), line, col),
+);
+$('editor').replaceChildren();
+await document.fonts.load('14px EmberMono').catch(() => {});
+const editor = m.editor.create($('editor'), {
+  model: null,
+  theme: 'ember-coal',
+  automaticLayout: true,
+  glyphMargin: true,
+  minimap: { enabled: false },
+  fontFamily: 'EmberMono, Consolas, "Liberation Mono", monospace',
+  fontSize: narrow.matches ? 13 : 14,
+  lineHeight: narrow.matches ? 21 : 24,
+  lineNumbersMinChars: 3,
+  padding: { top: 12, bottom: 12 },
+  scrollBeyondLastLine: false,
+  stickyScroll: { enabled: false },
+  overviewRulerBorder: false,
+  tabSize: 2,
+  insertSpaces: true,
+  detectIndentation: false,
+  renderLineHighlight: 'all',
+  fixedOverflowWidgets: true,
+  bracketPairColorization: { enabled: true },
+  smoothScrolling: true,
+  ariaLabel: 'Ember IDE editor',
+  wordBasedSuggestions: 'currentDocument',
+});
+const execution = editor.createDecorationsCollection();
+const bpIds = new Map<string, string[]>();
+function modelFor(path: string, text: string) {
+  const uri = m.Uri.from({
+    scheme: 'ember',
+    path: writable(path) ? path : '/.virtual/' + encodeURIComponent(path),
+  });
+  const model = m.editor.createModel(text, asmFile(path) ? 'emberasm' : 'ember', uri);
+  model.updateOptions({ tabSize: 2, insertSpaces: true });
+  files.set(path, model);
+  if (writable(path))
+    model.onDidChangeContent(() => {
+      if (updating) return;
+      if (folder) {
+        if (content(model) !== originals.get(path)) dirty.add(path);
+        else dirty.delete(path);
+      }
+      // Monaco tracks the line numbers of gutter decorations as text moves.
+      const lines = (bpIds.get(path) ?? []).flatMap(
+        (id) => model.getDecorationRange(id)?.startLineNumber ?? [],
+      );
+      if (lines.length || bp.has(path)) bp.set(path, [...new Set(lines)]);
+      invalidate();
+      persist();
+      drawFiles();
+      schedule();
+    });
+  paintPoints(path);
+  return model;
+}
+function persist() {
+  if (updating || !active) return;
+  if (folder) {
+    $('saved').textContent = dirty.size ? dirty.size + ' unsaved' : 'Local folder';
+    $('saved').classList.toggle('bad', dirty.size > 0);
+    return;
+  }
+  try {
+    if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
+    const project: Project = {
+      entry,
+      files: [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]),
+      active: writable(active) ? active : entry,
+      tabs: tabs.filter(writable),
+      breakpoints: [...bp].filter(([p]) => writable(p)),
+    };
+    localStorage.setItem(storageKey, JSON.stringify(project));
+    storeFailed = false;
+  } catch (e) {
+    if (!storeFailed) error(e);
+    storeFailed = true;
+  }
+  $('saved').textContent = storeFailed ? 'Not saved' : 'Saved in browser';
+  $('saved').classList.toggle('bad', storeFailed);
+}
+function unsaved() {
+  return !!dirty.size || storeFailed;
+}
+window.addEventListener('beforeunload', (event) => {
+  if (unsaved()) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+function primary() {
+  return (
+    ['/main.mbr', '/main.ember'].find((p) => files.has(p)) ??
+    (files.has('/lib.mbr') || files.has('/lib.ember')
+      ? ''
+      : ([...files.keys()].find((p) => writable(p) && !isAsm(p)) ?? ''))
+  );
+}
+function show(path: string, line?: number, col = 1) {
+  const model = files.get(path);
+  if (!model) return;
+  if (active !== path) {
+    if (active && editor.getModel()) views.set(active, editor.saveViewState()!);
+    if (!updating && (isAsm(path) || isAsm(active)) && session?.path !== path) invalidate();
+    const needsBuild = path === generated && !image?.build?.assembly;
+    if (needsBuild && active !== generated) {
+      // When returning from a standalone assembly tab, compile the Ember
+      // entry again instead of showing a stale read-only listing.
+      const result = check(false, entry);
+      if (!result?.build?.assembly) {
+        drawFiles();
+        pane('problems');
+        return;
+      }
+    }
+    active = path;
+    if (!tabs.includes(path)) tabs.push(path);
+    editor.setModel(model);
+    editor.updateOptions({ readOnly: !writable(path) });
+    if (views.has(path)) editor.restoreViewState(views.get(path)!);
+    drawFiles();
+    persist();
+    paintPc();
+    updateNumbers();
+    if (!session && !updating && path !== generated) schedule();
+  }
+  if (line) {
+    editor.setPosition({ lineNumber: line, column: col });
+    editor.revealLineInCenterIfOutsideViewport(line);
+  }
+  if (narrow.matches) $('sidebar').hidden = true;
+  updateToggles();
+  editor.focus();
+}
+function closeTab(path: string) {
+  if (tabs.length === 1) return;
+  const at = tabs.indexOf(path);
+  tabs = tabs.filter((p) => p !== path);
+  if (active === path) show(tabs[Math.max(at - 1, 0)]);
+  drawFiles();
+  persist();
+}
+function discard(path: string) {
+  files.get(path)?.dispose();
+  files.delete(path);
+  views.delete(path);
+  bpIds.delete(path);
+  tabs = tabs.filter((p) => p !== path);
+  bp.delete(path);
+  dirty.delete(path);
+}
+function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
+  invalidate();
+  updating = true;
+  editor.setModel(null);
+  for (const path of [...files.keys()]) discard(path);
+  originals.clear();
+  bp.clear();
+  library = new Libraries();
+  folder = dir;
+  active = '';
+  index = [];
+  for (const [path, lines] of project.breakpoints) bp.set(path, lines);
+  for (const [path, text] of project.files) {
+    if (!writable(path) || files.has(path)) continue;
+    modelFor(path, text);
+    if (dir) originals.set(path, text);
+  }
+  if (!files.size) {
+    modelFor('/main.mbr', 'fn main() {\n  \n}\n');
+    dirty.add('/main.mbr');
+  }
+  entry =
+    project.entry !== undefined && (!project.entry || files.has(project.entry)) ? project.entry : primary();
+  tabs = project.tabs.filter((p) => files.has(p));
+  $('project').textContent = dir?.name ?? 'Browser workspace';
+  $('browser').hidden = !dir;
+  $('rename').hidden = $('delete').hidden = !!dir;
+  show(
+    files.has(project.active)
+      ? project.active
+      : entry || ['/lib.mbr', '/lib.ember'].find((p) => files.has(p)) || files.keys().next().value!,
+  );
+  updating = false;
+  persist();
+  check();
+}
+function restore() {
+  let project: Project;
+  try {
+    project = browserProject(localStorage);
+    storageBlocked = false;
+  } catch {
+    storageBlocked = true;
+    project = browserProject({ getItem: () => null, setItem: () => {} });
+  }
+  workspace(project);
+}
+function drawFiles() {
+  const tree = $('files'),
+    bar = $('tabs');
+  const scroll = tree.scrollTop;
+  tree.replaceChildren();
+  bar.replaceChildren();
+  const fileIcon = (p: string) => {
+    const i = icon(asmFile(p) ? 'circuit-board' : 'flame');
+    i.classList.add(asmFile(p) ? 'asm' : 'ember');
+    return i;
+  };
+  for (const p of tabs) {
+    const tab = element('div', 'tab' + (p === active ? ' active' : ''));
+    const item = element('button', '', (dirty.has(p) ? '● ' : '') + nameOf(p));
+    item.title = display(p);
+    item.onclick = () => show(p);
+    item.prepend(fileIcon(p));
+    const close = element('button', 'close');
+    close.title = 'Close ' + nameOf(p);
+    close.append(icon('close'));
+    close.onclick = () => closeTab(p);
+    close.hidden = tabs.length === 1;
+    tab.append(item, close);
+    bar.append(tab);
+    tab.onauxclick = (e) => {
+      if (e.button === 1) closeTab(p);
+    };
+  }
+  bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  let dir = '';
+  for (const p of [...files.keys()]
+    .filter((p) => p !== generated)
+    .sort(
+      (a, b) =>
+        Number(!writable(a)) - Number(!writable(b)) ||
+        a.split('/').length - b.split('/').length ||
+        a.localeCompare(b),
+    )) {
+    const parent = display(p).split('/').slice(0, -1).join('/');
+    if (parent !== dir) {
+      dir = parent;
+      if (dir) {
+        const label = element('div', 'dir', dir);
+        label.prepend(icon('folder-opened'));
+        tree.append(label);
+      }
+    }
+    const item = row('file', nameOf(p), () => show(p), dirty.has(p) ? '●' : !writable(p) ? 'read only' : '');
+    item.title = display(p);
+    item.firstChild!.replaceWith(fileIcon(p));
+    item.classList.toggle('current', p === active);
+    item.classList.toggle(
+      'bad',
+      m.editor.getModelMarkers({ resource: files.get(p)!.uri, owner: 'ember', take: 1 }).length > 0,
+    );
+    if (parent) item.style.paddingLeft = '32px';
+    tree.append(item);
+  }
+  tree.scrollTop = scroll;
+  $('path').textContent =
+    display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '');
+  $('language').textContent = asmFile(active) ? 'EmberASM' : 'Ember';
+  $('copyasm').hidden = active !== generated;
+  $('addresses').hidden = !asmFile(active);
+  $('source-link').hidden = isAsm(active);
+  $('source-link').textContent = active === generated ? 'Go to source' : 'EmberASM';
+  btn('rename').disabled = !writable(active);
+  btn('delete').disabled = !writable(active) || [...files.keys()].filter(writable).length === 1;
+  $('target').textContent =
+    'Entry · ' +
+    nameOf(isAsm(active) ? active : entry || (files.has('/lib.ember') ? '/lib.ember' : '/lib.mbr'));
+  document.title = nameOf(active) + ' · Ember IDE';
+  const outline = $('outline');
+  outline.replaceChildren();
+  for (const s of index.filter((s) => s.model === files.get(active) && s.kind !== 'let'))
+    outline.append(
+      row(
+        s.kind === 'fn' ? 'symbol-method' : s.kind === 'label' ? 'symbol-key' : 'symbol-class',
+        s.name,
+        () => show(active, s.line, s.col),
+        String(s.line),
+      ),
+    );
+  if (!outline.childElementCount) outline.append(element('div', 'muted', 'No symbols'));
+}
+editor.onDidChangeCursorPosition(
+  (e) => ($('cursor').textContent = 'Ln ' + e.position.lineNumber + ', Col ' + e.position.column),
+);
+
+function newPath(message: string, suggestion: string) {
+  const raw = prompt(message, suggestion)?.trim();
+  if (!raw) return;
+  const path = raw.startsWith('/') ? raw : '/' + raw;
+  if (!validPath(path) || !supported(path))
+    throw Error('Use a project path ending in .mbr, .ember, .asm, .emberasm or .s');
+  if (files.has(path)) throw Error('A file with that name already exists.');
+  return path;
+}
+function add(path: string, text: string) {
+  invalidate();
+  modelFor(path, text);
+  if (folder) dirty.add(path);
+  if (!entry || /^\/main\.(mbr|ember)$/.test(path)) entry = primary();
+  show(path);
+  check();
+}
+on('new', () => {
+  const path = newPath('New file', 'module.mbr');
+  if (path) add(path, '');
+});
+on('copyasm', () => {
+  const path = newPath('Editable assembly copy', 'program.asm');
+  if (!path) return;
+  if (!isAsm(path)) throw Error('Use an assembly extension.');
+  add(path, files.get(generated)!.getValue());
+});
+on('rename', () => {
+  if (folder || !writable(active)) return;
+  const path = newPath('Rename file. Update imports separately.', display(active));
+  if (!path) return;
+  const old = active,
+    text = content(files.get(old)!);
+  if (bp.has(old)) bp.set(path, bp.get(old)!);
+  discard(old);
+  if (entry === old) entry = isAsm(path) ? primary() : path;
+  add(path, text);
+});
+on('delete', () => {
+  if (folder || !writable(active) || !confirm('Delete ' + display(active) + ' from browser storage?')) return;
+  const old = active;
+  invalidate();
+  discard(old);
+  if (entry === old) entry = primary();
+  show(entry || [...files.keys()].find(writable)!);
+  check();
+});
+on('download', () => {
+  const a = element('a');
+  a.href = URL.createObjectURL(new Blob([content(files.get(active)!)], { type: 'text/plain' }));
+  a.download = nameOf(active);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+on('import', () => input('upload').click());
+input('upload').onchange = async () => {
+  const selected = Array.from(input('upload').files ?? []);
+  input('upload').value = '';
+  try {
+    const imported = await Promise.all(selected.map(async (f) => ['/' + f.name, await readText(f)] as const));
+    for (const [path, text] of imported) {
+      if (!supported(path) || !validPath(path) || files.has(path)) {
+        notify('Skipped ' + path + ' (existing or unsupported file)');
+        continue;
+      }
+      add(path, text);
+    }
+  } catch (e) {
+    error(e);
+  }
+};
+const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
+$('folder').hidden = !picker();
+on('folder', async () => {
+  if (!safeToLeave()) return;
+  const dir = await picker()!();
+  const project = await readFolder(dir);
+  workspace({ files: [...project], tabs: [], active: '', breakpoints: [] }, dir);
+});
+on('browser', () => {
+  if (safeToLeave()) restore();
+});
+let saving = false;
+on('save', async () => {
+  if (!writable(active)) {
+    btn('download').click();
+    return;
+  }
+  if (!folder) {
+    persist();
+    if (!storeFailed) notify('Saved in browser');
+    return;
+  }
+  const path = active,
+    model = files.get(path)!;
+  if (saving || !dirty.has(path)) return;
+  saving = true;
+  try {
+    const text = content(model);
+    await saveLocal(folder, path, originals.get(path), text);
+    if (files.get(path) === model) {
+      originals.set(path, text);
+      if (content(model) === text) dirty.delete(path);
+      persist();
+      drawFiles();
+      notify('Saved ' + nameOf(path));
+    }
+  } finally {
+    saving = false;
+  }
+});
+type Choice = { label: string; hint?: string; run: () => void };
+function choose(placeholder: string, list: (q: string) => Choice[]) {
+  const pick = dialog('picker'),
+    q = input('query'),
+    results = $('results');
+  q.value = '';
+  q.placeholder = placeholder;
+  q.setAttribute('aria-label', placeholder);
+  let current = 0;
+  function select(i: number) {
+    const rows = results.querySelectorAll('button');
+    if (!rows.length) return;
+    current = (i + rows.length) % rows.length;
+    rows.forEach((b, j) => b.classList.toggle('chosen', j === current));
+    rows[current].scrollIntoView({ block: 'nearest' });
+  }
+  q.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      results.querySelectorAll('button')[current]?.click();
+    }
+    if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+      e.preventDefault();
+      select(current + (e.key === 'ArrowDown' ? 1 : -1));
+    }
+  };
+  function update() {
+    results.replaceChildren();
+    for (const item of list(q.value.toLowerCase()).slice(0, 100)) {
+      results.append(
+        row(
+          'chevron-right',
+          item.label,
+          () => {
+            pick.close();
+            item.run();
+          },
+          item.hint,
+        ),
+      );
+    }
+    if (!results.childElementCount) results.append(element('div', 'muted', 'No matches'));
+    select(0);
+  }
+  pick.showModal();
+  q.focus();
+  q.oninput = update;
+  update();
+}
+on('quick', () =>
+  choose('Go to file', (q) =>
+    [...files.keys()]
+      .filter((p) => display(p).toLowerCase().includes(q))
+      .map((p) => ({ label: display(p), run: () => show(p) })),
+  ),
+);
+on('target', () =>
+  choose('Select entry file', (q) =>
+    [...files.keys()]
+      .filter((p) => writable(p) && p.toLowerCase().includes(q))
+      .map((p) => ({
+        label: display(p),
+        run: () => {
+          invalidate();
+          if (!isAsm(p)) entry = /^\/lib\.(mbr|ember)$/.test(p) ? '' : p;
+          show(p);
+          persist();
+          check();
+        },
+      })),
+  ),
+);
+on('search', () =>
+  choose('Find in workspace', (q) => {
+    const matches: Choice[] = [];
+    for (const [path, model] of files) {
+      if (!q || !writable(path)) continue;
+      for (const found of model.findMatches(q, false, false, false, null, false, 100 - matches.length)) {
+        const { startLineNumber: line, startColumn: col } = found.range;
+        matches.push({
+          label: model.getLineContent(line).trim(),
+          hint: display(path) + ':' + line,
+          run: () => {
+            show(path, line, col);
+            editor.setSelection(found.range);
+          },
+        });
+      }
+      if (matches.length >= 100) break;
+    }
+    return matches;
+  }),
+);
+for (const d of document.querySelectorAll('dialog'))
+  d.onclick = (e) => {
+    if (e.target === d) d.close();
+  };
+
+type Image = { path: string; build?: Build; program: Program; addresses: LineAddresses };
+function project() {
+  const sources = new Map(library.files);
+  for (const [p, v] of files) if (writable(p) && p !== entry && !isAsm(p)) sources.set(p, v.getValue());
+  return { main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
+}
+let loadingLibrary = false;
+const values = valueView(project);
+let image: Image | undefined,
+  session: Image | undefined,
+  version = 0;
+let running = false,
+  finished = false,
+  tick = 0,
+  steps = 0;
+let panel = 'output',
+  page = 0,
+  follow = true;
+let refreshDevices: (() => void)[] = [];
+function log(text: string, cls = '') {
+  const el = element('div', cls, text);
+  el.prepend(element('span', 'log-time', new Date().toTimeString().slice(0, 8)));
+  const out = $('output');
+  out.append(el);
+  if (out.childElementCount > 200) out.firstChild?.remove();
+  out.scrollTop = out.scrollHeight;
+}
+function status(text: string, bad = false) {
+  $('status').textContent = text;
+  $('status').className = bad ? 'bad' : 'good';
+}
+function pane(view: string) {
+  $('dock').hidden = false;
+  panel = view;
+  for (const b of document.querySelectorAll<HTMLElement>('[data-view]'))
+    b.classList.toggle('selected', b.dataset.view === view);
+  const key = ['memory', 'stack'].includes(view)
+    ? 'ram'
+    : ['ast', 'tokens', 'machine'].includes(view)
+      ? 'tree'
+      : view;
+  for (const p of ['ram', 'output', 'tree', 'problems', 'value']) $(p).hidden = p !== key;
+  follow = true;
+  page = view === 'stack' ? STACK_BOTTOM : 0;
+  if (key === 'ram') memory();
+  if (key === 'tree') tree();
+  if (key === 'value') input('value-expr').focus();
+  document.querySelector('#dock .selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+for (const b of document.querySelectorAll<HTMLElement>('[data-view]'))
+  b.onclick = () => pane(b.dataset.view!);
+function tree() {
+  const view = $('tree'),
+    build = image?.build;
+  view.replaceChildren();
+  if (panel === 'machine' && image) {
+    view.textContent = image.program.words
+      .map(
+        (v, i) =>
+          String(4 * i).padStart(6) + '    0x' + (v >>> 0).toString(16).padStart(8, '0') + '    ' + (v >>> 0),
+      )
+      .join('\n');
+    return;
+  }
+  if (!build) {
+    view.textContent = 'Build an Ember program to inspect this stage.';
+    return;
+  }
+  let count = 0;
+  function visit(n: Tree, depth: number) {
+    if (++count > 4000) return;
+    const at = sourceSpan(build!, n);
+    const ty = build!.analysis?.types.get(n);
+    const el = row('symbol-method', n.kind + ' ' + n.text + (ty ? ' → ' + ty : ''), () =>
+      show(mapFile(at.file), at.line, at.col),
+    );
+    el.style.paddingLeft = 12 + depth * 16 + 'px';
+    view.append(el);
+    for (const child of n.children) visit(child, depth + 1);
+  }
+  if (panel === 'ast' && build.ast) visit(build.ast, 0);
+  else
+    view.textContent = build.tokens
+      .slice(0, 4000)
+      .map((t) => t.line + ':' + t.col + '    ' + t.kind.padEnd(14) + t.text)
+      .join('\n');
+  if (count > 4000 || (panel === 'tokens' && build.tokens.length > 4000))
+    view.append('Showing first 4,000 items.');
+}
+const mapFile = (file?: string) => (file && file !== ENTRY ? file : entry);
+function invalidate() {
+  version++;
+  clearTimeout(pending);
+  if (session) stop();
+  image = undefined;
+  values.clear();
+  loadingLibrary = false;
+}
+function schedule() {
+  clearTimeout(pending);
+  status('Checking…');
+  pending = window.setTimeout(() => check(), 210);
+}
+function check(verbose = false, path = isAsm(active) ? active : entry) {
+  clearTimeout(pending);
+  if (session) stop();
+  const stamp = ++version;
+  image = undefined;
+  const markers = new Map<string, M.editor.IMarkerData[]>();
+  const problems = $('problems');
+  problems.replaceChildren();
+  function problem(file: string, line: number, col: number, text: string, length = 1) {
+    const model = files.get(file);
+    if (model) {
+      line = Math.max(1, Math.min(model.getLineCount(), line));
+      col = Math.max(1, Math.min(model.getLineMaxColumn(line), col));
+      const list = markers.get(file) ?? [];
+      list.push({
+        severity: m.MarkerSeverity.Error,
+        message: text,
+        startLineNumber: line,
+        startColumn: col,
+        endLineNumber: line,
+        endColumn: Math.max(col + 1, Math.min(col + length, model.getLineMaxColumn(line))),
+      });
+      markers.set(file, list);
+    }
+    const item = row(
+      'error',
+      text,
+      () => show(model ? file : active, line, col),
+      display(file) + ':' + line + ':' + col,
+    );
+    item.classList.add('bad');
+    problems.append(item);
+  }
+  let message = '',
+    waiting = false;
+  try {
+    if (isAsm(path)) {
+      const addresses: LineAddresses = [];
+      const program = assemble(files.get(path)!.getValue(), addresses);
+      image = { path, addresses, program };
+      message = 'Assembled ' + nameOf(path) + ' · ' + program.words.length + ' words';
+    } else {
+      const data = project();
+      const build = compile(data.main, data.files);
+      if (build.missing && !library.files.has(build.missing)) {
+        waiting = true;
+        message = 'Loading ' + libraryName(build.missing);
+        const lib = library;
+        lib
+          .load(build.missing)
+          .then(() => {
+            if (lib !== library) return;
+            for (const [p, text] of lib.files) if (!files.has(p)) modelFor(p, text);
+            if (stamp === version) check(verbose, path);
+          })
+          .catch((e) => {
+            if (stamp !== version) return;
+            problem(path, 1, 1, String(e));
+            finish(false);
+            status('Library unavailable', true);
+            pane('problems');
+          });
+      } else {
+        for (const d of build.diagnostics)
+          problem(mapFile(d.at.file) || active, d.at.line, d.at.col, d.reason, d.at.end - d.at.start);
+        if (build.program) {
+          image = { path, build, addresses: build.addresses, program: build.program };
+          message =
+            'Compiled ' +
+            nameOf(path) +
+            ' · ' +
+            build.program.words.length +
+            ' words · ' +
+            build.analysis?.functions.size +
+            ' functions';
+        } else if (build.library) message = 'Checked ' + nameOf(build.library) + ' · no executable';
+        if (!build.error && writable(active) && active !== entry && !build.included.has(active))
+          message += ' · ' + nameOf(active) + ' outside build';
+      }
+      if (files.has(generated) && files.get(generated)!.getValue() !== (build.assembly ?? '')) {
+        files.get(generated)!.setValue(build.assembly ?? '');
+        bp.delete(generated);
+        paintPoints(generated);
+      }
+    }
+  } catch (e) {
+    const text = e instanceof Error ? e.message : String(e);
+    const match = text.match(/^Line (\d+): (.*)$/);
+    problem(path || active, match ? +match[1] : 1, 1, match?.[2] ?? text, 1000);
+  }
+  function finish(loading: boolean) {
+    const n = problems.childElementCount;
+    $('count').textContent = String(n);
+    $('count').classList.toggle('bad', n > 0);
+    if (!n && !loading) problems.append(element('div', 'muted', 'No problems in the current build.'));
+    for (const [p, model] of files) m.editor.setModelMarkers(model, 'ember', markers.get(p) ?? []);
+    index = [...files]
+      .filter(([p]) => p !== generated || active === generated)
+      .flatMap(([, model]) => symbols(model));
+    drawFiles();
+    if (n) message = n + ' error' + (n === 1 ? '' : 's');
+    status(message, n > 0);
+    if (verbose || !$('output').childElementCount) log(message, n ? 'bad' : 'good');
+    if (verbose) pane(n ? 'problems' : 'output');
+    loadingLibrary = loading;
+    updateNumbers();
+    if (panel === 'ast' || panel === 'tokens' || panel === 'machine') tree();
+    controls();
+  }
+  finish(waiting);
+  return image;
+}
+on('build', () => {
+  invalidate();
+  check(true);
+});
+on('refresh', () => {
+  invalidate();
+  if (!writable(active)) show(entry || [...files.keys()].find(writable)!);
+  for (const path of library.files.keys()) discard(path);
+  library = new Libraries();
+  check(true);
+});
+function updateNumbers() {
+  const addresses = asmFile(active) && addressMode;
+  $('addresses').textContent = addresses ? 'Show lines' : 'Show addresses';
+  editor.updateOptions({
+    lineNumbers: addresses ? (line) => String(image?.addresses[line - 1]?.start ?? '') : 'on',
+    lineNumbersMinChars: addresses ? 6 : 3,
+  });
+}
+on('addresses', () => {
+  addressMode = !addressMode;
+  updateNumbers();
+});
+on('source-link', () => {
+  const line = editor.getPosition()?.lineNumber ?? 1;
+  const from = active;
+  const build = (session ?? image)?.build;
+  if (from === generated) {
+    const loc = build?.lines[line - 1];
+    if (!loc || !build) {
+      show(entry);
+      return;
+    }
+    const span = sourceSpan(build, loc);
+    show(mapFile(span.file), span.line, span.col);
+  } else {
+    btn('generated').click();
+    if (active === generated && build) {
+      const i = build.lines.findIndex((loc) => {
+        if (!loc) return false;
+        const span = sourceSpan(build, loc);
+        return mapFile(span.file) === from && span.line === line;
+      });
+      if (i >= 0) show(generated, i + 1);
+    }
+  }
+});
+on('generated', () => {
+  if (isAsm(active)) {
+    notify('Open an Ember source file to see its generated assembly.');
+    return;
+  }
+  const assembly = (session ?? check())?.build?.assembly;
+  if (!assembly) {
+    pane('problems');
+    return;
+  }
+  if (!files.has(generated)) modelFor(generated, assembly);
+  show(generated);
+  updateNumbers();
+  if (session) paintPc();
+});
+
+function paintPoints(path: string) {
+  const model = files.get(path)!;
+  const ids = model.deltaDecorations(
+    bpIds.get(path) ?? [],
+    (bp.get(path) ?? []).map((line) => ({
+      range: new m.Range(line, 1, line, 1),
+      options: {
+        glyphMarginClassName: 'break-mark',
+        glyphMarginHoverMessage: { value: 'Remove breakpoint' },
+        stickiness: m.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+      },
+    })),
+  );
+  bpIds.set(path, ids);
+  $('points').replaceChildren();
+  for (const [file, lines] of bp)
+    for (const line of lines) {
+      const b = row('debug-breakpoint', nameOf(file), () => show(file, line), String(line));
+      const remove = element('span');
+      remove.title = 'Remove breakpoint';
+      remove.append(icon('close'));
+      remove.onclick = (e) => {
+        e.stopPropagation();
+        toggle(file, line);
+      };
+      b.append(remove);
+      $('points').append(b);
+    }
+  if (!$('points').childElementCount)
+    $('points').append(element('div', 'muted', 'Click the gutter to set a breakpoint.'));
+}
+const stops = new Set<number>(),
+  asmLines = new Map<number, number>();
+function updateStops() {
+  stops.clear();
+  const s = session;
+  if (!s) return;
+  const entries = new Set([...(s.build?.analysis?.functions.values() ?? [])].map((f) => f.entry));
+  const visited = new Set<string>();
+  for (const [pc, line] of asmLines) {
+    if (entries.has(pc)) visited.clear();
+    if (bp.get(s.build ? generated : s.path)?.includes(line) && s.addresses[line - 1]?.start === pc)
+      stops.add(pc);
+    const loc = s.build?.locations[pc];
+    if (!loc || !s.build) continue;
+    const at = sourceSpan(s.build, loc),
+      file = mapFile(at.file);
+    const key = file + ':' + at.line;
+    if (bp.get(file)?.includes(at.line) && !visited.has(key)) {
+      stops.add(pc);
+      visited.add(key);
+    }
+  }
+}
+function toggle(path: string, line: number) {
+  const lines = new Set(bp.get(path));
+  if (lines.has(line)) lines.delete(line);
+  else lines.add(line);
+  bp.set(
+    path,
+    [...lines].sort((a, b) => a - b),
+  );
+  paintPoints(path);
+  updateStops();
+  persist();
+}
+editor.onMouseDown((e) => {
+  if (e.target.type === m.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position)
+    toggle(active, e.target.position.lineNumber);
+});
+function pointer() {
+  if (!session) return;
+  const pc = cpu.pc() >>> 0,
+    build = session.build;
+  if (!build || active === generated)
+    return { path: build ? generated : session.path, line: asmLines.get(pc) };
+  const loc = build.locations[pc];
+  if (!loc) return;
+  const at = sourceSpan(build, loc);
+  return { path: mapFile(at.file), line: at.line };
+}
+function paintPc() {
+  const loc = pointer();
+  execution.set(
+    loc?.line && loc.path === active && !finished
+      ? [
+          {
+            range: new m.Range(loc.line, 1, loc.line, 1),
+            options: { isWholeLine: true, className: 'line-pc' },
+          },
+        ]
+      : [],
+  );
+}
+function controls() {
+  const paused = session && !running && !finished;
+  btn('continue').disabled = !paused;
+  btn('pause').disabled = !running;
+  btn('reset').disabled = btn('stop').disabled = !session;
+  btn('over').disabled = btn('into').disabled = btn('step').disabled = !paused;
+  btn('out').disabled = !paused || !cpu.call_depth();
+  for (const id of ['debug', 'run', 'build']) btn(id).disabled = running;
+  $('state').textContent = !session ? 'Idle' : finished ? 'Halted' : running ? 'Running' : 'Paused';
+}
+function memory() {
+  if ($('ram').hidden) return;
+  const table = $('cells');
+  table.replaceChildren();
+  if (!session) {
+    table.append(element('caption', 'muted', 'Run or debug a program to inspect memory.'));
+    return;
+  }
+  const width = +input('unit').value;
+  const stack = panel === 'stack',
+    start = stack ? STACK_BOTTOM : 0;
+  const sp = cpu.register_sp() >>> 0,
+    pc = cpu.pc() >>> 0;
+  if (follow) page = stack ? sp : pc;
+  const size = width * 4;
+  page = Math.floor(Math.min(MEMORY_BYTES - size, Math.max(page, start)) / size) * size;
+  if (follow && stack) page = Math.max(start, Math.min(page, MEMORY_BYTES - 8 * size));
+  const head = element('tr');
+  for (const text of ['Address', '+0', '+' + width, '+' + 2 * width, '+' + 3 * width])
+    head.append(element('th', '', text));
+  table.append(head);
+  for (let a = page; a < Math.min(page + size * 16, MEMORY_BYTES); a += size) {
+    const tr = element('tr');
+    tr.append(element('th', '', String(a)));
+    for (let i = a; i < a + size; i += width) {
+      const n = width === 1 ? cpu.memory_byte(i) : cpu.memory_read(i) >>> 0;
+      const td = element(
+        'td',
+        i === pc ? 'pc' : i === sp ? 'sp' : '',
+        formatWord(n, input('format').value as Parameters<typeof formatWord>[1], cpu, width),
+      );
+      td.title = 'Address ' + i + ' · ' + n;
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+}
+$('jump').onsubmit = (e) => {
+  e.preventDefault();
+  if (!session) return;
+  const n = lookupAddress(input('address').value, session.program.symbols);
+  if (n === undefined || (panel === 'stack' && n < STACK_BOTTOM)) {
+    notify('Unknown address or label');
+    return;
+  }
+  follow = false;
+  page = n;
+  memory();
+};
+on('previous', () => {
+  follow = false;
+  page -= 64 * +input('unit').value;
+  memory();
+});
+on('next', () => {
+  follow = false;
+  page += 64 * +input('unit').value;
+  memory();
+});
+$('unit').onchange = $('format').onchange = memory;
+function refresh() {
+  for (const f of refreshDevices) f();
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's'] as const) {
+    const el = $('reg-' + id);
+    const value = session ? String((id === 'pc' ? cpu.pc() : cpu[`register_${id}` as const]()) >>> 0) : '0';
+    el.classList.toggle('good', el.textContent !== value && !!session);
+    el.textContent = value;
+  }
+  $('locals').textContent = session
+    ? localRows(cpu, session.build).join('\n') || 'No active source frame.'
+    : 'Start debugging to inspect locals.';
+  memory();
+  controls();
+}
+function stop() {
+  tick++;
+  session = undefined;
+  running = finished = false;
+  steps = 0;
+  refreshDevices = [];
+  $('devices').textContent = 'Run a program to connect devices.';
+  execution.clear();
+  refresh();
+}
+function pause(text: string, bad = false) {
+  running = false;
+  tick++;
+  const loc = pointer();
+  if (loc?.line && !finished) show(loc.path, loc.line);
+  paintPc();
+  refresh();
+  status(text, bad);
+  log(text + ' · PC ' + (cpu.pc() >>> 0) + ' · ' + steps + ' steps', bad ? 'bad' : '');
+  if (bad) pane('output');
+}
+function resume(mode?: StepMode | 'instruction', first = false) {
+  if (!session || running || finished) return;
+  const s = session,
+    start = steps,
+    limit = s.program.words.length * 4;
+  const single = mode === 'instruction' || (!s.build && mode && mode !== 'out');
+  const arrived = mode && mode !== 'instruction' ? stepDestination(mode, cpu, s.build) : undefined;
+  running = true;
+  controls();
+  execution.clear();
+  status('Running');
+  const token = ++tick;
+  function batch() {
+    if (token !== tick) return;
+    for (let i = 0; i < 2048; i++) {
+      const at = cpu.pc() >>> 0;
+      if (stops.has(at) && (first || steps > start)) return pause('Breakpoint');
+      if (steps > start && (single || arrived?.(at))) return pause('Paused');
+      if (mode && steps - start >= 100000) return pause('Step limit reached');
+      const code = cpu.step();
+      steps++;
+      if (code !== 1 || cpu.pc() >>> 0 >= limit) {
+        finished = true;
+        const reason =
+          code === 12 && !s.build?.faults.has(cpu.pc())
+            ? 'Program halted'
+            : instructionStatus(code, cpu, limit, s.build);
+        return pause(reason, code > 1 && (code !== 12 || !!s.build?.faults.has(cpu.pc())));
+      }
+    }
+    refresh();
+    window.setTimeout(batch, 12);
+  }
+  batch();
+}
+function start(run: boolean, reset = false) {
+  const s = reset ? session : check(true);
+  if (!s) return;
+  if (!s.program.words.length) {
+    notify('Program is empty.');
+    return;
+  }
+  stop();
+  try {
+    loadImage(cpu, s.program, s.build);
+  } catch (e) {
+    error(e);
+    return;
+  }
+  session = s;
+  asmLines.clear();
+  s.addresses.forEach((range, line) => {
+    if (range) for (let pc = range.start; pc <= range.end; pc += 4) asmLines.set(pc, line + 1);
+  });
+  refreshDevices = mountDevices($('devices'), cpu, s.program.devices, refresh);
+  if (!s.program.devices.length) $('devices').textContent = 'No I/O devices declared.';
+  updateStops();
+  if (!compact.matches || (run && s.program.devices.length)) $('inspector').hidden = false;
+  updateToggles();
+  refresh();
+  if (run) resume(undefined, true);
+  else pause('Paused');
+}
+on('run', () => start(true));
+on('debug', () => start(false));
+on('reset', () => start(false, true));
+on('stop', () => {
+  stop();
+  status('Stopped');
+  log('Session stopped');
+});
+on('pause', () => pause('Paused'));
+on('continue', () => resume());
+for (const id of ['over', 'into', 'out', 'step'] as const)
+  on(id, () => resume(id === 'step' ? 'instruction' : id));
+
+function updateToggles() {
+  $('explore').classList.toggle('selected', !$('sidebar').hidden);
+  $('cpu').classList.toggle('selected', !$('inspector').hidden);
+}
+on('explore', () => {
+  $('sidebar').hidden = !$('sidebar').hidden;
+  if (narrow.matches) $('inspector').hidden = true;
+  updateToggles();
+});
+on('cpu', () => {
+  $('inspector').hidden = !$('inspector').hidden;
+  if (narrow.matches) $('sidebar').hidden = true;
+  updateToggles();
+});
+on('close-debug', () => btn('cpu').click());
+on('collapse', () => ($('dock').hidden = true));
+on('reveal', () => {
+  if ($('dock').hidden) pane(panel);
+  else $('dock').hidden = true;
+});
+on('status', () => pane($('count').textContent === '0' ? 'output' : 'problems'));
+function responsive() {
+  $('sidebar').hidden = narrow.matches;
+  $('inspector').hidden = compact.matches;
+  updateToggles();
+}
+narrow.onchange = compact.onchange = responsive;
+for (const dim of ['height', 'width']) {
+  const grip = $(dim);
+  grip.onpointerdown = (e) => {
+    grip.setPointerCapture(e.pointerId);
+    grip.onpointermove = (ev) => {
+      const size =
+        dim === 'width'
+          ? Math.max(165, Math.min(ev.clientX - 49, innerWidth * 0.38))
+          : Math.max(105, innerHeight - ev.clientY - 26);
+      document.documentElement.style.setProperty(dim === 'width' ? '--side' : '--lower', size + 'px');
+    };
+  };
+  grip.onlostpointercapture = () => (grip.onpointermove = null);
+}
+const keys: Record<string, string> = {
+  quick: 'Ctrl+P',
+  new: 'Ctrl+N',
+  save: 'Ctrl+S',
+  search: 'Ctrl+Shift+F',
+  build: 'Ctrl+Shift+B',
+  debug: 'F5',
+  run: 'Ctrl+F5',
+  pause: 'F6',
+  over: 'F10',
+  into: 'F11',
+  out: 'Shift+F11',
+  stop: 'Shift+F5',
+  explore: 'Ctrl+B',
+  reveal: 'Ctrl+J',
+};
+for (const [label, key] of Object.entries({
+  'Command palette': 'F1',
+  'Toggle breakpoint': 'F9',
+  'Go to definition': 'F12',
+  'Find / replace': 'Ctrl+F / Ctrl+H',
+  Suggest: 'Ctrl+Space',
+  'Editor actions': 'Ctrl+Shift+P',
+  ...Object.fromEntries(Object.entries(keys).map(([id, key]) => [btn(id).title.split(' (')[0], key])),
+})) {
+  const item = element('div', '', label);
+  item.append(element('kbd', '', key));
+  $('keys').append(item);
+}
+on('help', () => dialog('shortcuts').showModal());
+on('commands', () =>
+  choose('Run a command', (q) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('button[id][title]'))
+      .filter((b) => !b.hidden && !b.disabled && b.id !== 'commands' && b.title.toLowerCase().includes(q))
+      .map((b) => ({ label: b.title, run: () => b.click() })),
+  ),
+);
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.altKey || document.querySelector('dialog[open]')) return;
+    const key = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key.toUpperCase();
+    const id = Object.keys(keys).find((id) => keys[id].toUpperCase() === key);
+    if (!id && !['F1', 'F9', 'Ctrl+Shift+P'].includes(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (key === 'F9') toggle(active, editor.getPosition()!.lineNumber);
+    else if (key === 'Ctrl+Shift+P') editor.trigger('ide', 'editor.action.quickCommand', null);
+    else if (key === 'F5' && session && !finished) btn('continue').click();
+    else btn(id ?? 'commands').click();
+  },
+  true,
+);
+for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's']) {
+  const reg = element('div', '', name.toUpperCase()),
+    value = element('b', '', '0');
+  value.id = 'reg-' + name;
+  reg.append(value);
+  $('registers').append(reg);
+}
+responsive();
+stop();
+restore();
+log('F5 to debug · F9 to toggle a breakpoint · F1 for commands');

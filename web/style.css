@@ -364,3 +364,6 @@ summary { cursor:pointer; padding:.28rem; }
 .instruction u { text-decoration:underline dotted #7e9dc4; text-underline-offset:3px; cursor:help; }
 #asm-status.error { color:#ffb2a5; }
 .tip { font-size:.78rem; color:#9aafcb; }
+
+.page-header a.ide-link{display:inline-flex;align-items:center;color:var(--mint);border:1px solid currentColor;border-radius:5px;padding:.36rem .6rem;font-weight:600}
+.page-header .ide-link + a{margin-left:0}

@@ -1,5 +1,6 @@
 import { studio } from './studio.js';
-import { stopReason, type Build } from './compiler.js';
+import { mountDevices, loadImage, instructionStatus } from './runtime.js';
+import { type Build } from './compiler.js';
 import { createDebugger, stepDestination, type StepMode } from './debugger.js';
 import { assemble, type Device, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
@@ -115,95 +116,7 @@ function render(message: string) {
 }
 
 function buildDevices() {
-  const container = $('devices');
-  container.replaceChildren();
-  refreshDevices = [];
-  if (!devices.length) {
-    container.textContent = 'No I/O devices declared.';
-    return;
-  }
-  for (const device of devices) {
-    const row = document.createElement('div');
-    row.className = `device device-${device.kind}`;
-    const label = document.createElement('div');
-    label.className = 'device-label';
-    label.textContent = `${device.name} · ${device.kind} · ${device.address}`;
-    row.append(label);
-    if (device.kind === 'lamp') {
-      const control = document.createElement('output');
-      control.className = 'indicator';
-      row.append(control);
-      refreshDevices.push(() => {
-        const on = cpu.device_state(device.address) === 1;
-        control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
-        control.classList.toggle('on', on);
-      });
-    } else if (device.kind === 'switch') {
-      const housing = document.createElement('label');
-      housing.className = 'toggle-housing';
-      const control = document.createElement('input');
-      control.type = 'checkbox';
-      control.setAttribute('aria-label', `${device.name} switch`);
-      const lever = document.createElement('span');
-      lever.className = 'toggle-lever';
-      lever.setAttribute('aria-hidden', 'true');
-      control.addEventListener('change', () => {
-        cpu.device_set_switch(device.address, Number(control.checked));
-        render(status.textContent);
-      });
-      housing.append(control, lever);
-      row.append(housing);
-      refreshDevices.push(() => {
-        control.checked = cpu.device_state(device.address) === 1;
-      });
-    } else if (device.kind === 'textout') {
-      const display = document.createElement('pre');
-      display.className = 'crt-screen crt-output';
-      display.setAttribute('aria-label', `${device.name} text output`);
-      const notice = document.createElement('div');
-      notice.className = 'device-notice';
-      row.append(display, notice);
-      refreshDevices.push(() => {
-        let text = '';
-        for (let i = 0; i < device.width; i++) text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
-        if (display.textContent !== text) display.textContent = text;
-      });
-    } else {
-      const form = document.createElement('form');
-      form.className = 'crt-input';
-      const control = document.createElement('input');
-      control.type = 'text';
-      control.className = 'crt-screen';
-      control.autocomplete = 'off';
-      control.maxLength = 1;
-      control.setAttribute('aria-label', `${device.name} input character`);
-      const send = document.createElement('button');
-      send.type = 'submit';
-      send.textContent = 'Send character (empty = Enter)';
-      const display = document.createElement('div');
-      display.className = 'device-notice';
-      const notice = document.createElement('div');
-      notice.className = 'device-notice';
-      notice.setAttribute('role', 'status');
-      form.addEventListener('submit', event => {
-        event.preventDefault();
-        const char = control.value;
-        if (char && !/^[\x20-\x7e]$/.test(char)) { notice.textContent = 'One printable ASCII character only.'; return; }
-        cpu.text_stage_clear();
-        cpu.text_stage_push(char ? char.charCodeAt(0) : 10);
-        const accepted = cpu.text_submit(device.address);
-        control.value = '';
-        notice.textContent = accepted ? '' : 'Character dropped: input occupied.';
-        render(status.textContent);
-      });
-      form.append(control, send);
-      row.append(form, display, notice);
-      refreshDevices.push(() => {
-        display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
-      });
-    }
-    container.append(row);
-  }
+  refreshDevices = mountDevices($('devices'),cpu,devices,()=>render(status.textContent));
 }
 
 function loadProgram(text = editor.value, build?: Build, autoRun = false, show = true, reset = false) {
@@ -215,27 +128,7 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
     if (text === editor.value) lineAddresses = ranges;
     started = true;
     const { words } = assembled;
-    cpu.reset();
-    if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
-    for (const word of words) {
-      if (!cpu.append(word)) throw new Error('Could not load program into memory.');
-    }
-    for (const device of assembled.devices) {
-      for (let i = 0; i < (device.width || 1); i++) {
-        if (!cpu.device_add(device.address + i, {lamp: 1, switch: 2, textout: 3, textin: 4}[device.kind])) throw new Error('Could not map I/O device.');
-      }
-      if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler)) throw new Error('Could not configure interrupt handler.');
-    }
-    if (build?.analysis) {
-      const symbols = new Map(assembled.symbols);
-      for (const [name,fn] of build.analysis.functions) symbols.set(name.toUpperCase(),fn.entry);
-      for (const [name,port] of build.analysis.ports) symbols.set(name.toUpperCase(),port.address);
-      for (const name of build.analysis.globals.keys()) {
-        const address = symbols.get(build.analysis.globalLabels.get(name)!.toUpperCase());
-        if (address !== undefined) symbols.set(name.toUpperCase(),address);
-      }
-      assembled.symbols = symbols;
-    }
+    loadImage(cpu,assembled,build);
     inspector?.load(assembled);
     devices = assembled.devices;
     buildDevices();
@@ -263,16 +156,8 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
 
 function executeOne() {
   const result = cpu.step();
-  if (result === 13) { ready = false; return 'Alignment fault. Word accesses require an address divisible by four.'; }
-  if (result === 12) { ready = false; return (snapshot?.build && stopReason(snapshot.build,cpu)) ?? 'Program halted. Load / reset to run again.'; }
-  if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
-  if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
-  if (result === 10) { ready = false; return 'Division by zero. EmberCPU state unchanged.'; }
-  if (result === 11) { ready = false; return 'IRET outside an interrupt handler.'; }
-  const stackErrors: Partial<Record<number, string>> = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
-  if (stackErrors[result]) { ready = false; return stackErrors[result]; }
-  if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
-  return 'Stepped one instruction.';
+  if (result > 1) ready = false;
+  return instructionStatus(result,cpu,length,snapshot?.build);
 }
 
 let storage: ReturnType<typeof programStorage> | undefined;
