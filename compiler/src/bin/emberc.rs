@@ -70,20 +70,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         fs::read_to_string(path).ok()
     });
-    if let Some(e) = &b.error {
-        let path = match e.file.as_deref() {
-            None | Some("/main") => entry.clone(),
-            Some("/lib.mbr") if library => entry.clone(),
-            Some(path) => root.join(path.trim_start_matches('/')),
-        };
-        return Err(format!(
-            "{}:{}:{}: {}",
-            path.display(),
-            e.at.line,
-            e.at.col,
-            e.reason
-        )
-        .into());
+    if !b.diagnostics.is_empty() {
+        let messages: Vec<_> = b
+            .diagnostics
+            .iter()
+            .map(|e| {
+                let path = match e.file.as_deref() {
+                    None | Some("/main") => entry.clone(),
+                    Some("/lib.mbr") if library => entry.clone(),
+                    Some(path) => root.join(path.trim_start_matches('/')),
+                };
+                format!(
+                    "{}:{}:{}: {}",
+                    path.display(),
+                    e.at.line,
+                    e.at.col,
+                    e.reason
+                )
+            })
+            .collect();
+        return Err(messages.join("\n").into());
     }
     let data: Vec<u8> = match emit.as_str() {
         "check" => return Ok(()),

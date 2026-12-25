@@ -71,6 +71,7 @@ struct Checker<'a> {
     a: Analysis,
     root: Id,
     checked: Set<Id>,
+    failed: Map<Id, Diagnostic>,
     methods: Map<String, Vec<Id>>,
     env: Vec<Map<String, Id>>,
     boundary: usize,
@@ -86,6 +87,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         a: Analysis::default(),
         root,
         checked: Set::new(),
+        failed: Map::new(),
         methods: Map::new(),
         env: vec![],
         boundary: 0,
@@ -97,16 +99,17 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
     };
     c.register_all(root)?;
     if c.b.library {
-        c.check_statics(root)?;
+        c.check_statics(root);
     }
     // Specializations extend this list. Checking a body can also resolve
     // a later function if a call needs its inferred return type.
     let mut i = 0;
-    while i < c.a.functions.len() {
+    while i < c.a.functions.len() && !c.b.full() {
         let name = c.a.functions.get_index(i).unwrap().0.clone();
-        c.check_named(&name)?;
+        c.check_named(&name);
         i += 1;
     }
+    c.b.checkpoint()?;
     Ok(c.a)
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -362,38 +365,58 @@ impl Checker<'_> {
     fn function_type(&mut self, name: &str, at: Id) -> Result<String> {
         let f = &self.a.functions[name];
         if f.ty.is_empty() {
-            if self.checked.contains(&f.node) {
+            if self.checked.contains(&f.node) && !self.failed.contains_key(&f.node) {
                 return Err(self.err(at, format!("Cannot infer the return type of recursive function {name}. Add an explicit return type")));
             }
-            self.check_named(name)?;
+            let node = f.node;
+            self.check_named(name);
+            if let Some(e) = self.failed.get(&node) {
+                return Err(e.clone());
+            }
         }
         Ok(self.a.functions[name].ty.clone())
     }
 
-    fn check_named(&mut self, name: &str) -> Result<()> {
+    fn check_named(&mut self, name: &str) {
         let f = &self.a.functions[name];
         let id = f.node;
-        let generic = f.template.is_some();
         if self.b.nodes[id].kind == "Lambda" || !self.checked.insert(id) {
-            return Ok(());
+            return;
         }
         let current = std::mem::replace(&mut self.current, name.into());
         let env = std::mem::take(&mut self.env);
         let boundary = std::mem::take(&mut self.boundary);
         let loops = std::mem::take(&mut self.loops);
         let was_static = std::mem::take(&mut self.static_init);
-        self.check_function(id).map_err(|mut e| {
-            if generic {
-                e.reason = format!("In {name} · {}", e.reason);
-            }
-            e
-        })?;
+        if let Err(e) = self.check_function(id) {
+            let e = self.report(e);
+            self.failed.insert(id, e);
+        }
         self.current = current;
         self.env = env;
         self.boundary = boundary;
         self.loops = loops;
         self.static_init = was_static;
-        Ok(())
+    }
+
+    fn report(&mut self, mut error: Diagnostic) -> Diagnostic {
+        // A failed dependency can propagate through several callers.
+        // Keep its original specialization context.
+        if self
+            .a
+            .functions
+            .get(&self.current)
+            .is_some_and(|f| f.template.is_some())
+            && !self
+                .b
+                .diagnostics
+                .iter()
+                .any(|d| d.at.start == error.at.start && d.reason == error.reason)
+        {
+            error.reason = format!("In {} · {}", self.current, error.reason);
+        }
+        self.b.report(error.clone());
+        error
     }
 
     fn set_result(&mut self, id: Id, ret: String) {
@@ -419,7 +442,7 @@ impl Checker<'_> {
         let body = n.last();
         self.env = vec![Map::new()];
         if !self.b.library && n.text == self.a.entry_name() {
-            self.check_statics(self.root)?;
+            self.check_statics(self.root);
         }
         let raw = self.b.nodes[body].kind == "AsmBody";
         for &id in &n.children[..n.children.len() - 1] {
@@ -440,14 +463,18 @@ impl Checker<'_> {
         }
         self.allocate(body)
     }
-    fn check_statics(&mut self, root: Id) -> Result<()> {
+    fn check_statics(&mut self, root: Id) {
         self.static_init = true;
         for g in self.a.globals.values().copied().collect::<Vec<_>>() {
             let global = self.b.nodes[g].clone();
-            self.require(global.x(), root, &global.declared)?;
+            if let Err(e) = self.require(global.x(), root, &global.declared) {
+                self.b.report(e);
+                if self.b.full() {
+                    break;
+                }
+            }
         }
         self.static_init = false;
-        Ok(())
     }
     fn allocate(&mut self, id: Id) -> Result<()> {
         let node = &self.b.nodes[id];
@@ -674,23 +701,28 @@ impl Checker<'_> {
         let was_static = std::mem::take(&mut self.static_init);
         let boundary = std::mem::replace(&mut self.boundary, self.env.len());
         self.env.push(Map::new());
-        for (&p, ty) in params.iter().zip(&args) {
-            self.declare(p, ty, body, None)?;
-        }
-        let tail = self.expr(body, body, &hint.result)?;
-        let mut ret = self.b.nodes[id].declared.clone();
-        if ret.is_empty() {
-            ret = tail
-        } else {
-            self.expect(body, &tail, &ret)?
-        }
-        self.b.nodes[id].declared = ret.clone();
-        self.allocate(body)?;
-        self.env.pop();
+        let checked = (|| -> Result<String> {
+            for (&p, ty) in params.iter().zip(&args) {
+                self.declare(p, ty, body, None)?;
+            }
+            let tail = self.expr(body, body, &hint.result)?;
+            let mut ret = self.b.nodes[id].declared.clone();
+            if ret.is_empty() {
+                ret = tail
+            } else {
+                self.expect(body, &tail, &ret)?
+            }
+            self.b.nodes[id].declared = ret.clone();
+            self.allocate(body)?;
+
+            Ok(ret)
+        })();
+        self.env.truncate(self.boundary);
         self.boundary = boundary;
         self.static_init = was_static;
         self.loops = loops;
         self.current = outer;
+        let ret = checked?;
         let ty = self.b.types.signature(args, &ret);
         self.a.functions[&name].ty = ty.clone();
         self.a.types.insert(id, ty.clone());
@@ -783,13 +815,39 @@ impl Checker<'_> {
             }
             "Block" => {
                 self.env.push(Map::new());
+                let mut first = None;
                 for &child in &n.children {
-                    let t = self.expr(child, id, if child == n.last() { hint } else { "" })?;
-                    if result != "!" {
-                        result = t
+                    let (frames, loops) = (self.env.len(), self.loops.len());
+                    match self.expr(child, id, if child == n.last() { hint } else { "" }) {
+                        Ok(t) => {
+                            if result != "!" {
+                                result = t
+                            }
+                        }
+                        Err(e) => {
+                            self.env.truncate(frames);
+                            self.loops.truncate(loops);
+                            let e = self.report(e);
+                            if self.b.nodes[child].kind == "Let" {
+                                // Preserve shadowing, but reuse the original error
+                                // instead of claiming a failed binding is unknown.
+                                self.env
+                                    .last_mut()
+                                    .unwrap()
+                                    .insert(self.b.nodes[child].text.clone(), child);
+                                self.failed.insert(child, e.clone());
+                            }
+                            first.get_or_insert(e);
+                            if self.b.full() {
+                                break;
+                            }
+                        }
                     }
                 }
                 self.env.pop();
+                if let Some(e) = first {
+                    return Err(e);
+                }
             }
             "Sizeof" => result = "Uint".into(),
             "Number" => {
@@ -837,6 +895,9 @@ impl Checker<'_> {
                 } else if !n.type_args.is_empty() {
                     return Err(n.span.err(format!("{op} is not a generic function")));
                 } else if let Some(var) = binding {
+                    if let Some(e) = self.failed.get(&var) {
+                        return Err(e.clone());
+                    }
                     self.a.bindings.insert(id, var);
                     self.a.variables[&var].ty.clone()
                 } else if let Some(p) = self.a.ports.get(op) {

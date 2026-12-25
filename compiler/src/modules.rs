@@ -159,7 +159,7 @@ pub(crate) fn resolve(
         m.scopes[""].declare(&name, &name, at)?;
         m.collect(b, read, &name, &name, &remote, "", tokens, 1)?;
     }
-    m.imports()?;
+    m.imports(b)?;
     Ok(m)
 }
 
@@ -434,14 +434,14 @@ impl Modules {
         })
     }
 
-    fn imports(&mut self) -> Result<()> {
+    fn imports(&mut self, b: &mut Build) -> Result<()> {
         let imports = std::mem::take(&mut self.imports);
         let mut pending: Vec<_> = imports.iter().collect();
         // Revisit globs until exports stop growing so a later declaration
         // can supply a name to an earlier wildcard, even across modules.
         for _ in 0..64 {
             let mut changed = false;
-            let mut unresolved = None;
+            let mut unresolved = Vec::new();
             let mut next = vec![];
             'item: for import in pending {
                 let mut key = import.scope.clone();
@@ -460,16 +460,15 @@ impl Modules {
                         continue 'item;
                     }
                     let Some(target) = self.lookup(&import.scope, &key, segment, import.at)? else {
-                        unresolved.get_or_insert_with(|| {
-                            if let Some(message) = self.hidden_import(&import.scope, &key, segment)
-                            {
-                                return import.at.err(message);
-                            }
-                            let kind = if import.export { "export" } else { "import" };
-                            import
-                                .at
-                                .err(format!("Unresolved {kind} {}", import.path.join("::")))
-                        });
+                        if unresolved.len() < MAX_ERRORS {
+                            let message = self
+                                .hidden_import(&import.scope, &key, segment)
+                                .unwrap_or_else(|| {
+                                    let kind = if import.export { "export" } else { "import" };
+                                    format!("Unresolved {kind} {}", import.path.join("::"))
+                                });
+                            unresolved.push(import.at.err(message));
+                        }
                         next.push(import);
                         continue 'item;
                     };
@@ -486,7 +485,10 @@ impl Modules {
                 changed |= self.bind_import(import, name, &key)?;
             }
             if !changed || next.is_empty() {
-                return unresolved.map_or(Ok(()), Err);
+                for e in unresolved {
+                    b.report(e);
+                }
+                return b.checkpoint();
             }
             pending = next;
         }
@@ -505,70 +507,89 @@ impl Modules {
 
     // Collapse module path prefixes, leaving enum variants and associated
     // members for the ordinary type parser. Bare names still permit locals.
-    pub(crate) fn qualify(&self, scope: &str, ts: &[Token]) -> Result<Vec<Token>> {
+    pub(crate) fn qualify(&self, scope: &str, ts: &[Token], b: &mut Build) -> Vec<Token> {
         let mut out = Vec::with_capacity(ts.len());
         let mut i = 0;
-        while i < ts.len() {
-            let mut t = ts[i].clone();
-            let rooted = root_prefix(ts, i);
-            if rooted {
-                // Leave the separator for the path loop. Preserve the original
-                // spelling and span so locals cannot shadow an absolute name.
-                t.kind = "identifier";
-                t.text.clear();
-            } else {
-                i += 1;
-            }
-            if t.kind == "identifier" {
-                let path = ts.get(i).is_some_and(|n| n.text == "::");
-                let mut key = if rooted {
-                    self.scopes[scope].root.clone()
-                } else if path && t.text != "Self" {
-                    self.lookup(scope, scope, &t.text, t.span)?
-                        .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
-                } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
-                    name.clone()
-                } else if matches!(t.text.as_str(), "heap" | "panic" | "Self" | "self") {
-                    t.text.clone()
-                } else {
-                    join(scope, &t.text)
-                };
-                while ts.get(i).is_some_and(|n| n.text == "::") && self.scopes.contains_key(&key) {
-                    let part = ts
-                        .get(i + 1)
-                        .filter(|p| p.kind == "identifier")
-                        .ok_or_else(|| t.span.err("Expected a name after ::"))?;
-                    key = self
-                        .lookup(scope, &key, &part.text, part.span)?
-                        .ok_or_else(|| {
-                            if let Some(message) = self.hidden_import(scope, &key, &part.text) {
-                                return part.span.err(message);
-                            }
-                            let module = if key.is_empty() { "::" } else { &key };
-                            part.span
-                                .err(format!("Unknown item {} in module {module}", part.text))
-                        })?;
-                    t.text.push_str("::");
-                    t.text.push_str(&part.text);
-                    t.span.end = part.span.end;
-                    i += 2;
+        while i < ts.len() && !b.full() {
+            match self.path(scope, ts, i) {
+                Ok((token, next)) => {
+                    out.push(token);
+                    i = next;
                 }
-                if key != t.text {
-                    t.global = Some(key);
+                Err(e) => {
+                    b.report(e);
+                    // A failed prefix invalidates the rest of this path.
+                    if ts[i].text != "::" {
+                        i += 1;
+                    }
+                    while ts.get(i).is_some_and(|t| t.text == "::") {
+                        i += 2;
+                    }
                 }
             }
-            out.push(t);
         }
-        Ok(out)
+        out
     }
-    pub(crate) fn tokens(&mut self, b: &Build) -> Result<Vec<Token>> {
+
+    fn path(&self, scope: &str, ts: &[Token], mut i: usize) -> Result<(Token, usize)> {
+        let mut t = ts[i].clone();
+        let rooted = root_prefix(ts, i);
+        if rooted {
+            // Leave the separator for the path loop. Preserve the original
+            // spelling and span so locals cannot shadow an absolute name.
+            t.kind = "identifier";
+            t.text.clear();
+        } else {
+            i += 1;
+        }
+        if t.kind == "identifier" {
+            let path = ts.get(i).is_some_and(|n| n.text == "::");
+            let mut key = if rooted {
+                self.scopes[scope].root.clone()
+            } else if path && t.text != "Self" {
+                self.lookup(scope, scope, &t.text, t.span)?
+                    .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
+            } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
+                name.clone()
+            } else if matches!(t.text.as_str(), "heap" | "panic" | "Self" | "self") {
+                t.text.clone()
+            } else {
+                join(scope, &t.text)
+            };
+            while ts.get(i).is_some_and(|n| n.text == "::") && self.scopes.contains_key(&key) {
+                let part = ts
+                    .get(i + 1)
+                    .filter(|p| p.kind == "identifier")
+                    .ok_or_else(|| t.span.err("Expected a name after ::"))?;
+                key = self
+                    .lookup(scope, &key, &part.text, part.span)?
+                    .ok_or_else(|| {
+                        if let Some(message) = self.hidden_import(scope, &key, &part.text) {
+                            return part.span.err(message);
+                        }
+                        let module = if key.is_empty() { "::" } else { &key };
+                        part.span
+                            .err(format!("Unknown item {} in module {module}", part.text))
+                    })?;
+                t.text.push_str("::");
+                t.text.push_str(&part.text);
+                t.span.end = part.span.end;
+                i += 2;
+            }
+            if key != t.text {
+                t.global = Some(key);
+            }
+        }
+        Ok((t, i))
+    }
+    pub(crate) fn tokens(&mut self, b: &mut Build) -> Result<Vec<Token>> {
         let mut ports = vec![];
         let mut items = vec![];
         for i in 0..self.scopes.len() {
             let (scope, s) = self.scopes.get_index_mut(i).unwrap();
             let ts = std::mem::take(&mut s.body);
             let name = scope.clone();
-            let mut ts = self.qualify(&name, &ts)?;
+            let mut ts = self.qualify(&name, &ts, b);
             let mut start = 0;
             while ts.get(start).is_some_and(|t| t.text == "io") {
                 while start < ts.len() && ts[start].text != ";" {
@@ -581,6 +602,7 @@ impl Modules {
             ports.extend(ts.drain(..start));
             items.extend(ts);
         }
+        b.checkpoint()?;
         ports.extend(items);
         ports.push(b.tokens.last().unwrap().clone());
         Ok(ports)

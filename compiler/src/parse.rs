@@ -570,7 +570,8 @@ impl Parser<'_> {
             tok.span.line += lines;
         }
         if let Some(m) = &self.modules {
-            self.tokens = m.qualify("", &self.tokens)?;
+            self.tokens = m.qualify("", &self.tokens, self.b);
+            self.b.checkpoint()?;
         }
         let at = self.at();
         let expr = self.expr(1)?;
@@ -630,123 +631,21 @@ impl Parser<'_> {
             self.b.nodes[n].annotation = device.into();
             decls.push(n);
         }
-        while self.peek().kind != "end" {
-            let at = self.at();
-            if self.eat("typealias") {
-                let name = self.global_name()?;
-                decls.push(self.resolved[&name]);
-                while !self.eat(";") {
-                    self.i += 1;
-                }
-                continue;
-            }
-            if self.eat("struct") || self.eat("enum") {
-                let name = self.global_name()?;
-                let params = self.parameters()?;
-                let t = self.b.types.0.get_mut(&name).unwrap();
-                t.params = params.clone();
-                t.symbolic = !params.is_empty();
-                let n = if t.is("struct") {
-                    if self.text() == "(" {
-                        return Err(self.expected("named fields in braces or a unit struct"));
-                    }
-                    let fields = self.shape(&name, &name)?;
-                    self.node(at, "Struct", &name, fields)
-                } else {
-                    self.need("{")?;
-                    let mut variants = vec![];
-                    while self.text() != "}" {
-                        let at = self.at();
-                        let key = self.name()?;
-                        if self.b.types[&name].shapes.iter().any(|s| s.name == key) {
-                            return Err(at.err(format!("Duplicate variant {key}")));
-                        }
-                        let fields = self.shape(&name, &key)?;
-                        variants.push(self.node(at, "Variant", key, fields));
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    if variants.is_empty() {
-                        return Err(self.expected("at least one enum variant"));
-                    }
-                    self.need("}")?;
-                    self.node(at, "Enum", &name, variants)
-                };
-                self.b.nodes[n].type_params = params;
-                self.params.clear();
-                self.eat(";");
-                if !self.b.types[&name].symbolic {
-                    self.layouts.push((name.clone(), at))
-                }
-                decls.push(self.declare(n, name));
-                continue;
-            }
-            if self.eat("static") {
-                let name = self.global_name()?;
-                self.need(":")?;
-                let ty = self.ty()?;
-                self.need("=")?;
-                let x = self.expr(1)?;
-                self.need(";")?;
-                let n = self.node(at, "Static", name, vec![x]);
-                decls.push(self.declare(n, ty));
-                continue;
-            }
-            if self.eat("impl") {
-                let base = self.implementation(at)?;
-                self.need("{")?;
-                while !self.eat("}") {
-                    let loc = self.at();
-                    let raw = self.eat("asm");
-                    self.need("fn")?;
-                    let name = format!("{base}::{}", self.name()?);
-                    decls.push(self.function(loc, raw, name)?);
-                }
-            } else {
-                let raw = self.eat("asm");
-                self.need("fn")?;
-                let name = if self.text() == "<"
-                    || self.records.contains(self.peek().path())
-                    || matches!(self.text(), "Uint" | "Char" | "Byte" | "Int" | "Bool")
-                {
-                    // The single-method spelling fn Vec<T>.get declares T
-                    // when it names a fresh parameter.
-                    let mut j = self.i + 1;
-                    if self.tokens.get(j).is_some_and(|t| t.text == "<") {
-                        j += 1;
-                        while let Some(t) = self.tokens.get(j) {
-                            if t.text == ">" {
-                                break;
-                            }
-                            if t.kind == "identifier"
-                                && !self.records.contains(t.path())
-                                && !self.params.contains(&t.text)
-                            {
-                                self.b.types.named(&t.text, "parameter");
-                                self.params.push(t.text.clone());
-                            }
-                            if !matches!(t.kind, "identifier" | "keyword") && t.text != "," {
-                                break;
-                            }
-                            j += 1;
-                        }
-                    }
-                    let owner = self.implementation(at)?;
-                    self.need(".")?;
-                    format!("{owner}::{}", self.name()?)
-                } else {
-                    let name = self.global_name()?;
-                    self.parameters()?;
-                    name
-                };
-                decls.push(self.function(at, raw, name)?);
+        while self.peek().kind != "end" && !self.b.full() {
+            let start = self.i;
+            if let Err(e) = self.item(&mut decls) {
+                self.b.report(e);
+                self.recover(start, true);
+                self.depth = 0;
+                self.condition = false;
             }
             self.owner = None;
             self.params.clear();
         }
+        self.b.checkpoint()?;
         if let Some(expression) = expression {
             decls.push(self.probe(expression)?);
+            self.b.checkpoint()?;
         }
         for (name, at) in &self.layouts {
             let ty = &self.b.types[name];
@@ -770,6 +669,152 @@ impl Parser<'_> {
         Ok(self.node(start, "Program", "", decls))
     }
 
+    fn item(&mut self, decls: &mut Vec<Id>) -> Result<()> {
+        let at = self.at();
+        if self.eat("typealias") {
+            let name = self.global_name()?;
+            decls.push(self.resolved[&name]);
+            while !self.eat(";") {
+                self.i += 1;
+            }
+            return Ok(());
+        }
+        if self.eat("struct") || self.eat("enum") {
+            let name = self.global_name()?;
+            let params = self.parameters()?;
+            let t = self.b.types.0.get_mut(&name).unwrap();
+            t.params = params.clone();
+            t.symbolic = !params.is_empty();
+            let n = if t.is("struct") {
+                if self.text() == "(" {
+                    return Err(self.expected("named fields in braces or a unit struct"));
+                }
+                let fields = self.shape(&name, &name)?;
+                self.node(at, "Struct", &name, fields)
+            } else {
+                self.need("{")?;
+                let mut variants = vec![];
+                while self.text() != "}" {
+                    let at = self.at();
+                    let key = self.name()?;
+                    if self.b.types[&name].shapes.iter().any(|s| s.name == key) {
+                        return Err(at.err(format!("Duplicate variant {key}")));
+                    }
+                    let fields = self.shape(&name, &key)?;
+                    variants.push(self.node(at, "Variant", key, fields));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                if variants.is_empty() {
+                    return Err(self.expected("at least one enum variant"));
+                }
+                self.need("}")?;
+                self.node(at, "Enum", &name, variants)
+            };
+            self.b.nodes[n].type_params = params;
+            self.params.clear();
+            self.eat(";");
+            if !self.b.types[&name].symbolic {
+                self.layouts.push((name.clone(), at))
+            }
+            decls.push(self.declare(n, name));
+            return Ok(());
+        }
+        if self.eat("static") {
+            let name = self.global_name()?;
+            self.need(":")?;
+            let ty = self.ty()?;
+            self.need("=")?;
+            let x = self.expr(1)?;
+            self.need(";")?;
+            let n = self.node(at, "Static", name, vec![x]);
+            decls.push(self.declare(n, ty));
+            return Ok(());
+        }
+        if self.eat("impl") {
+            let base = self.implementation(at)?;
+            self.need("{")?;
+            while !self.eat("}") {
+                let loc = self.at();
+                let raw = self.eat("asm");
+                self.need("fn")?;
+                let name = format!("{base}::{}", self.name()?);
+                decls.push(self.function(loc, raw, name)?);
+            }
+        } else {
+            let raw = self.eat("asm");
+            self.need("fn")?;
+            let name = if self.text() == "<"
+                || self.records.contains(self.peek().path())
+                || matches!(self.text(), "Uint" | "Char" | "Byte" | "Int" | "Bool")
+            {
+                // The single-method spelling fn Vec<T>.get declares T
+                // when it names a fresh parameter.
+                let mut j = self.i + 1;
+                if self.tokens.get(j).is_some_and(|t| t.text == "<") {
+                    j += 1;
+                    while let Some(t) = self.tokens.get(j) {
+                        if t.text == ">" {
+                            break;
+                        }
+                        if t.kind == "identifier"
+                            && !self.records.contains(t.path())
+                            && !self.params.contains(&t.text)
+                        {
+                            self.b.types.named(&t.text, "parameter");
+                            self.params.push(t.text.clone());
+                        }
+                        if !matches!(t.kind, "identifier" | "keyword") && t.text != "," {
+                            break;
+                        }
+                        j += 1;
+                    }
+                }
+                let owner = self.implementation(at)?;
+                self.need(".")?;
+                format!("{owner}::{}", self.name()?)
+            } else {
+                let name = self.global_name()?;
+                self.parameters()?;
+                name
+            };
+            decls.push(self.function(at, raw, name)?);
+        }
+
+        Ok(())
+    }
+
+    // Rescan from the start of the failed construct. Even with a missing
+    // parenthesis, a semicolon at this brace depth can end a statement.
+    fn recover(&mut self, start: usize, item: bool) {
+        self.i = start;
+        let mut braces = 0usize;
+        while self.peek().kind != "end" {
+            match self.text() {
+                "{" => braces += 1,
+                "}" if !item && braces == 0 => break,
+                "}" => braces = braces.saturating_sub(1),
+                ";" if !item && braces == 0 => {
+                    self.i += 1;
+                    break;
+                }
+                "let" | "return" | "break" | "continue"
+                    if !item && braces == 0 && self.i > start =>
+                {
+                    break;
+                }
+                "fn" | "struct" | "enum" | "static" | "typealias" | "impl"
+                    if item && braces == 0 && self.i > start =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            self.i += 1;
+        }
+    }
+
     fn block(&mut self) -> Result<Id> {
         let at = self.at();
         self.need("{")?;
@@ -778,63 +823,79 @@ impl Parser<'_> {
     fn contents(&mut self, at: Span) -> Result<Id> {
         let old = std::mem::take(&mut self.condition);
         let mut items = vec![];
-        while self.text() != "}" {
-            let start = self.at();
-            let n = if self.eat("let") {
-                self.eat("mut");
-                let id = self.name()?;
-                let ty = if self.eat(":") {
-                    self.ty()?
-                } else {
-                    String::new()
-                };
-                self.need("=")?;
-                let x = self.expr(1)?;
-                self.need(";")?;
-                let n = self.node(start, "Let", id, vec![x]);
-                self.declare(n, ty)
-            } else if self.eat("return") {
-                let args = if self.text() == ";" {
-                    vec![]
-                } else {
-                    vec![self.expr(1)?]
-                };
-                self.need(";")?;
-                self.node(start, "Return", "", args)
-            } else if matches!(self.text(), "break" | "continue") {
-                let kind = if self.next().text == "break" {
-                    "Break"
-                } else {
-                    "Continue"
-                };
-                self.need(";")?;
-                self.node(start, kind, "", vec![])
-            } else {
-                let v = self.expr(if matches!(self.text(), "if" | "while" | "loop" | "{") {
-                    255
-                } else {
-                    1
-                })?;
-                if self.eat(";") {
-                    self.node(start, "Discard", "", vec![v])
-                } else if self.text() == "}" {
-                    v
-                } else if self.b.nodes[v].form == "trailing"
-                    || matches!(
-                        self.b.nodes[v].kind,
-                        "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
-                    )
-                {
-                    self.node(start, "Discard", "", vec![v])
-                } else {
-                    return Err(self.expected("; or }"));
+        while self.text() != "}" && self.peek().kind != "end" {
+            let (start, depth) = (self.i, self.depth);
+            match self.statement() {
+                Ok(n) => items.push(n),
+                Err(e) => {
+                    self.b.report(e);
+                    if self.b.full() {
+                        return Err(self.b.diagnostics[0].clone());
+                    }
+                    self.depth = depth;
+                    self.condition = false;
+                    self.recover(start, false);
                 }
-            };
-            items.push(n)
+            }
         }
         self.need("}")?;
         self.condition = old;
         Ok(self.node(at, "Block", "", items))
+    }
+    fn statement(&mut self) -> Result<Id> {
+        let start = self.at();
+        let n = if self.eat("let") {
+            self.eat("mut");
+            let id = self.name()?;
+            let ty = if self.eat(":") {
+                self.ty()?
+            } else {
+                String::new()
+            };
+            self.need("=")?;
+            let x = self.expr(1)?;
+            self.need(";")?;
+            let n = self.node(start, "Let", id, vec![x]);
+            self.declare(n, ty)
+        } else if self.eat("return") {
+            let args = if self.text() == ";" {
+                vec![]
+            } else {
+                vec![self.expr(1)?]
+            };
+            self.need(";")?;
+            self.node(start, "Return", "", args)
+        } else if matches!(self.text(), "break" | "continue") {
+            let kind = if self.next().text == "break" {
+                "Break"
+            } else {
+                "Continue"
+            };
+            self.need(";")?;
+            self.node(start, kind, "", vec![])
+        } else {
+            let v = self.expr(if matches!(self.text(), "if" | "while" | "loop" | "{") {
+                255
+            } else {
+                1
+            })?;
+            if self.eat(";") {
+                self.node(start, "Discard", "", vec![v])
+            } else if self.text() == "}" {
+                v
+            } else if self.b.nodes[v].form == "trailing"
+                || matches!(
+                    self.b.nodes[v].kind,
+                    "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
+                )
+            {
+                self.node(start, "Discard", "", vec![v])
+            } else {
+                return Err(self.expected("; or }"));
+            }
+        };
+
+        Ok(n)
     }
     fn expr(&mut self, min: u8) -> Result<Id> {
         self.enter()?;

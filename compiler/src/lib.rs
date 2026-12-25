@@ -128,7 +128,33 @@ pub struct Build {
     pub lines: Vec<Id>,
     pub faults: Map<u32, String>,
     pub program: Option<Program>,
+    /// First diagnostic, retained for single-error clients.
     pub error: Option<Diagnostic>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+const MAX_ERRORS: usize = 32;
+
+impl Build {
+    fn full(&self) -> bool {
+        self.diagnostics.len() >= MAX_ERRORS
+    }
+    // Errors propagate out of failed subtrees. Only report each once.
+    fn report(&mut self, e: Diagnostic) {
+        if !self.full()
+            && !self
+                .diagnostics
+                .iter()
+                .any(|d| d.at.start == e.at.start && d.file == e.file && d.reason == e.reason)
+        {
+            self.diagnostics.push(e);
+        }
+    }
+
+    // Never send an incomplete result to a later compiler stage.
+    fn checkpoint(&self) -> Result<()> {
+        self.diagnostics.first().cloned().map_or(Ok(()), Err)
+    }
 }
 /// Compile the virtual /main entry. The provider resolves absolute project
 /// paths. On failure, error identifies the original file and successful
@@ -166,7 +192,11 @@ fn build(
         nodes: vec![Node::default()],
         ..Default::default()
     };
-    if let Err(mut e) = pipeline(&mut b, &mut read, expression) {
+    if let Err(e) = pipeline(&mut b, &mut read, expression) {
+        b.report(e);
+    }
+    let mut diagnostics = std::mem::take(&mut b.diagnostics);
+    for e in &mut diagnostics {
         if expression.is_some() && e.file.is_none() {
             let lines = b.source.split('\n').count();
             if e.at.line > lines {
@@ -175,10 +205,11 @@ fn build(
             }
         }
         if e.file.is_none() {
-            b.translate(&mut e)
+            b.translate(e)
         }
-        b.error = Some(e);
     }
+    b.error = diagnostics.first().cloned();
+    b.diagnostics = diagnostics;
     b
 }
 fn pipeline(

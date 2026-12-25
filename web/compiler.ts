@@ -24,6 +24,7 @@ export interface Build {
   locations: Span[];
   program?: Program;
   faults: Map<number,string>;
+  diagnostics: Diagnostic[];
   error?: Diagnostic;
 }
 // The compiler and line stepper use unique expanded lines. Translate back at
@@ -65,7 +66,7 @@ interface WireBuild {
   source:string; origins:Origin[]; included:string[]; tokens:Token[];
   ast:number|null; nodes:WireNode[]; types:Record<string,WireType>; analysis:WireAnalysis|null;
   lines:number[]; faults:Record<string,string>;
-  assembly:string|null; program:Image|null; error:{at:Span;reason:string;file:string|null}|null;
+  assembly:string|null; program:Image|null; diagnostics:{at:Span;reason:string;file:string|null}[];
 }
 
 export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string): Build {
@@ -87,12 +88,14 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
   if (library) {
     b.included.push(library);
     for (const row of b.origins) if (row.file===ENTRY || row.file==='/lib.mbr') row.file=library;
-    if (b.error && (!b.error.file || b.error.file===ENTRY || b.error.file==='/lib.mbr')) b.error.file=library;
   }
-  const error = b.error && new Diagnostic({...b.error.at,file:b.error.file ?? undefined},b.error.reason);
+  const diagnostics = b.diagnostics.map(({at,file,reason})=>{
+    if (library && (!file || file===ENTRY || file==='/lib.mbr')) file=library;
+    return new Diagnostic({...at,file:file ?? undefined},reason);
+  });
   return {library,missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),
-    error:error ?? undefined};
+    diagnostics, error:diagnostics[0]};
 }

@@ -100,6 +100,40 @@ fn aliases_share_methods_across_a_library_boundary() {
 }
 
 #[test]
+fn cli_reports_all_diagnostics_and_preserves_previous_output() {
+    let root = std::env::temp_dir().join(format!("ember-errors-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("main.mbr"),
+        "mod part;\nfn main(){first(); second();}",
+    )
+    .unwrap();
+    fs::write(root.join("part.mbr"), "fn f(){missing();}").unwrap();
+    fs::write(root.join("main.bin"), "previous").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_emberc"))
+        .arg(root.join("main.mbr"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(errors.lines().count(), 3, "{errors}");
+    assert!(
+        errors.contains("main.mbr:2:11: Unknown function first"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("main.mbr:2:20: Unknown function second"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("part.mbr:1:8: Unknown function part::missing"),
+        "{errors}"
+    );
+    assert_eq!(fs::read(root.join("main.bin")).unwrap(), b"previous");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn typed_methods_with_caller_storage() {
     let program = include_str!("../../examples/vec.ember")
         .replace("io display: TextOut = textOut(2);", "")

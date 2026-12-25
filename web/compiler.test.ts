@@ -92,6 +92,78 @@ fn main() { let a = 0; loop { a = a + 1; *(1000 as *Uint) = a; } }`);
   assert.deepEqual(state(),before);
   assert.equal(cpu.text_byte(display.address,0),75);
 });
+test('multiple type errors keep source locations without cascading through failed lets or calls',()=>{
+  const main=`mod util;
+fn main(){
+  let n=util::bad();
+  let m=n;
+  util::bad();
+  let flag:Bool=42;
+  missing();
+}`;
+  const file='// 🐦\nfn bad() = unknown();\nfn next(){oops();}';
+  const b=compile(main,new Map([['/util.mbr',file]]));
+  assert.equal(b.program,undefined);
+  assert.equal(b.assembly,undefined);
+  assert.equal(b.analysis,undefined);
+  assert.ok(b.ast);
+  assert.equal(b.error,b.diagnostics[0]);
+  assert.deepEqual(b.diagnostics.map(({at,reason})=>[at.file??'/main',at.line,reason]),[
+    ['/util.mbr',2,'Unknown function util::unknown'],
+    ['/main',6,'Expected Bool, got Uint'],
+    ['/main',7,'Unknown function missing'],
+    ['/util.mbr',3,'Unknown function util::oops'],
+  ]);
+  const {start,end}=b.diagnostics[0].at;
+  assert.equal(file.slice(start,end),'unknown');
+});
+
+test('syntax recovery resumes after bad statements and declarations and stops before checking',()=>{
+  const b=compile('fn f(){let a=; let b=; nope();}\nfn g() = ;\nfn main(){let n = ;}');
+  assert.deepEqual(b.diagnostics.map(e=>e.at.line),[1,1,2,3]);
+  assert.ok(b.diagnostics.every(e=>e.reason.startsWith('Expected ')));
+  assert.equal(b.ast,undefined);
+  assert.equal(b.program,undefined);
+  const many=compile('fn main(){'+'let a=;'.repeat(100)+'}');
+  assert.equal(many.diagnostics.length,32);
+  assert.equal(many.program,undefined);
+  assert.deepEqual(compile('fn main(){}').diagnostics,[]);
+});
+
+test('diagnostics collect import and path failures without reporting uses of missing imports',()=>{
+  const b=compile('mod lib {} use lib::{one,two}; fn main(){one::foo();}');
+  assert.deepEqual(b.diagnostics.map(e=>e.reason),['Unresolved import lib::one','Unresolved import lib::two']);
+  const paths=compile('mod api{} fn main(){::api::missing::f(); other::bad();}');
+  assert.equal(paths.diagnostics.length,2);
+  assert.match(paths.diagnostics[0].reason,/Unknown item missing/);
+  assert.match(paths.diagnostics[1].reason,/Unknown module or type other/);
+});
+
+test('diagnostics survive generics, lambdas, shadowing and loop errors',()=>{
+  const b=compile(`fn bad<T>(x:T):T { first(); second(); x }
+    fn main(){
+      let n=bad(1);
+      let x=1;
+      let f:(Uint)->Uint={arg -> third(); arg};
+      let y=x;
+      loop { fourth(); }
+      break;
+      let x=oops();
+      let z=x;
+      let x=true;
+      let ok:Bool=x;
+    }`);
+  assert.deepEqual(b.diagnostics.map(e=>e.reason),[
+    'Unknown function third','Unknown function fourth','Break outside a loop','Unknown function oops',
+    'In bad<Uint> · Unknown function first','In bad<Uint> · Unknown function second'
+  ]);
+});
+
+test('all library diagnostics map to the chosen root, including static initializers',()=>{
+  const b=compile('',new Map([['/lib.ember','static x:Uint=true;\nstatic flag:Bool=1;\nfn f(){missing();}']]));
+  assert.deepEqual(b.diagnostics.map(d=>[d.at.file,d.at.line]),[['/lib.ember',1],['/lib.ember',2],['/lib.ember',3]]);
+});
+
 test('errors retain earlier stages and never return runnable output', () => {
   for (const [source,pattern] of [
     ['io key: TextIn; fn main() {}', /Expected =/],

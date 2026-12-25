@@ -55,6 +55,12 @@ When updating old drafts, multiply word offsets by four, use byte transfers for 
 
 **Code** compiles the project from `/main` as you type, whichever file is open. Inspect tokens, an expandable AST, types and frame allocations, generic specializations, EmberASM, or encoded words. Click an output row to select the corresponding source. Hover to highlight a span. Use **Debug** to stop before the first instruction or **Run** to execute. **Edit as EmberASM** copies the generated listing into the independent EmberASM draft after confirming replacement.
 
+### Compiler errors
+
+The editor and `emberc` report up to 32 distinct errors per build. Click an error to open its file and select the source. The compiler can continue through independent imports, qualified paths, declarations, statements and function bodies. A failed stage stops later stages, so fixing syntax may reveal type errors. Some failures, including missing files and invalid tokens, still stop immediately.
+
+A failed build produces no runnable program. The command line prints file, line and column for each error and leaves existing output files untouched. The compiler API exposes the list as `diagnostics` and keeps the first entry in `error`.
+
 ### Modules
 
 Applications start in `main.mbr` or `main.ember` and need a root `fn main()`. The browser shows the entry as `/main.mbr` and keeps its internal project key `/main`. Files with either extension can be mixed in a project. All items are visible through their paths.

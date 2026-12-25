@@ -342,7 +342,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     scroll();
   }
   function showStatus() {
-    const {error, program} = current;
+    const {error, diagnostics, program} = current;
     const urls = new Set([...current.included].filter(path=>path.includes('#')).map(keyUrl));
     const waiting = current.missing && !failure;
     if (current.missing) urls.add(keyUrl(current.missing));
@@ -369,13 +369,25 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     if (waiting) {
       notice.textContent = 'Loading '+libraryName(current.missing!)+'…';
     } else if (error) {
-      const link = create('button',failure || error.message);
-      link.onclick = () => select(error.at);
-      notice.append(link);
       if (failure) {
         const retry = create('button','Retry','retry');
         retry.onclick = update;
-        notice.append(' · ',retry);
+        notice.append(failure,' · ',retry);
+      } else {
+        const multiple = diagnostics.length > 1;
+        const list = multiple ? create('div','','diagnostics') : notice;
+        if (multiple) notice.append(create('strong',diagnostics.length+' errors'),list);
+        for (const d of diagnostics) {
+          const link = create('button',d.message);
+          link.onclick = () => {
+            const offset = list.scrollTop;
+            select(d.at);
+            // Switching files rebuilds the status. Keep the clicked row visible.
+            const refreshed = notice.querySelector('.diagnostics');
+            if (refreshed) refreshed.scrollTop = offset;
+          };
+          list.append(link);
+        }
       }
     } else if (current.library) {
       notice.textContent='Checked library · '+current.library;
