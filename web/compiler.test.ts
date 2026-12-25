@@ -1588,7 +1588,7 @@ test('namespaces isolate records and mutable statics and honor local shadowing',
     fn read():Box{ x=x+1; Box { n:x } }
   }
   mod b {
-    use crate::a::read as first;
+    use ::a::read as first;
     static x:Uint=21;
     struct Box{n:Uint}
     fn read():Box{ Box{n:x+first().n} }
@@ -1600,16 +1600,16 @@ test('namespaces isolate records and mutable statics and honor local shadowing',
     let f=read;
     let read=1;
     let b:Box=f();
-    *(4000 as *Uint)=b.n+crate::one()+one;
+    *(4000 as *Uint)=b.n+::one()+one;
     *(4004 as *Uint)=a::x+x+read;
   }`);
   run();
   assert.deepEqual([4000,4004].map(p=>cpu.memory_read(p)),[42,42]);
 });
 
-test('external module dependencies and library roots have their own crate and cannot declare IO',()=>{
+test('external libraries have their own root and cannot declare IO',()=>{
   const files=new Map([['/lib.ember','mod mem; use mem::read; fn value():Uint{41}'],
-    ['/mem/mod.mbr','fn read():Uint{crate::value()+1}']]);
+    ['/mem/mod.mbr','fn read():Uint{::value()+1}']]);
   const checked=compile('',files);
   assert.ifError(checked.error);
   assert.equal(checked.library,'/lib.ember');
@@ -1711,4 +1711,61 @@ test('built-in types are PascalCase and user identifiers retain their spelling',
   assert.match(compile('io display: TextOut = textout(8); fn main(){}').error!.message,/textOut/);
   load('fn main(){let byte:Byte=1; let uint:Uint=sizeOf<Byte>(); if byte as Uint != uint {panic();}}');
   run();
+});
+
+test('leading :: anchors imports, values and types to the application root',()=>{
+  const src=`static shift:Uint=1;
+    fn rootValue():Uint {40}
+    mod data {
+      struct Box<T> { x:T }
+      fn Box<T>.new(x:T):Self {Self{x}}
+      fn one():Uint {1}
+      enum Choice { yes, no }
+    }
+    mod nested {
+      mod data {fn one():Uint {99}}
+      use ::data::{Box, one as inc};
+      fn check(x: ::data::Choice):Uint {
+        let rootValue=0;
+        let item: ::data::Box<Uint> = ::data::Box<Uint>::new(::rootValue());
+        let nested = Box<Box<Uint>>::new(item);
+        let n=4 >> ::shift;
+        let limit=3;
+        if n < limit && n > ::shift {
+          return switch x {
+            ::data::Choice::yes -> nested.x.x + inc() + ::data::one(),
+            ::data::Choice::no -> data::one(),
+          };
+        }
+        0
+      }
+    }
+    fn main(){*(4000 as *Uint)=::nested::check(::data::Choice::yes);}`;
+  load(src);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.ok(compile(src,new Map(),'::data::one()').program);
+  assert.match(compile('fn main(){::missing();}').error!.message,/Unknown item missing/);
+  assert.match(compile('fn f(){} fn main(){crate::f();}').error!.message,/Unknown module or type crate/);
+  assert.match(compile('fn f(){} use crate::f; fn main(){}').error!.message,/Unresolved import/);
+  assert.ok(compile('mod crate { fn f(){} } fn main(){crate::f();}').program);
+  assert.match(compile('fn main(){::;}').error!.message,/Expected a name/);
+});
+
+test('a library resolves :: against its own root even with a conflicting application module',()=>{
+  const src=`mod interrupt {fn get():Uint{100}}
+    mod app {use ::lib::mem::answer; fn run():Uint{answer()}}
+    fn main(){*(4000 as *Uint)=app::run();}`;
+  const files = new Map([
+    ['/lib.mbr','mod interrupt; mod mem {mod allocator; use allocator::answer;}'],
+    ['/interrupt.mbr','fn get():Uint{21}'],
+    ['/mem/allocator.mbr','use ::interrupt::get; fn answer():Uint{::interrupt::get()+get()}']
+  ]);
+  load(src,files);run();
+  assert.equal(cpu.memory_read(4000),42);
+  const repo='https://github.com/example/std.git';
+  const remote = new Map([...files].map(([k,v])=>[repo+'@dev#'+k,v]));
+  const dep='!@repo(std, '+repo+', dev)\n'+src.replace('::lib::','::std::');
+  load(dep,remote);run();
+  assert.equal(cpu.memory_read(4000),42);
 });

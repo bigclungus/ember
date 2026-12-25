@@ -37,6 +37,53 @@ fn bind(s: &mut Scope, name: &str, target: &str, at: Span) -> Result<()> {
     Ok(())
 }
 
+// A separator after an identifier or a generic type belongs to that path.
+// A comparison or shift can also precede a root path, as in x > ::limit.
+fn root_prefix(ts: &[Token], i: usize) -> bool {
+    if ts[i].text != "::" {
+        return false;
+    }
+    let Some(prev) = ts[..i].last() else {
+        return true;
+    };
+    if prev.kind == "identifier" {
+        return false;
+    }
+    if !matches!(prev.text.as_str(), ">" | ">>") {
+        return true;
+    }
+    let mut depth = 0;
+    for (j, t) in ts[..i].iter().enumerate().rev() {
+        match t.text.as_str() {
+            // In type arguments these operators are prefixes. After a name
+            // they are binary operators, e.g. a < b && n > ::limit.
+            "&" | "&&" | "*"
+                if j > 0
+                    && (ts[j - 1].kind == "identifier"
+                        || matches!(ts[j - 1].text.as_str(), ")" | ">" | ">>")) =>
+            {
+                break;
+            }
+            "::" if j > 0 && matches!(ts[j - 1].text.as_str(), ">" | ">>") => break,
+            ">" => depth += 1,
+            ">>" => depth += 2,
+            "<" => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            _ if matches!(t.kind, "identifier" | "number" | "keyword")
+                || matches!(
+                    t.text.as_str(),
+                    "::" | "," | "(" | ")" | "->" | "*" | "&" | "&&" | "!"
+                ) => {}
+            _ => break,
+        }
+    }
+    true
+}
+
 pub(crate) fn resolve(
     b: &mut Build,
     read: &mut impl FnMut(&str) -> Option<String>,
@@ -49,14 +96,25 @@ pub(crate) fn resolve(
     // A local lib or a repository alias is loaded only when referenced.
     let mut externs = Map::new();
     for (scope, s) in &m.scopes {
-        for w in s.body.windows(2) {
-            if w[1].text == "::" && w[0].kind == "identifier" && !s.names.contains_key(&w[0].text) {
-                externs.entry(w[0].text.clone()).or_insert(w[0].span);
+        let mut note_external = |name: &str, rooted: bool, at: Span| {
+            let start = if rooted { &m.scopes[&s.root] } else { s };
+            if start.root.is_empty() && !start.names.contains_key(name) {
+                externs.entry(name.to_string()).or_insert(at);
+            }
+        };
+        for (i, t) in s.body.iter().enumerate() {
+            if t.kind != "identifier" {
+                continue;
+            }
+            let rooted = i > 0 && root_prefix(&s.body, i - 1);
+            if rooted || s.body.get(i + 1).is_some_and(|next| next.text == "::") {
+                note_external(&t.text, rooted, t.span);
             }
         }
         for i in m.imports.iter().filter(|i| i.scope == *scope) {
-            if !s.names.contains_key(&i.path[0]) {
-                externs.entry(i.path[0].clone()).or_insert(i.at);
+            let rooted = i.path[0].is_empty();
+            if let Some(name) = i.path.get(rooted as usize) {
+                note_external(name, rooted, i.at);
             }
         }
     }
@@ -275,6 +333,11 @@ impl Modules {
         at: Span,
     ) -> Result<()> {
         let mut path = prefix.to_vec();
+        if prefix.is_empty() && ts.get(*i).is_some_and(|t| t.text == "::") {
+            // An empty first component represents the leading separator.
+            path.push(String::new());
+            *i += 1;
+        }
         loop {
             if path.len() >= 64 {
                 return Err(at.err("Import path too deep"));
@@ -336,7 +399,7 @@ impl Modules {
         let s = &self.scopes[scope];
         match name {
             "self" => Ok(Some(scope.into())),
-            "crate" => Ok(Some(s.root.clone())),
+            "" => Ok(Some(s.root.clone())),
             "super" if scope == s.root => Err(at.err("No parent above the root module")),
             "super" => Ok(Some(scope.rsplit_once("::").map_or("", |p| p.0).into())),
             _ => Ok(s.names.get(name).cloned()),
@@ -405,10 +468,20 @@ impl Modules {
         let mut i = 0;
         while i < ts.len() {
             let mut t = ts[i].clone();
-            i += 1;
+            let rooted = root_prefix(ts, i);
+            if rooted {
+                // Leave the separator for the path loop. Preserve the original
+                // spelling and span so locals cannot shadow an absolute name.
+                t.kind = "identifier";
+                t.text.clear();
+            } else {
+                i += 1;
+            }
             if t.kind == "identifier" {
                 let path = ts.get(i).is_some_and(|n| n.text == "::");
-                let mut key = if path && t.text != "Self" {
+                let mut key = if rooted {
+                    self.scopes[scope].root.clone()
+                } else if path && t.text != "Self" {
                     self.lookup(scope, &t.text, t.span)?
                         .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
                 } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
@@ -427,8 +500,9 @@ impl Modules {
                         .filter(|p| p.kind == "identifier")
                         .ok_or_else(|| t.span.err("Expected a name after ::"))?;
                     key = self.lookup(&key, &part.text, part.span)?.ok_or_else(|| {
+                        let module = if key.is_empty() { "::" } else { &key };
                         part.span
-                            .err(format!("Unknown item {} in module {key}", part.text))
+                            .err(format!("Unknown item {} in module {module}", part.text))
                     })?;
                     t.text.push_str("::");
                     t.text.push_str(&part.text);

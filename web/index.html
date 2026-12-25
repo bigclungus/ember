@@ -74,7 +74,7 @@ fn main() { let n = double(add(10, 11)); }</pre>
             <pre>// /math/ops.mbr
 fn add(x: Uint, y: Uint): Uint { x + y }
 fn double(x: Uint): Uint { x + x }</pre>
-            <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and <code>crate::</code> for the root. All items are accessible.</p>
+            <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and a leading <code>::</code> for the current application or library root, as in <code>use ::mem::alloc;</code> or <code>::mem::alloc(4)</code>. All items are accessible.</p>
             <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function and cannot declare IO. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
             <h3>Textual includes</h3>
             <p>To share a namespace, put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>

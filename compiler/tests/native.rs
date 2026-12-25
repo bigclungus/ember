@@ -297,7 +297,7 @@ fn cli_module_and_library_roots() {
     fs::write(dir.join("outer/inner/mod.ember"), "fn value():Uint{42}").unwrap();
     fs::write(
         dir.join("main.ember"),
-        "use lib::value; fn main(){let v=value();}",
+        "use ::lib::value; fn main(){let v=::value();}",
     )
     .unwrap();
     let check = |name: &str| {
