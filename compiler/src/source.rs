@@ -81,6 +81,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
             tokens.push(Token {
                 kind,
                 continued: continued_line.take() == Some(loc.line),
+                end_line: None,
                 global: None,
                 text: text.into(),
                 span: loc,
@@ -100,6 +101,7 @@ pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> 
     tokens.push(Token {
         kind: "end",
         continued: false,
+        end_line: None,
         global: None,
         text: String::new(),
         span: loc,
@@ -153,7 +155,12 @@ pub fn valid_path(s: &str) -> bool {
 enum Declaration {
     #[default]
     Boundary,
-    UntilSemicolon,
+    UntilValue,
+    Expression,
+    Alias,
+    Module,
+    Import,
+    Device,
     UntilBrace,
     StructName,
     StructParams,
@@ -163,6 +170,7 @@ enum Declaration {
 struct FileScope {
     depth: usize,
     item: Declaration,
+    complete: bool,
 }
 impl FileScope {
     fn observe(&mut self, token: &Token) {
@@ -180,24 +188,105 @@ impl FileScope {
         }
         use Declaration::*;
         match (&self.item, text) {
-            // Initializers and expression bodies can contain braces before
-            // the semicolon. A generic result type can end with the token >=.
-            (UntilBrace, "=" | ">=") => self.item = UntilSemicolon,
-            (UntilSemicolon, "asm") => {}
-            (_, "io" | "static" | "typealias" | "use" | "export") => self.item = UntilSemicolon,
-            (_, "infix" | "fn" | "enum" | "impl" | "asm" | "mod") => self.item = UntilBrace,
+            // A generic return type and '=' can share the >= token.
+            (UntilBrace | UntilValue, "=" | ">=") => self.item = Expression,
+            (Expression, "asm") => {}
+            (_, "static") => self.item = UntilValue,
+            (_, "typealias") => self.item = Alias,
+            (_, "io") => self.item = Device,
+            (_, "use" | "export") => self.item = Import,
+            (_, "mod") => self.item = Module,
+            (_, "infix" | "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
             (_, "struct") => self.item = StructName,
             // A unit struct can omit the semicolon.
             (StructName, _) if token.kind == "identifier" => self.item = UnitStruct,
             (UnitStruct, "<") => self.item = StructParams,
             (StructParams, ">") => self.item = UnitStruct,
-            (UntilBrace | UnitStruct, "}") | (_, ";") => self.item = Boundary,
+            (UntilBrace | UnitStruct | Module, "}") | (_, ";") => self.item = Boundary,
             _ => {}
         }
+        self.complete = match self.item {
+            Module => token.kind == "identifier",
+            Import => token.kind == "identifier" || matches!(text, "}" | "*"),
+            Device => matches!(text, "Lamp" | ")"),
+            Alias => {
+                token.kind == "identifier"
+                    || matches!(
+                        text,
+                        "Uint" | "Int" | "Bool" | "Byte" | "Char" | ")" | ">" | ">>" | "!"
+                    )
+            }
+            Expression => {
+                matches!(token.kind, "identifier" | "number" | "string" | "character")
+                    || matches!(
+                        text,
+                        "true"
+                            | "false"
+                            | ")"
+                            | "]"
+                            | "}"
+                            | "Uint"
+                            | "Int"
+                            | "Bool"
+                            | "Byte"
+                            | "Char"
+                    )
+            }
+            _ => false,
+        };
+    }
+    fn ends_before(&self, next: Option<&Token>) -> bool {
+        self.depth == 0
+            && self.complete
+            && next.is_none_or(|n| {
+                matches!(n.kind, "end" | "include" | "repo")
+                    || matches!(
+                        n.text.as_str(),
+                        "fn" | "infix"
+                            | "asm"
+                            | "impl"
+                            | "io"
+                            | "struct"
+                            | "enum"
+                            | "static"
+                            | "mod"
+                            | "use"
+                            | "export"
+                            | "typealias"
+                    )
+            })
     }
     fn at_boundary(&self) -> bool {
         self.depth == 0 && matches!(self.item, Declaration::Boundary | Declaration::UnitStruct)
     }
+}
+
+// Module collection removes imports, moves IO and flattens nested modules.
+// Preserve declaration boundaries before that reordering. Only the parser
+// stream receives virtual terminators, leaving source and editor spans intact.
+pub(crate) fn declaration_tokens(tokens: Vec<Token>) -> Vec<Token> {
+    let mut scope = FileScope::default();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(t) = tokens.next() {
+        scope.observe(&t);
+        let terminate = scope.ends_before(tokens.peek())
+            && tokens.peek().is_none_or(|next| next.starts_line_after(&t));
+        let mut span = t.span;
+        out.push(t);
+        if terminate {
+            span.col += span.end - span.start;
+            span.start = span.end;
+            out.push(Token {
+                kind: "operator",
+                text: ";".into(),
+                span,
+                ..Default::default()
+            });
+            scope = FileScope::default();
+        }
+    }
+    out
 }
 
 // GitHub's web and clone URLs identify the same repository. Canonicalize
@@ -267,6 +356,9 @@ impl Expansion {
                     reason,
                     file: Some(path.into()),
                 };
+                if !t.continued && self.scope.ends_before(tokens.peek().copied()) {
+                    self.scope = FileScope::default();
+                }
                 if !self.scope.at_boundary() {
                     return Err(err(format!(
                         "@!{} is only allowed at the top level of a file",

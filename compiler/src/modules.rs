@@ -57,6 +57,9 @@ fn root_prefix(ts: &[Token], i: usize) -> bool {
     let Some(prev) = ts[..i].last() else {
         return true;
     };
+    if ts[i].starts_line_after(prev) {
+        return true;
+    }
     if prev.kind == "identifier"
         || matches!(
             prev.text.as_str(),
@@ -125,7 +128,11 @@ pub(crate) fn resolve(
                 continue;
             }
             let rooted = i > 0 && root_prefix(&s.body, i - 1);
-            if rooted || s.body.get(i + 1).is_some_and(|next| next.text == "::") {
+            if rooted
+                || s.body
+                    .get(i + 1)
+                    .is_some_and(|next| next.text == "::" && !next.starts_line_after(t))
+            {
                 note_external(&t.text, rooted, t.span);
             }
         }
@@ -219,57 +226,7 @@ impl Modules {
             ..Default::default()
         };
         self.scopes.insert(scope.into(), Scope::default());
-        // Prototype only. These declarations are split or moved by the
-        // module and alias passes before expression parsing can run.
-        let mut stream = Vec::new();
-        let mut header_depth = 0usize;
-        let mut header = false;
-        for (i, t) in ts.iter().enumerate() {
-            if header_depth == 0
-                && matches!(
-                    t.text.as_str(),
-                    "io" | "typealias" | "mod" | "use" | "export"
-                )
-            {
-                header = t.text != "mod" || !ts.get(i + 2).is_some_and(|next| next.text == "{");
-            }
-            match t.text.as_str() {
-                "{" | "(" | "[" => header_depth += 1,
-                "}" | ")" | "]" => header_depth = header_depth.saturating_sub(1),
-                ";" if header_depth == 0 => header = false,
-                _ => {}
-            }
-            stream.push(t.clone());
-            if header
-                && header_depth == 0
-                && ts.get(i + 1).is_none_or(|next| {
-                    next.starts_line_after(t)
-                        && matches!(
-                            next.text.as_str(),
-                            "fn" | "infix"
-                                | "asm"
-                                | "impl"
-                                | "io"
-                                | "struct"
-                                | "enum"
-                                | "static"
-                                | "mod"
-                                | "use"
-                                | "export"
-                                | "typealias"
-                        )
-                })
-            {
-                stream.push(Token {
-                    kind: "operator",
-                    text: ";".into(),
-                    span: t.span,
-                    ..Default::default()
-                });
-                header = false;
-            }
-        }
-        let ts = stream;
+        let ts = source::declaration_tokens(ts);
         let mut i = 0;
         let mut nesting = 0usize;
         while i < ts.len() {
@@ -594,7 +551,9 @@ impl Modules {
             i += 1;
         }
         if t.kind == "identifier" {
-            let path = ts.get(i).is_some_and(|n| n.text == "::");
+            let path = ts
+                .get(i)
+                .is_some_and(|n| n.text == "::" && !n.starts_line_after(&t));
             let mut key = if rooted {
                 self.scopes[scope].root.clone()
             } else if path && t.text != "Self" {
@@ -607,7 +566,11 @@ impl Modules {
             } else {
                 join(scope, &t.text)
             };
-            while ts.get(i).is_some_and(|n| n.text == "::") && self.scopes.contains_key(&key) {
+            while ts
+                .get(i)
+                .is_some_and(|n| n.text == "::" && (t.text.is_empty() || !n.starts_line_after(&t)))
+                && self.scopes.contains_key(&key)
+            {
                 let part = ts
                     .get(i + 1)
                     .filter(|p| p.kind == "identifier")
@@ -625,6 +588,7 @@ impl Modules {
                 t.text.push_str("::");
                 t.text.push_str(&part.text);
                 t.span.end = part.span.end;
+                t.end_line = Some(part.span.line);
                 i += 2;
             }
             if key != t.text {

@@ -62,10 +62,13 @@ pub struct Token {
     // Preserve physical source locations for diagnostics and the debugger.
     #[serde(skip)]
     pub continued: bool,
+    // Module qualification can fold a path spanning several source lines.
+    #[serde(skip)]
+    pub end_line: Option<usize>,
 }
 impl Token {
     fn starts_line_after(&self, prev: &Token) -> bool {
-        !self.continued && self.span.line != prev.span.line
+        !self.continued && self.span.line != prev.end_line.unwrap_or(prev.span.line)
     }
 
     fn path(&self) -> &str {

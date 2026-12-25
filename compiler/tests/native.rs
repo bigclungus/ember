@@ -371,7 +371,7 @@ fn cli_module_and_library_roots() {
 }
 
 #[test]
-fn spike_newline_program() {
+fn newline_program() {
     let s = r#"io light: Lamp
 mod math
 use math::answer
@@ -401,7 +401,7 @@ fn main() {
 }
 
 #[test]
-fn spike_tail_vs_discard() {
+fn newline_tail_vs_discard() {
     for (expr, ok) in [("f()", false), ("f();", true), ("f()\n()", true)] {
         let b = compile(&format!("fn f() = 1\nfn main(): () {{\n{expr}\n}}"), |_| {
             None
@@ -411,7 +411,7 @@ fn spike_tail_vs_discard() {
 }
 
 #[test]
-fn spike_return_and_loop() {
+fn newline_return_and_loop() {
     let b = compile(
         r#"fn run(): Uint {
         let x = 0
@@ -434,7 +434,7 @@ fn spike_return_and_loop() {
 }
 
 #[test]
-fn spike_line_continuation() {
+fn newline_continuation() {
     let src = r#"impl Uint {
         infix fn minus(self, n: Uint) = *self - n
     }
@@ -473,7 +473,7 @@ fn spike_line_continuation() {
 }
 
 #[test]
-fn spike_line_boundaries_preserve_locations() {
+fn newline_boundaries_preserve_locations() {
     let b = compile("fn main(){\n let n = 10 \\\n  - missing\n}", |_| None);
     let err = b.error.unwrap();
     assert_eq!((err.at.line, err.at.col), (3, 5));
@@ -485,5 +485,69 @@ fn spike_line_boundaries_preserve_locations() {
         "fn main(){ let a = 10 \\\n\n + 3 }",
     ] {
         assert!(compile(source, |_| None).error.is_some(), "{source}");
+    }
+}
+
+#[test]
+fn newline_file_directives_between_complete_declarations() {
+    let src = r#"io light: Lamp
+@!repo(ext, https://github.com/example/code.git)
+mod math
+@!include(/types)
+use math::{
+    answer,
+}
+@!include(/functions)
+fn result(): Word = answer() +
+    offset()
+@!include(/write)
+fn main() {
+    let value = result()
+    let n = value
+    ::write(n)
+}"#;
+    let b = compile(src, |path| {
+        Some(
+            match path {
+                "/math.mbr" => "mod inner { fn answer() = 40 }\nexport inner::answer",
+                "/types" => "typealias Word =\n  Uint",
+                "/functions" => "fn offset() = 2",
+                "/write" => "fn write(n:Word) { *(4000 as *Word) = n }",
+                _ => return None,
+            }
+            .into(),
+        )
+    });
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn newline_qualified_calls_and_inline_modules() {
+    let src = r#"mod a { fn get() = 17 } mod b { fn get() = 25 }
+fn main() {
+    let n = ::a::
+        get()
+    *(4000 as *Uint) = n +
+        b::
+        get()
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn newline_incomplete_declarations_cannot_include() {
+    for prefix in [
+        "fn f() = 1 +",
+        "static x: Uint =",
+        "typealias T =",
+        "use math::",
+        "fn f() = 1 \\",
+    ] {
+        let src = format!("{prefix}\n@!include(/bad)\nfn main() {{}}");
+        let b = compile(&src, |_| panic!("misplaced include should not load"));
+        assert!(b.error.unwrap().reason.contains("top level"), "{prefix}");
     }
 }

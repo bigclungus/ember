@@ -1,6 +1,6 @@
 # Optional semicolons in Ember
 
-This experiment changes Ember statement boundaries. EmberASM is unchanged. Run `cargo test -p ember-compiler --test native spike` to exercise the examples and a two-file program.
+In Ember, a newline can end a statement or declaration. EmberASM still uses semicolons for comments.
 
 ```ember
 fn main() {
@@ -24,8 +24,6 @@ Both continued expressions evaluate to 7. This program writes 14 to address 4000
 * The last expression supplies the block value even with a newline before the closing brace. Use an explicit semicolon to discard it or end the block with a separate `()` expression. Semicolons can also separate statements on a single line.
 * Repeated arrays keep the existing `[value; count]` syntax.
 
-## Before release
+## Updating a program
 
 Existing programs that wrap before an operator can change behavior. Move the operator to the previous line or escape that newline. The same applies to a wrapped return value.
-
-The temporary header scan for modules, aliases and IO handles ordinary declarations. Review boundaries around file directives, multiline types, absolute paths and error recovery before enabling this grammar by default.

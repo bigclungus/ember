@@ -796,11 +796,14 @@ impl Parser<'_> {
     }
 
     // Rescan from the start of the failed construct. Even with a missing
-    // parenthesis, a semicolon at this brace depth can end a statement.
+    // parenthesis, a new line or semicolon can start the next statement.
     fn recover(&mut self, start: usize, item: bool) {
         self.i = start;
         let mut braces = 0usize;
         while self.peek().kind != "end" {
+            if !item && braces == 0 && self.i > start && self.newline() && self.text() != ";" {
+                break;
+            }
             match self.text() {
                 "{" => braces += 1,
                 "}" if !item && braces == 0 => break,
@@ -915,7 +918,7 @@ impl Parser<'_> {
             {
                 self.node(start, "Discard", "", vec![v])
             } else {
-                return Err(self.expected("; or }"));
+                return Err(self.expected(";, a newline or }"));
             }
         };
 
