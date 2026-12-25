@@ -43,7 +43,7 @@ test('RelayPool streaming reconstructs fragmented tools, outputs only visible co
 test('Packaged reference, worker and language metadata belong to this build', async () => {
   const parts = JSON.parse(await readFile('dist/ide-reference.json', 'utf8'));
   assert.match(searchDocs(parts, 'slice pointer', 6000), /slice/i);
-  assert.match(searchDocs(parts, '@conf:stack', 6000), /@conf:stack/);
+  assert.match(searchDocs(parts, '@conf:noStack', 6000), /@conf:noStack/);
   assert.ok(metadata.ops.includes('MOV') && metadata.keywords.includes('fn'));
   const js = await readFile('dist/ide.js', 'utf8');
   const version = js.match(/ide-chat.js\?v=(\w+)/)![1];

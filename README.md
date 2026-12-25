@@ -514,7 +514,6 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 EmberASM reserves no table automatically. Put a jump at address zero, followed by vector words in order. Fill unused slots with zero. The CPU reads the word on every INT, so the table is writable like any other memory. It cannot distinguish a missing slot from program data that happens to be a valid address.
 
 ```asm
-@conf:stack
 jmp start
 @asm:data increment
 start:
@@ -586,8 +585,8 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | Directive | Syntax | Effect |
 | --- | --- | --- |
 | `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
-| `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. Enable the stack separately with @conf:stack. |
-| `@conf:stack` | `@conf:stack` | Enable the downward-growing stack (983040 through 1048575 by default). Use once after I/O declarations and before code, labels or assembly directives. |
+| `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default. |
+| `@conf:noStack` | `@conf:noStack` | Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions and INT fault, and device handlers are unavailable. |
 | `@asm:push` | `@asm:push reg, ...` | Emit a PUSH for each register from left to right. Requires at least one register. |
 | `@asm:pop` | `@asm:pop reg, ...` | Emit a POP for each register from left to right. To undo `@asm:push A, B`, use `@asm:pop B, A`. Each instruction steps separately. |
 | `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
@@ -614,9 +613,9 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
 | `device_addr` | Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
-| Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, not a device; requires `@conf:stack`. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
+| Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, outside device memory. Handlers require a stack. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
-| SP / stack | PUSH subtracts four and POP adds four. With default sizes SP starts at 1048576 with a stack, otherwise 0. Stack operations require the directive and validate SP between 983040 and 1048576: push at 983040 overflows, pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
+| SP / stack | PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again. |
 | Arithmetic / S bit 1 | ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state. |
@@ -626,7 +625,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 Load a program and open **Debugger** beside **EmberASM** to see the registers and flags while stepping or running.
 
 - **Memory** shows decimal row addresses. Add the column offset to get the byte address. Select **Word** for four-byte steps or **Byte** for single-byte steps. Jumping to an unaligned address switches to bytes. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
-- **Stack** shows the reserved words (983040 to 1048575 by default) when `@conf:stack` is enabled. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP equal to the memory size.
+- **Stack** shows the reserved words (983040 to 1048575 by default) unless `@conf:noStack` is present. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP equal to the memory size.
 - Choose **DEC**, **HEX**, **ASCII** or **ASM** for the grid. Select a word to inspect all four formats together. Arrow keys move the selection within the grid. Selecting a word or jumping to an address turns off following.
 - Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
 - Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.

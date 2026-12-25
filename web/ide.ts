@@ -1211,6 +1211,10 @@ function memory() {
     table.append(element('caption', 'muted', 'Run or debug a program to inspect memory.'));
     return;
   }
+  if (panel === 'stack' && !session.program.stackEnabled) {
+    table.append(element('caption', 'muted', 'Stack disabled by @conf:noStack.'));
+    return;
+  }
   const MEMORY_BYTES = session.program.memoryBytes;
   const STACK_BOTTOM = MEMORY_BYTES - session.program.stackBytes;
   const width = +input('unit').value;
@@ -1233,7 +1237,7 @@ function memory() {
       const n = width === 1 ? cpu.memory_byte(i) : cpu.memory_read(i) >>> 0;
       const td = element(
         'td',
-        i === pc ? 'pc' : i === sp ? 'sp' : '',
+        i === pc ? 'pc' : session.program.stackEnabled && i === sp ? 'sp' : '',
         formatWord(n, input('format').value as Parameters<typeof formatWord>[1], cpu, width),
       );
       td.title = 'Address ' + i + ' · ' + n;

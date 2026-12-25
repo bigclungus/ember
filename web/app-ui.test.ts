@@ -189,7 +189,7 @@ MOV byte [C], B`;
 test('stepping each expanded word keeps the correct gutter row and inspector', async () => {
   values.clear();
   const { get } = await page();
-  get('program').value = '@conf:stack\nmov f, 123\n@asm:push d, e, f\nmov e, [sp + 4]\n@asm:pop f, e, d';
+  get('program').value = 'mov f, 123\n@asm:push d, e, f\nmov e, [sp + 4]\n@asm:pop f, e, d';
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   get('instruction-numbers').checked = true;
@@ -199,7 +199,7 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
   get('memory-jump').dispatchEvent(new Event('submit'));
   for (let i = 1; i <= 3; i++) {
     get('step').click();
-    const row = get('gutter').children[2];
+    const row = get('gutter').children[1];
     assert.equal(row.textContent, '4–12');
     assert.equal(row.className, 'active');
     assert.equal(get('pc').textContent, String(i*4));
@@ -207,7 +207,7 @@ test('stepping each expanded word keeps the correct gutter row and inspector', a
     assert.match(get('selected-asm').textContent, /MOV E, \[SP \+ 4\]/);
   }
   get('step').click();
-  assert.equal(get('gutter').children[3].className, 'active');
+  assert.equal(get('gutter').children[2].className, 'active');
 });
 
 test('gutter switches between source lines and addresses without resetting the CPU', async () => {
@@ -245,11 +245,30 @@ test('gutter switches between source lines and addresses without resetting the C
   assert.deepEqual(labels(), ['1','2','3']);
 });
 
+test('stack tab follows noStack and restoring the default on reload', async () => {
+  values.clear();
+  const { get } = await page();
+  const load = (source:string) => {
+    get('program').value = source;
+    get('program').dispatchEvent(new Event('input'));
+    get('load').click();
+    get('tab-debugger').click();
+    get('tab-stack').click();
+  };
+  load('@conf:noStack\nnop');
+  assert.equal(get('sp').textContent, '0');
+  assert.match(get('stack-status').textContent, /disabled by @conf:noStack/);
+  assert.equal(get('stack-grid').hidden, true);
+  load('nop');
+  assert.equal(get('sp').textContent, '1048576');
+  assert.match(get('stack-status').textContent, /Empty/);
+  assert.equal(get('stack-grid').hidden, false);
+});
+
 test('memory navigation, formats, write flashes and stack tracking share a live session', async () => {
   values.clear();
   const { get } = await page();
   get('program').value = `@io:textin keys, 4000
-@conf:stack
 mov a, 72
 push a
 mov [buf], a

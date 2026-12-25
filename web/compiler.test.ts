@@ -523,7 +523,7 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
   for(const [body,pattern] of [
     ['mov a, invalid_name',/unknown label/i],['mov a, [b + 50000]',/between/],
     ['jmp fn_main',/same asm/],['jmp 0',/same asm/],['iret',/not allowed/],['ret',/not allowed/],
-    ['@conf:stack',/instruction/],['@io:lamp lamp, 123',/instruction/],['@asm:data 42',/instruction/],
+    ['@conf:noStack',/instruction/],['@io:lamp lamp, 123',/instruction/],['@asm:data 42',/instruction/],
     ['mov pc, 42',/Cannot write/],['add sp, 4',/Cannot write/],['pop f',/Cannot write/],
     ['pop a',/Cannot pop/],['push a',/Unbalanced/],['back: push a\n    jmp back',/stack depths/],
     ['je done\n    push b\n    done:',/Unbalanced|stack depths/]

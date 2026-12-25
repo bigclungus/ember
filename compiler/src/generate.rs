@@ -140,7 +140,6 @@ impl Generator<'_> {
         }
         let entry = self.a.entry_name();
         let main = self.a.functions[entry].node;
-        self.emit(main, "@conf:stack");
         if !wrappers.is_empty() {
             self.emit(main, "enableint")
         }

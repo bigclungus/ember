@@ -60,7 +60,6 @@ test('fetch failures do not consume input; wrong directions fault', () => {
 test('interrupts service switch and text input, preserve return state, and stop at end', () => {
   load(`@io:switch button, 100, on_switch
 @io:textin keys, 101, on_key
-@conf:stack
 ENABLEINT
 loop: JMP loop
 on_switch: MOV A, 7
@@ -79,7 +78,7 @@ IRET`);
   assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1); assert.equal(cpu.register_c(), 81);
   assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
   assert.equal(cpu.register_sp(), 1048576); assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
-  load('@io:switch x, 100, 0\n@conf:stack\nENABLEINT');
+  load('@io:switch x, 100, 0\nENABLEINT');
   assert.equal(cpu.step(), 1); assert.equal(cpu.device_set_switch(100, 1), 1); assert.equal(cpu.step(), 0);
 });
 
@@ -87,11 +86,11 @@ test('assembler validates cell ranges and interrupt declarations', () => {
   for (const src of [
     '@io:textout x, 1048575, 2\nNOP', '@io:textout x, 5, 0\nNOP',
     '@io:textout x, 5, 3\n@io:lamp y, 7\nNOP', '@io:textout x, 1, 2\nNOP\nNOP',
-    '@io:textout x, 983039, 2\n@conf:stack\nNOP', '@io:textin x, 100, h\nh: NOP',
-    '@io:switch x, 100, 101\n@conf:stack\nNOP', '@io:lamp x, 100, 0\nNOP',
+    '@io:textout x, 983039, 2\nNOP', '@io:textin x, 100, h\n@conf:noStack\nh: NOP',
+    '@io:switch x, 100, 101\nNOP', '@io:lamp x, 100, 0\nNOP',
     '@asm:interrupt x, 0\nNOP', 'EI', 'DI', 'CP'
   ]) assert.throws(() => assemble(src), /Line/);
-  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\n@conf:stack\nhandler: IRET');
+  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\nhandler: IRET');
   assert.deepEqual(p.devices, [{kind:'textout',name:'x',address:5,width:2}, {kind:'textin',name:'y',address:7,handler:0}]);
 });
 
@@ -118,7 +117,6 @@ mov a, byte [screen]`);
 test('keyboard driver appends packed characters through an aligned end pointer', () => {
   const p = load(`@io:textin key, 1000, key_int
 @io:textout display, 1001, 256
-@conf:stack
 enableint
 entry: call print_buf
 jmp entry
@@ -159,8 +157,7 @@ buf:`);
 });
 
 test('software interrupts use vector words even while masked, track frames and restore PC', () => {
-  load(`@conf:stack
-jmp start
+  load(`jmp start
 @asm:data handler
 start: mov a, 41
 int 0
@@ -179,7 +176,7 @@ iret`);
   assert.equal(cpu.register_a(),42);
   assert.equal(cpu.step(),12);
   for(const vector of ['0', '3', '128']) {
-    load('@conf:stack\njmp start\n@asm:data '+vector+'\nstart: int 0\nhalt');
+    load('jmp start\n@asm:data '+vector+'\nstart: int 0\nhalt');
     assert.equal(cpu.step(),1);
     assert.equal(cpu.step(),14);
     assert.equal(cpu.pc(),8);

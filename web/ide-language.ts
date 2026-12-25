@@ -21,7 +21,7 @@ export type SymbolInfo = {
 const directives = [
   '@pp:define',
   '@conf:memory',
-  '@conf:stack',
+  '@conf:noStack',
   '@asm:push',
   '@asm:pop',
   '@asm:data',

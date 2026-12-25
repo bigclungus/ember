@@ -262,7 +262,8 @@ export function createDebugger(cpu: Cpu) {
       if (stack) {
         const sp = pointer();
         grid.hidden = !program?.stackEnabled;
-        const message = grid.hidden ? 'Enable the stack with @conf:stack.'
+        const message = !program ? 'Load a program to inspect the stack.'
+          : grid.hidden ? 'Stack disabled by @conf:noStack.'
           : sp < bottom || sp > memoryTop || sp%4 ? `Invalid SP (${sp}). Expected ${bottom} to ${memoryTop}.`
           : `${sp === memoryTop ? 'Empty' : sp === bottom ? 'Full' : (memoryTop - sp)/4 + ' of ' + (memoryTop-bottom)/4 + ' words'} · ${bottom} to ${memoryTop - 1} · grows down`;
         text(element('stack-status'), message);

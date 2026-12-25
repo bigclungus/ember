@@ -434,6 +434,7 @@ pub fn assemble(source: &str) -> R<Program> {
     let mut p = Program {
         memory_bytes: MEMORY_BYTES as u32,
         stack_bytes: MEMORY_BYTES as u32 - STACK_BOTTOM,
+        stack_enabled: true,
         ..Default::default()
     };
     let mut configured = false;
@@ -526,15 +527,19 @@ pub fn assemble(source: &str) -> R<Program> {
                     configured = true;
                     return Ok(());
                 }
-                if op == "@ASM:STACK" {
-                    return Err("use @conf:stack instead of @asm:stack".into());
+                if matches!(op.as_str(), "@ASM:STACK" | "@CONF:STACK") {
+                    return Err(format!(
+                        "remove {head}, the stack is enabled by default. Use @conf:noStack to disable it"
+                    ));
                 }
-                if op == "@CONF:STACK" {
-                    if started || !args.is_empty() {
-                        return Err("@conf:stack must appear once after I/O declarations and before code, without arguments".into());
+                if op == "@CONF:NOSTACK" {
+                    if started || !p.stack_enabled || !args.is_empty() {
+                        return Err(
+                            "use @conf:noStack once before code, labels or data, without arguments"
+                                .into(),
+                        );
                     }
-                    started = true;
-                    p.stack_enabled = true;
+                    p.stack_enabled = false;
                     return Ok(());
                 }
                 started = true;
@@ -619,7 +624,9 @@ pub fn assemble(source: &str) -> R<Program> {
                         width = Some(labels.eval(extra, 0, MAX + 1, true)?)
                     } else {
                         if !p.stack_enabled {
-                            return Err("interrupt handlers require @conf:stack".into());
+                            return Err(
+                                "interrupt handlers require a stack. Remove @conf:noStack".into()
+                            );
                         }
                         handler = Some(labels.eval(extra, 0, MAX, true)?);
                     }
@@ -719,8 +726,26 @@ pub fn assemble(source: &str) -> R<Program> {
 mod tests {
     use super::*;
     #[test]
+    fn default_stack_and_opt_out() {
+        let src = "@io:switch key, 100, handler\nhandler: iret";
+        assert!(assemble(src).unwrap().stack_enabled);
+        assert!(
+            assemble(&format!("@conf:noStack\n{src}"))
+                .unwrap_err()
+                .contains("require a stack")
+        );
+        let p = assemble("@conf:noStack\nstart: halt").unwrap();
+        assert!(!p.stack_enabled);
+        assert_eq!(p.words, [31]);
+        assert_eq!(p.symbols["START"], 0);
+    }
+
+    #[test]
     fn round_trip() {
-        let p=assemble("@pp:define pair, a, b\n@conf:stack\n@asm:push %pair\nmov byte [f - 7], c\njmp end\nend: halt").unwrap();
+        let p = assemble(
+            "@pp:define pair, a, b\n@asm:push %pair\nmov byte [f - 7], c\njmp end\nend: halt",
+        )
+        .unwrap();
         for word in p.words {
             assert_eq!(assemble(&disassemble(word)).unwrap().words, [word]);
         }

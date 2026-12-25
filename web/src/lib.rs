@@ -212,7 +212,7 @@ mod tests {
         assert!(s.cpu.enable_stack());
         assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
         assert!(s.cpu.memory.set_interrupt_handler(100, 8));
-        let program = ember_asm::assemble("@conf:stack\nenableint\nhalt\ncall handler\niret\nhandler: push a\npop a\nret").unwrap();
+        let program = ember_asm::assemble("enableint\nhalt\ncall handler\niret\nhandler: push a\npop a\nret").unwrap();
         for word in program.words { assert!(s.append(word)); }
         assert_eq!(s.step(), 1);
         assert!(s.cpu.memory.set_switch(100, true));
