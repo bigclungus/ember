@@ -7,9 +7,12 @@ tsc
 cargo build --locked --manifest-path web/Cargo.toml --target wasm32-unknown-unknown --release
 cp "${CARGO_TARGET_DIR:-target}"/wasm32-unknown-unknown/release/ember_cpu_web.wasm build/web/
 
+cp node_modules/marked/lib/marked.esm.js build/web/marked.js
+sed -i "s|from 'marked'|from './marked.js'|" build/web/chat-markdown.js
 # Stage only runtime files. Tests import these same compiled modules.
 mkdir -p dist
-modules=(ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js syntax.js language.js compiler.js studio.js app.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
+cp node_modules/marked/LICENSE dist/marked-license.txt
+modules=(chat-markdown.js marked.js ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js syntax.js language.js compiler.js studio.js app.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
 cp deploy/start deploy/app-index.json build/deploy/server.mjs web/{index.html,style.css,ide.html,ide.css} "${modules[@]/#/build/web/}" dist/
 # Local Monaco AMD distribution. Only the editor, worker and font are used.
 mkdir -p dist/vs

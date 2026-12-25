@@ -1,3 +1,4 @@
+import { markdown } from './chat-markdown.js';
 import type * as M from 'monaco-editor';
 import { symbols } from './ide-language.js';
 import { metadata } from './toolchain.js';
@@ -107,12 +108,16 @@ export function createChat(m: typeof M, host: Host) {
     fitQuestion();
   }
   // Reuse the same inputs across layouts to keep the connection and draft on rotation.
+  const fullPlaceholder = question.placeholder;
   function arrange() {
+    question.placeholder = phone.matches ? 'Ask about Ember…' : fullPlaceholder;
     if (phone.matches) {
+      el('scope-row').append(el('explain'), el('fix'));
       el('scope-row').prepend(el('chat-mode'));
       el('chat-options').querySelector('label')!.after(model, custom);
       el('chat-options').append(el('effort'));
     } else {
+      el('chat-actions').prepend(el('explain'), el('fix'));
       el('model-row').append(el('chat-mode'), model, el('effort'));
       el('model-row').after(custom);
     }
@@ -212,7 +217,8 @@ export function createChat(m: typeof M, host: Host) {
                 ? ' L' + selection.startLineNumber + '–' + selection.endLineNumber
                 : ' · empty'
               : '');
-    el('context-info').textContent = label;
+    el('context-label').textContent = label;
+    el('context-info').setAttribute('aria-label', 'Preview shared context: ' + label);
     const welcome = messages.querySelector('.welcome');
     if (welcome) {
       const selected = mode === 'selection' && selection && !selection.isEmpty();
@@ -220,7 +226,7 @@ export function createChat(m: typeof M, host: Host) {
         ? 'Ask about this selection'
         : 'Ask about Ember or ASM';
       welcome.querySelector('p')!.textContent = selected
-        ? 'Tap the file name to review the selected code before sending.'
+        ? 'Tap the preview button to review the selected code before sending.'
         : 'Choose what to share below. Agent can check code and suggest edits for review.';
     }
   }
@@ -302,15 +308,7 @@ export function createChat(m: typeof M, host: Host) {
     item(block, 'pre', code);
   }
   function answer(parent: HTMLElement, s: string, selection?: Shared) {
-    parent.replaceChildren();
-    const rx = /```([^\n`]*)\n([\s\S]*?)\n?```/g;
-    let start = 0;
-    for (const match of s.matchAll(rx)) {
-      item(parent, 'span', s.slice(start, match.index));
-      codeBlock(parent, match[2], match[1], selection);
-      start = match.index! + match[0].length;
-    }
-    item(parent, 'span', s.slice(start));
+    markdown(parent, s, (node, code, language) => codeBlock(node, code, language, selection));
   }
   const hosted = new URL('./relay', document.baseURI).href;
   let ticket = '',
@@ -588,7 +586,8 @@ export function createChat(m: typeof M, host: Host) {
       fitQuestion();
       if (phone.matches) question.blur();
       messages.querySelector('.welcome')?.remove();
-      const note = item(messages, 'div', prompt, 'user');
+      const note = item(messages, 'div', '', 'user');
+      answer(note, prompt);
       item(note, 'small', mode + ' · ' + (focus?.path ?? 'Reference') + ' · ' + cfg.model);
       let final = '';
       for (let turn = 0; turn <= 5; turn++) {
@@ -603,15 +602,21 @@ export function createChat(m: typeof M, host: Host) {
           ...(cfg.effort ? { reasoning_effort: cfg.effort } : {}),
           ...(agent && turn < 5 ? { tools } : {}),
         });
+        let partial = '', nextPaint = 0;
         const msg = await completion(res, (chunk) => {
           if (signal.aborted) return;
+          partial += chunk;
+          if (performance.now() < nextPaint) return;
           const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 60;
-          bubble.append(chunk);
+          answer(bubble, partial);
+          nextPaint = performance.now() + 100;
           if (follow) messages.scrollTop = messages.scrollHeight;
         });
         signal.throwIfAborted();
+        const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 60;
         if (msg.content) answer(bubble, msg.content, mode === 'selection' ? focus : undefined);
         else bubble.remove();
+        if (follow) messages.scrollTop = messages.scrollHeight;
         if (!msg.tool_calls) {
           final = msg.content;
           break;
