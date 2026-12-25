@@ -475,16 +475,17 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Planned work
 
-- Explore additional Git hosts and offline library storage.
-- Prototype a language server and execution outside the browser.
-- Explore generic constraints.
-- Add visibility rules for module items.
+Nothing scheduled.
 
 ### Backlog
 
 - Support `inline fn` and `inline asm fn`, including opportunities to inline statically known callbacks.
 - Revisit `io` devices now that Ember has outgrown the original device model.
 - Explore automatic freeing of locals.
+- Explore additional Git hosts and offline library storage.
+- Prototype a language server and execution outside the browser.
+- Explore generic constraints.
+- Add visibility rules for module items.
 
 ## Instructions
 
