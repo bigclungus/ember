@@ -1130,7 +1130,7 @@ test('byte slices and both generic method forms operate on the original receiver
   size: Uint,
 }
 
-impl Vec<T> {
+impl<T> Vec<T> {
   fn new(elements: &T): Self {
     Self { elements, size: elements.size }
   }
@@ -1228,9 +1228,133 @@ test('plain and generic functions can coexist in either order without relaxing d
   assert.equal(cpu.memory_read(4000),42);
 });
 
-test('reject concrete impls and invalid receiver signatures',()=>{
+test('type aliases and concrete implementations share constructors, methods and machine code',()=>{
+  const source=`typealias String = Vector<Char>;
+    struct Vector<T>{x:T}
+    impl<T> Vector<T>{
+      fn new(x:T):Self = Self{x};
+      fn get(self):T = self.x;
+    }
+    impl String { fn code(self):Uint = self.get() as Uint; }
+    fn String.read(self) = self.code();
+    fn main(){
+      let s:String=String::new('*');
+      let t:Vector<Char>=Vector<Char>::new('*');
+      let f:(*String)->Uint=String::read;
+      *(4000 as *Uint)=f(&s);
+      *(4004 as *Uint)=Vector<Char>::code(t);
+      *(4008 as *Uint)=sizeOf<String>();
+    }`;
+  const b=load(source);
+  run();
+  assert.deepEqual([4000,4004,4008].map(a=>cpu.memory_read(a)),[42,42,4]);
+  assert.equal(b.ast!.children[0].kind,'TypeAlias');
+  assert.equal(b.ast!.children[0].declared!.name,'Vector<Char>');
+  assert.equal([...b.analysis!.functions.keys()].filter(k=>k.endsWith('::new')).length,1);
+  assert.match(compile(source.replace('self.code()', 'Vector<Uint>::code(self)')).error!.reason,/Unknown associated/);
+});
+
+test('alias constructors infer open parameters while preserving fixed ones',()=>{
+  load(`struct Map<K,V>{key:K, value:V}
+    typealias IntMap<V> = Map<Int,V>;
+    typealias Table = IntMap<Uint>;
+    impl<K,V> Map<K,V> { fn new(key:K,value:V):Self = Self{key,value}; }
+    impl<T> IntMap<T> { fn get(self) = self.value; }
+    impl<T> Map<Bool,T> { fn get(self) = self.value+1; }
+    fn main(){
+      let a=IntMap::new(0,21);
+      let b=IntMap {key:0,value:20};
+      let c=Map<Bool,Uint>{key:true,value:0};
+      *(4000 as *Uint)=a.get()+Table::get(b)+c.get();
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('methods on builtins use the original storage or a temporary and evaluate receivers once',()=>{
+  load(`typealias Address = Uint;
+    impl Address {
+      fn bump(self){ *self=*self+1; }
+      fn plus(self,n:Uint)=*self+n;
+    }
+    impl Byte {fn set(self){*self=42;}}
+    static calls:Uint=0;
+    fn next(){calls=calls+1; 39}
+    fn main(){
+      let n=next().plus(1);
+      Uint::bump(n);
+      n.bump();
+      *(4000 as *Uint)=n;
+      *(4004 as *Uint)=41.plus(calls);
+      let pair=[1 as Byte,2 as Byte];
+      pair[1].set();
+      *(4008 as *Uint)=pair[1] as Uint;
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008].map(a=>cpu.memory_read(a)),[42,42,42]);
+});
+
+test('aliases work on slices, function pointers, casts, enum constructors and arms',()=>{
+  load(`typealias Callback<T>=(T)->T;
+    typealias Words=&Uint;
+    typealias Ptr=*Uint;
+    typealias Choice=Maybe<Uint>;
+    enum Maybe<T>{none,some(T)}
+    impl Choice {fn new(n:Uint) = Self::some(n);}
+    impl Words {fn first(self)=(*self)[0];}
+    fn inc(n:Uint)=n+1;
+    fn main(){
+      let f:Callback<Uint>=inc;
+      let array=[41];
+      let words:Words=&array;
+      let c=Choice::new(f(words.first()));
+      *(4000 as Ptr)=switch c {Choice::none -> 0, Choice::some -> c.0};
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('an impl parameter list can precede a module root path',()=>{
+  load(`mod data {struct Cell<T>{value:T}}
+    mod methods {impl<T> ::data::Cell<T>{fn get(self) = self.value;}}
+    fn main(){let c=data::Cell{value:42}; *(4000 as *Uint)=c.get();}`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('generic pointer aliases lay out their nested record even without a separate constructor',()=>{
+  load(`typealias CellPtr<T>=*Cell<T>;
+    struct Cell<T>{x:T}
+    fn main(){let p=4000 as CellPtr<Uint>; p.x=42;}`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('overlap is rejected at declaration time including aliases and repeated parameters',()=>{
+  for(const pair of [
+    'impl<T> Map<Int,T>{fn foo(){}} impl<T> Map<T,Char>{fn foo(){}}',
+    'impl<K,V> Map<K,V>{fn foo(){}} impl Map<Int,Uint>{fn foo(){}}',
+    'typealias D=Map<Uint,Uint>; impl D{fn foo(){}} impl Map<Uint,Uint>{fn foo(){}}',
+    'impl<T> Map<T,T>{fn foo(){}} impl<T> Map<T,Char>{fn foo(){}}',
+    'typealias A=Uint; impl A{fn foo(){}} impl Uint{fn foo(){}}'
+  ]) assert.match(compile('struct Map<K,V> '+pair+' fn main(){}').error!.reason,/Overlapping definitions of foo/,pair);
+  load('struct Map<K,V> impl<T> Map<T,T>{fn foo(){}} impl<T> Map<T,*T>{fn foo(){}} fn main(){}');
+});
+
+test('type alias cycles, arity and unconstrained parameters are diagnosed',()=>{
+  for(const [src,re] of [
+    ['typealias A=B; typealias B=*A;',/Cyclic type alias/],
+    ['typealias A<T>=Uint;',/Unused type parameter/],
+    ['typealias A<T>=*T; fn f(a:A){}',/expects 1 type argument/],
+    ['typealias A=Uint; fn f(a:A<Byte>){}',/expects 0 type argument/],
+    ['impl<T> Uint {fn f(){}}',/Unused type parameter/],
+    ['typealias A=Uint; struct A',/Duplicate type/],
+  ] as const) assert.match(compile(src+' fn main(){}').error!.reason,re,src);
+});
+
+test('reject missing type parameters and invalid receiver signatures',()=>{
   for(const src of [
-    'struct V<T> impl V<Uint>{fn f(self){}} fn main(){}',
+    'struct V<T> impl V<T>{fn f(self){}} fn main(){}',
     'struct V<T> impl V{fn f(self){}} fn main(){}',
     'struct V impl V {fn f(x:Uint,self){}} fn main(){}',
     'struct V impl V {fn f(self:Uint){}} fn main(){}',
@@ -1241,7 +1365,7 @@ test('reject concrete impls and invalid receiver signatures',()=>{
 
 test('qualified and dot calls have the same receiver address, code and effects',()=>{
   const common=`struct Vec<T>{ value:T, count:Uint }
-    impl Vec<T>{
+    impl<T> Vec<T>{
       fn new(x:T):Self{Self{value:x,count:0}}
       fn first(self):T {self.value}
     }
@@ -1577,7 +1701,7 @@ test('infer generic records and associated functions inside another specializati
   const b=load(`struct Box<T> { item:T }
     struct Flag<T>
     enum Maybe<T> { none, some(T), pair { x:T, y:T } }
-    impl Box<T> {
+    impl<T> Box<T> {
       fn new(item:T):Self { Self {item} }
       fn get(self):T {self.item}
     }
@@ -1659,7 +1783,7 @@ test('inline parents, grouped imports, qualified records, generic methods and tw
   }`;
   const child=`use super::SomeType;
     struct SomeType1<T> { n:T }
-    impl SomeType1<T> {fn new(n:T):Self{ Self{n} } fn read(self):T{self.n}}
+    impl<T> SomeType1<T> {fn new(n:T):Self{ Self{n} } fn read(self):T{self.n}}
     fn read(v:SomeType):Uint{v.n}`;
   for (const path of ['/moduleA/module1.mbr','/moduleA/module1.ember','/moduleA/module1/mod.mbr','/moduleA/module1/mod.ember']){
     const b=load(src,new Map([[path,child]]));
@@ -1716,7 +1840,7 @@ test('expression bodies support generics, associated functions, conditional expr
     fn main(){*(4000 as *Uint)=twice(21);}`,new Map([
     ['/lib.mbr','mod math; export math::twice;'],
     ['/math.mbr',`struct Box<T>{n:T}
-      impl Box<T>{
+      impl<T> Box<T>{
         fn new(n:T):Self = Self{n};
         fn get(self):T = self.n;
       }
@@ -1770,7 +1894,7 @@ test('result inference uses the definition even for forward calls and pointers',
 test('inferred results specialize per type and cross file boundaries',()=>{
   const files=new Map([['/lib.mbr',`mod data {
     struct Box<T>{x:T}
-    impl Box<T>{ fn new(x:T) = Self{x}; fn get(self) = self.x; }
+    impl<T> Box<T>{ fn new(x:T) = Self{x}; fn get(self) = self.x; }
     fn id<T>(x:T) = x;
   }
   export data::{Box,id};`]]);

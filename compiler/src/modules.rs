@@ -57,7 +57,12 @@ fn root_prefix(ts: &[Token], i: usize) -> bool {
     let Some(prev) = ts[..i].last() else {
         return true;
     };
-    if prev.kind == "identifier" {
+    if prev.kind == "identifier"
+        || matches!(
+            prev.text.as_str(),
+            "Uint" | "Int" | "Bool" | "Byte" | "Char"
+        )
+    {
         return false;
     }
     if !matches!(prev.text.as_str(), ">" | ">>") {
@@ -81,7 +86,9 @@ fn root_prefix(ts: &[Token], i: usize) -> bool {
             "<" => {
                 depth -= 1;
                 if depth == 0 {
-                    return false;
+                    // In impl<T> ::pkg::Type<T>, the first angle list
+                    // declares parameters and ends before the root path.
+                    return j > 0 && matches!(ts[j - 1].text.as_str(), "impl" | "fn");
                 }
             }
             _ if matches!(t.kind, "identifier" | "number" | "keyword")
@@ -299,7 +306,7 @@ impl Modules {
                     {
                         return Err(at.err("Libraries cannot declare IO devices"));
                     }
-                    "struct" | "enum" | "fn" | "static" | "io" => {
+                    "struct" | "enum" | "typealias" | "fn" | "static" | "io" => {
                         if let Some(name) = ts.get(i + 1).filter(|t| t.kind == "identifier") {
                             // fn Type<T>.method belongs to Type, not this module.
                             let mut j = i + 2;

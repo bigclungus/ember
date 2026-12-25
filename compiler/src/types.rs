@@ -30,6 +30,14 @@ pub struct Ty {
     pub ready: bool,
 }
 impl Ty {
+    // Components of the written type, excluding fields of named records.
+    pub fn parts(&self) -> impl Iterator<Item = &str> {
+        self.args
+            .iter()
+            .chain([&self.element, &self.result])
+            .filter(|x| !x.is_empty())
+            .map(String::as_str)
+    }
     pub fn is(&self, k: &str) -> bool {
         self.kind == k
     }
@@ -191,6 +199,17 @@ impl Types {
             ..Default::default()
         })
     }
+    pub fn parameters_in(&self, name: &str, found: &mut Set<String>) {
+        let t = &self[name];
+        if t.is("parameter") {
+            found.insert(name.into());
+            return;
+        }
+        for sub in t.parts() {
+            self.parameters_in(sub, found);
+        }
+    }
+
     pub fn substitute(
         &mut self,
         name: &str,
@@ -233,7 +252,17 @@ impl Types {
         Ok(result)
     }
     pub fn layout(&mut self, name: &str, at: Span) -> Result<()> {
-        self.size_of(name, at, &mut vec![]).map(|_| ())
+        self.size_of(name, at, &mut vec![])?;
+        // Substitution can introduce a record inside a pointer, slice or
+        // signature without visiting a corresponding named type in the source.
+        // These wrappers already know their size, but field lookup still needs
+        // the instantiated layout of each component.
+        let mut pending: Vec<_> = self[name].parts().map(str::to_owned).collect();
+        while let Some(part) = pending.pop() {
+            self.size_of(&part, at, &mut vec![])?;
+            pending.extend(self[&part].parts().map(str::to_owned));
+        }
+        Ok(())
     }
     fn size_of(&mut self, name: &str, at: Span, path: &mut Vec<String>) -> Result<u32> {
         if self[name].ready || self[name].symbolic {

@@ -108,6 +108,9 @@ impl Checker<'_> {
         let params = &f.children[..f.children.len() - 1];
         let at = self.b.nodes[id].span;
         let mut solution = Solution::default();
+        if !f.owner.is_empty() && self.b.nodes[id].open_owner {
+            solution.learn(&self.b.types, &f.owner, &self.b.nodes[id].owner, at)?;
+        }
         if let Some(args) = call {
             if params.len() != args.len() {
                 return Err(at.err(format!("{} expects {} arguments", f.text, params.len())));
@@ -121,10 +124,7 @@ impl Checker<'_> {
                     Input {
                         expr,
                         pattern: param.declared.clone(),
-                        receiver: param.text == "self"
-                            && f.text
-                                .rsplit_once("::")
-                                .is_some_and(|(base, _)| self.a.records.contains_key(base)),
+                        receiver: param.text == "self" && !f.owner.is_empty(),
                     }
                 })
                 .collect();
@@ -141,11 +141,24 @@ impl Checker<'_> {
     }
 
     pub(super) fn infer_record(&mut self, n: &Node, scope: Id, hint: &str) -> Result<String> {
-        let base = &self.b.types[&n.declared];
+        let base = self.b.types[&n.declared].clone();
         if base.params.is_empty() {
             return Ok(n.declared.clone());
         }
-        let params = base.params.clone();
+        let pattern = if n.open_owner {
+            n.owner.clone()
+        } else {
+            self.b.types.apply(&n.declared, base.params.clone())
+        };
+        let bindings = base
+            .params
+            .iter()
+            .cloned()
+            .zip(self.b.types[&pattern].args.iter().cloned())
+            .collect();
+        let mut params = Set::new();
+        self.b.types.parameters_in(&pattern, &mut params);
+        let params = params.into_iter().collect::<Vec<_>>();
         let shape = base
             .shapes
             .iter()
@@ -165,16 +178,17 @@ impl Checker<'_> {
                 })?;
             inputs.push(Input {
                 expr: field.x(),
-                pattern: member.ty.clone(),
+                pattern: self.b.types.substitute(&member.ty, &bindings, n.span)?,
                 receiver: false,
             });
         }
         let mut solution = Solution::default();
-        let pattern = self.b.types.apply(&n.declared, params.clone());
+
         solution.learn(&self.b.types, &pattern, hint, n.span)?;
         self.infer_inputs(scope, &mut solution, inputs)?;
         let args = solution.finish(&params, &n.declared, n.span, &self.a.records)?;
-        let ty = self.b.types.apply(&n.declared, args);
+        let bindings = params.into_iter().zip(args).collect();
+        let ty = self.b.types.substitute(&pattern, &bindings, n.span)?;
         self.b.types.layout(&ty, n.span)?;
         Ok(ty)
     }

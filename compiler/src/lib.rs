@@ -76,6 +76,10 @@ pub struct Node {
     pub global: Option<String>,
     #[serde(skip)]
     pub absolute: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    #[serde(skip)]
+    pub open_owner: bool,
     pub children: Vec<Id>,
     pub declared: String,
     pub annotation: String,

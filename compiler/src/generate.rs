@@ -609,7 +609,16 @@ impl Generator<'_> {
         self.depth += count as i32;
         let mut i = 0;
         if let Some(base) = receiver {
-            self.visit(base)?;
+            match self.a.borrowed.get(&callee).copied() {
+                None => self.visit(base)?,
+                Some(None) => self.address(base)?,
+                Some(Some(slot)) => {
+                    self.visit(base)?;
+                    self.local(id, slot, "c");
+                    self.store(id, &self.ty(base));
+                    self.local(id, slot, "a");
+                }
+            }
             self.emit(id, "mov [sp], a");
             i = 1;
         }

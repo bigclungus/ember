@@ -5,6 +5,10 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     i: usize,
     records: Set<String>,
+    aliases: Map<String, Vec<Token>>,
+    resolved: Map<String, Id>,
+    resolving: Set<String>,
+    variants: Set<String>,
     params: Vec<String>,
     owner: Option<String>,
     edits: Option<&'a mut Vec<(Span, String)>>,
@@ -25,11 +29,51 @@ pub fn parse(
         b.tokens.clone()
     };
     let mut records = Set::new();
-    for pair in tokens.windows(2) {
-        if matches!(pair[0].text.as_str(), "struct" | "enum") && pair[1].kind == "identifier" {
+    let mut aliases = Map::new();
+    let mut variants = Set::new();
+    for (index, pair) in tokens.windows(2).enumerate() {
+        if matches!(pair[0].text.as_str(), "struct" | "enum" | "typealias")
+            && pair[1].kind == "identifier"
+        {
             let id = &pair[1];
             if !records.insert(id.path().to_owned()) {
                 return Err(id.span.err(format!("Duplicate type {}", id.text)));
+            }
+            if pair[0].text == "typealias" {
+                let end = tokens[index..]
+                    .iter()
+                    .position(|t| t.text == ";")
+                    .ok_or_else(|| id.span.err("Expected ; after type alias"))?;
+                let mut body = tokens[index..=index + end].to_vec();
+                body.push(tokens.last().unwrap().clone());
+                aliases.insert(id.path().to_owned(), body);
+                continue;
+            }
+            // Distinguish enum constructors from associated functions even
+            // when the enum appears after the first call.
+            if pair[0].text == "enum" {
+                let mut depth = 0usize;
+                let mut next = false;
+                for t in &tokens[index + 2..] {
+                    if next && t.kind == "identifier" {
+                        variants.insert(format!("{}::{}", id.path(), t.text));
+                    }
+                    next = false;
+                    match t.text.as_str() {
+                        "{" | "(" | "[" | "<" => {
+                            depth += 1;
+                            next = depth == 1 && t.text == "{";
+                        }
+                        "}" | ")" | "]" | ">" | ">>" => {
+                            depth = depth.saturating_sub(if t.text == ">>" { 2 } else { 1 });
+                            if depth == 0 && t.text == "}" {
+                                break;
+                            }
+                        }
+                        "," if depth == 1 => next = true,
+                        _ => {}
+                    }
+                }
             }
             b.types.named(
                 id.path(),
@@ -46,6 +90,10 @@ pub fn parse(
         tokens,
         i: 0,
         records,
+        aliases,
+        resolved: Map::new(),
+        resolving: Set::new(),
+        variants,
         params: vec![],
         owner: None,
         edits,
@@ -54,6 +102,9 @@ pub fn parse(
         condition: false,
         modules,
     };
+    for name in p.aliases.keys().cloned().collect::<Vec<_>>() {
+        p.resolve_alias(&name)?;
+    }
     p.program(expression)
 }
 impl Parser<'_> {
@@ -176,12 +227,72 @@ impl Parser<'_> {
         }
         Ok(args)
     }
+    // Parse each RHS in its defining module and parameter scope. Dependencies
+    // may be declared later, but no alias may depend on itself.
+    fn resolve_alias(&mut self, name: &str) -> Result<Id> {
+        if let Some(&id) = self.resolved.get(name) {
+            return Ok(id);
+        }
+        if !self.resolving.insert(name.into()) {
+            return Err(self.at().err(format!("Cyclic type alias {name}")));
+        }
+        let tokens = std::mem::replace(&mut self.tokens, self.aliases[name].clone());
+        let pos = std::mem::replace(&mut self.i, 2);
+        let outer = std::mem::take(&mut self.params);
+        let at = self.tokens[0].span;
+        let params = self.parameters()?;
+        self.need("=")?;
+        let target = self.ty()?;
+        self.need(";")?;
+        if target.len() > 4096 {
+            return Err(at.err("Expanded type alias is too large"));
+        }
+        self.check_parameters(&params, &target, at)?;
+        let id = self.node(at, "TypeAlias", name, vec![]);
+        self.b.nodes[id].type_params = params;
+        self.declare(id, target);
+        self.params = outer;
+        self.tokens = tokens;
+        self.i = pos;
+        self.resolving.shift_remove(name);
+        self.resolved.insert(name.into(), id);
+        Ok(id)
+    }
+
+    fn check_parameters(&self, params: &[String], ty: &str, at: Span) -> Result<()> {
+        let mut found = Set::new();
+        self.b.types.parameters_in(ty, &mut found);
+        for p in params {
+            if !found.contains(p) {
+                return Err(at.err(format!("Unused type parameter {p} in {ty}")));
+            }
+        }
+        Ok(())
+    }
+
     fn named(&mut self, name: &str, at: Span) -> Result<String> {
         let args = self.type_args()?;
         if args.iter().any(|a| !value(a)) {
             return Err(at.err("Expected a value type argument"));
         }
-        let t = self.b.types.apply(name, args);
+        let t = if self.aliases.contains_key(name) {
+            let id = self.resolve_alias(name)?;
+            let alias = &self.b.nodes[id];
+            if args.len() != alias.type_params.len() {
+                return Err(at.err(format!(
+                    "{name} expects {} type arguments, got {}",
+                    alias.type_params.len(),
+                    args.len()
+                )));
+            }
+            let bindings = alias.type_params.iter().cloned().zip(args).collect();
+            self.b.types.substitute(&alias.declared, &bindings, at)?
+        } else {
+            self.b.types.apply(name, args)
+        };
+        if t.len() > 4096 {
+            return Err(at.err("Expanded type is too large"));
+        }
         self.layouts.push((t.clone(), at));
         Ok(t)
     }
@@ -365,14 +476,19 @@ impl Parser<'_> {
         });
         Ok(members)
     }
-    fn set_owner(&mut self, base: &str, params: Vec<String>, at: Span) -> Result<()> {
-        if !self.records.contains(base) {
-            return Err(at.err(format!("Unknown associated type {base}")));
+    fn implementation(&mut self, at: Span) -> Result<String> {
+        let params = if self.params.is_empty() {
+            self.parameters()?
+        } else {
+            self.params.clone()
+        };
+        let owner = self.ty()?;
+        if !value(&owner) || self.b.types[&owner].is("parameter") {
+            return Err(at.err("Expected a concrete or partially applied receiver type"));
         }
-        let ty = self.b.types.apply(base, params);
-        self.layouts.push((ty.clone(), at));
-        self.owner = Some(ty);
-        Ok(())
+        self.check_parameters(&params, &owner, at)?;
+        self.owner = Some(owner.clone());
+        Ok(owner)
     }
 
     fn function(&mut self, at: Span, raw: bool, name: String) -> Result<Id> {
@@ -436,6 +552,7 @@ impl Parser<'_> {
         }
         args.push(body);
         let n = self.node(at, "Function", name, args);
+        self.b.nodes[n].owner = self.owner.clone().unwrap_or_default();
         self.b.nodes[n].type_params = self.params.clone();
         Ok(self.declare(n, ret))
     }
@@ -515,6 +632,14 @@ impl Parser<'_> {
         }
         while self.peek().kind != "end" {
             let at = self.at();
+            if self.eat("typealias") {
+                let name = self.global_name()?;
+                decls.push(self.resolved[&name]);
+                while !self.eat(";") {
+                    self.i += 1;
+                }
+                continue;
+            }
             if self.eat("struct") || self.eat("enum") {
                 let name = self.global_name()?;
                 let params = self.parameters()?;
@@ -569,9 +694,7 @@ impl Parser<'_> {
                 continue;
             }
             if self.eat("impl") {
-                let base = self.global_name()?;
-                let params = self.parameters()?;
-                self.set_owner(&base, params, at)?;
+                let base = self.implementation(at)?;
                 self.need("{")?;
                 while !self.eat("}") {
                     let loc = self.at();
@@ -583,12 +706,40 @@ impl Parser<'_> {
             } else {
                 let raw = self.eat("asm");
                 self.need("fn")?;
-                let mut name = self.global_name()?;
-                let params = self.parameters()?;
-                if self.eat(".") {
-                    self.set_owner(&name, params, at)?;
-                    name = format!("{name}::{}", self.name()?);
-                }
+                let name = if self.text() == "<"
+                    || self.records.contains(self.peek().path())
+                    || matches!(self.text(), "Uint" | "Char" | "Byte" | "Int" | "Bool")
+                {
+                    // The single-method spelling fn Vec<T>.get declares T
+                    // when it names a fresh parameter.
+                    let mut j = self.i + 1;
+                    if self.tokens.get(j).is_some_and(|t| t.text == "<") {
+                        j += 1;
+                        while let Some(t) = self.tokens.get(j) {
+                            if t.text == ">" {
+                                break;
+                            }
+                            if t.kind == "identifier"
+                                && !self.records.contains(t.path())
+                                && !self.params.contains(&t.text)
+                            {
+                                self.b.types.named(&t.text, "parameter");
+                                self.params.push(t.text.clone());
+                            }
+                            if !matches!(t.kind, "identifier" | "keyword") && t.text != "," {
+                                break;
+                            }
+                            j += 1;
+                        }
+                    }
+                    let owner = self.implementation(at)?;
+                    self.need(".")?;
+                    format!("{owner}::{}", self.name()?)
+                } else {
+                    let name = self.global_name()?;
+                    self.parameters()?;
+                    name
+                };
                 decls.push(self.function(at, raw, name)?);
             }
             self.owner = None;
@@ -919,10 +1070,26 @@ impl Parser<'_> {
             self.need("{")?;
             while self.text() != "}" {
                 let loc = self.at();
+                let mut owner = String::new();
+                let mut open = false;
                 let (id, key) = if self.eat("_") {
                     ("_".into(), "_".into())
                 } else {
-                    let id = self.global_name()?;
+                    let mut id = self.global_name()?;
+                    if self.text() == "<" && self.records.contains(&id) {
+                        owner = self.named(&id, loc)?;
+                    } else if let Some(&alias) = self.resolved.get(&id) {
+                        owner = self.b.nodes[alias].declared.clone();
+                        open = !self.b.nodes[alias].type_params.is_empty();
+                    }
+                    if !owner.is_empty() {
+                        let base = &self.b.types[&owner].base;
+                        id = if base.is_empty() {
+                            owner.clone()
+                        } else {
+                            base.clone()
+                        };
+                    }
                     self.need("::")?;
                     let key = self.name()?;
                     (format!("{id}::{key}"), key)
@@ -932,6 +1099,8 @@ impl Parser<'_> {
                 let body = self.expr(1)?;
                 let arm = self.node(loc, "Arm", id, vec![bind, body]);
                 self.b.nodes[arm].value = key;
+                self.b.nodes[arm].owner = owner;
+                self.b.nodes[arm].open_owner = open;
                 arms.push(arm);
                 if !self.eat(",") && self.b.nodes[body].kind != "Block" {
                     break;
@@ -1054,30 +1223,45 @@ impl Parser<'_> {
             ));
         }
         let token = self.peek().clone();
-        let name = self.global_name()?;
-        if self.records.contains(&name) || name == "Self" && self.owner.is_some() {
+        let builtin = matches!(self.text(), "Uint" | "Int" | "Byte" | "Char" | "Bool");
+        let name = if builtin {
+            self.next().text
+        } else {
+            self.global_name()?
+        };
+        if builtin || self.records.contains(&name) || name == "Self" && self.owner.is_some() {
+            let mut open = false;
             let ty = if name == "Self" && self.owner.is_some() {
                 self.owner.clone().unwrap()
             } else if self.text() == "<" {
                 self.named(&name, at)?
+            } else if let Some(&a) = self.resolved.get(&name) {
+                open = !self.b.nodes[a].type_params.is_empty();
+                self.b.nodes[a].declared.clone()
             } else {
-                // An expression can infer a record's arguments from fields,
-                // method arguments or context. Type positions still use named().
                 name.clone()
             };
             let owner = &self.b.types[&ty];
-            if self.text() == "." || self.text() == "::" && !owner.is("enum") {
-                let base = if owner.base.is_empty() {
-                    owner.name.clone()
-                } else {
-                    owner.base.clone()
-                };
-                let args = owner.args.clone();
+            let base = if owner.base.is_empty() {
+                &ty
+            } else {
+                &owner.base
+            };
+            let variant = owner.is("enum")
+                && self
+                    .tokens
+                    .get(self.i + 1)
+                    .is_some_and(|t| self.variants.contains(&format!("{base}::{}", t.text)));
+            if self.text() == "." || self.text() == "::" && !variant {
                 self.next();
                 let method = self.name()?;
-                let n = self.node(at, "Name", format!("{base}::{method}"), vec![]);
-                self.b.nodes[n].type_args = args;
+                let n = self.node(at, "Name", format!("{ty}::{method}"), vec![]);
+                self.b.nodes[n].owner = ty;
+                self.b.nodes[n].open_owner = open;
                 return Ok(n);
+            }
+            if !matches!(owner.kind, "struct" | "enum") {
+                return Err(at.err(format!("{name} is a type. Expected an associated function")));
             }
             let mut variant = String::new();
             let mut id = ty.clone();
@@ -1116,6 +1300,12 @@ impl Parser<'_> {
             let n = self.node(at, "Construct", id, items);
             self.b.nodes[n].form = form;
             self.b.nodes[n].value = variant;
+            if open && self.resolved.contains_key(&name) {
+                self.b.nodes[n].owner = ty.clone();
+                self.b.nodes[n].open_owner = true;
+                let base = self.b.types[&ty].base.clone();
+                return Ok(self.declare(n, base));
+            }
             return Ok(self.declare(n, ty));
         }
         let mut args = vec![];

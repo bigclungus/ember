@@ -83,6 +83,23 @@ fn cli_project_artifacts_and_errors() {
     fs::remove_dir_all(&path).unwrap();
 }
 #[test]
+fn aliases_share_methods_across_a_library_boundary() {
+    let lib = "mod data { typealias IntMap<V> = Map<Int, V>; struct Map<K,V> { key: K, value: V }
+        impl<V> IntMap<V> { fn get(self): V = self.value; }
+        impl<K> Map<K, Uint> { fn add(self,n:Uint) { self.value = self.value+n; } } }
+        export data::{Map,IntMap};";
+    let program = "use lib::{IntMap, Map};
+        fn main() {
+            let m:Map<Int,Uint> = IntMap {key:0,value:41};
+            m.add(1);
+            *(4000 as *Uint) = IntMap<Uint>::get(m);
+        }";
+    let b = compile(program, |path| (path == "/lib.mbr").then(|| lib.into()));
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
 fn typed_methods_with_caller_storage() {
     let program = include_str!("../../examples/vec.ember")
         .replace("io display: TextOut = textOut(2);", "")

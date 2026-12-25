@@ -208,9 +208,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     parent.append(el);
   }
   function tree(parent: HTMLElement, n: Tree) {
-    const args = n.typeParams ?? n.typeArgs;
+    const associated = n.owner && (n.kind === 'Function' || n.kind === 'Name');
+    const label = associated ? n.owner+n.text.slice(n.text.lastIndexOf('::')) : n.text;
+    const args = associated ? undefined : n.typeParams ?? n.typeArgs;
     const annotation = activeStage === 'Mono' ? current.analysis?.types.get(n) ?? n.annotation : n.annotation;
-    const text = n.text + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
+    const text = label + (args ? '<' + args.join(', ') + '>' : '') + (annotation ? ' : ' + annotation : '');
     if (!n.children.length) return row(parent,n,n.kind,text);
     const branch = create('details');
     branch.open = activeStage !== 'Mono' || n.kind !== 'Function';
@@ -252,6 +254,11 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
     } else if (activeStage === 'AST' && b.ast) tree(stage,b.ast);
     else if (activeStage === 'Types' && b.analysis) {
+      for (const decl of b.ast?.children ?? []) {
+        if (decl.kind !== 'TypeAlias') continue;
+        const params = decl.typeParams ? '<'+decl.typeParams.join(', ')+'>' : '';
+        row(stage,decl,'typealias',decl.text+params+' = '+decl.declared);
+      }
       for (const decl of b.analysis.records.values()) {
         const t = decl.declared!;
         if (t.params.length) row(stage,decl,t.kind,t.name+'<'+t.params.join(', ')+'> · see Mono for layouts');
@@ -269,7 +276,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
-        if (['Block','Function','Let','Parameter','IO','Discard','Struct','Enum','Init','Bind'].includes(expr.kind)) continue;
+        if (['Block','TypeAlias','Function','Let','Parameter','IO','Discard','Struct','Enum','Init','Bind'].includes(expr.kind)) continue;
         row(stage,expr,t.name,b.source.slice(expr.start,expr.end).split('\n')[0]);
       }
     } else if (activeStage === 'Mono' && b.analysis) {
@@ -284,10 +291,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         stage.append(create('p','Declare a generic function such as fn id<T>(x: T): T { x } and call id(42) to inspect its concrete version.'));
       for (const [name,template] of b.analysis.templates) {
         const copies = [...b.analysis.functions.values()].filter(fn=>fn.template === template);
-        const cut = name.lastIndexOf('::');
-        const method = cut>0 && b.analysis.records.has(name.slice(0,cut)) ? name.slice(cut+2) : '';
-        const owner = method ? name.slice(0,cut) : name;
-        const title = owner+'<'+template.typeParams!.join(', ')+'>'+(method ? '::'+method : '');
+        const title = template.owner ? name : name+'<'+template.typeParams!.join(', ')+'>';
         row(stage,template,'template',title+' · '+copies.length+(copies.length===1?' instance':' instances'));
         for (const fn of copies) {
           tree(stage,fn.node);

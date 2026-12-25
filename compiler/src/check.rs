@@ -1,5 +1,6 @@
 use super::*;
 mod infer;
+mod methods;
 #[derive(Default, Serialize, Debug)]
 pub struct Analysis {
     pub functions: Map<String, Function>,
@@ -13,6 +14,8 @@ pub struct Analysis {
     pub variables: Map<Id, Binding>,
     pub targets: Map<Id, String>,
     pub receivers: Map<Id, Id>,
+    #[serde(skip)]
+    pub borrowed: Map<Id, Option<i32>>,
     pub temps: Map<Id, i32>,
     pub fields: Map<Id, Member>,
     pub tags: Map<Id, u32>,
@@ -68,6 +71,7 @@ struct Checker<'a> {
     a: Analysis,
     root: Id,
     checked: Set<Id>,
+    methods: Map<String, Vec<Id>>,
     env: Vec<Map<String, Id>>,
     boundary: usize,
     loops: Vec<bool>,
@@ -82,6 +86,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         a: Analysis::default(),
         root,
         checked: Set::new(),
+        methods: Map::new(),
         env: vec![],
         boundary: 0,
         loops: vec![],
@@ -137,6 +142,13 @@ impl Checker<'_> {
         for id in self.b.nodes[root].children.clone() {
             let n = self.b.nodes[id].clone();
             let name = n.text.clone();
+            if n.kind == "TypeAlias" {
+                self.a.types.insert(id, n.declared);
+                continue;
+            }
+            if n.kind == "Function" && !n.owner.is_empty() {
+                self.register_method(id)?;
+            }
             if matches!(n.kind, "Struct" | "Enum") {
                 self.a.records.insert(name, id);
                 self.a.types.insert(id, n.declared);
@@ -266,6 +278,10 @@ impl Checker<'_> {
             *t = self.b.types.substitute(t, map, n.span)?;
             self.b.types.layout(t, n.span)?;
         }
+        if !n.owner.is_empty() && !n.open_owner {
+            n.owner = self.b.types.substitute(&n.owner, map, n.span)?;
+            self.b.types.layout(&n.owner, n.span)?;
+        }
         if !n.declared.is_empty() {
             n.annotation = n.declared.clone();
             match n.kind {
@@ -303,11 +319,14 @@ impl Checker<'_> {
         if args.iter().any(|a| !value(a)) {
             return Err(n.span.err("Type arguments must have storage"));
         }
-        let name = if let Some((owner, method)) = op
-            .rsplit_once("::")
-            .filter(|(base, _)| self.a.records.contains_key(*base))
-        {
-            format!("{owner}<{}>::{method}", args.join(", "))
+        let map: Map<String, String> = params.iter().cloned().zip(args.iter().cloned()).collect();
+        let def = &self.b.nodes[template];
+        let name = if !def.owner.is_empty() {
+            let owner = self.b.types.substitute(&def.owner, &map, n.span)?;
+            if n.open_owner && !methods::overlaps(&self.b.types, &n.owner, &owner) {
+                return Err(n.span.err(format!("Expected {}, got {owner}", n.owner)));
+            }
+            format!("{owner}::{}", op.rsplit_once("::").unwrap().1)
         } else {
             format!("{op}<{}>", args.join(", "))
         };
@@ -318,12 +337,16 @@ impl Checker<'_> {
                     "Generic specialization limit exceeded in {op}. Check for expanding recursion."
                 )));
             }
-            let map = params.iter().cloned().zip(args).collect();
+
             let node = self.instantiate(template, &map)?;
             self.b.nodes[node].text = name.clone();
             self.register(
                 node,
-                format!("__mono_{}_{}", self.instances, op.replace("::", "_")),
+                format!(
+                    "__mono_{}_{}",
+                    self.instances,
+                    op.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                ),
                 depth + 1,
                 Some(template),
             );
@@ -561,56 +584,6 @@ impl Checker<'_> {
         self.depth -= 1;
         r
     }
-    // Method calls pass the address of the existing receiver as argument zero.
-    // A pointer receiver already holds that address. Resolve its type once.
-    fn method(&mut self, field: Id, scope: Id) -> Result<Option<String>> {
-        let n = self.b.nodes[field].clone();
-        if n.kind != "Field" {
-            return Ok(None);
-        }
-        let receiver = n.x();
-        let name = self.check(receiver, scope, "", Address)?;
-        let t = &self.b.types[&name];
-        let owner = if t.is("pointer") {
-            &self.b.types[&t.element]
-        } else {
-            t
-        };
-        if !owner.record() {
-            return Ok(None);
-        }
-        let base = if owner.base.is_empty() {
-            &owner.name
-        } else {
-            &owner.base
-        };
-        let key = format!("{base}::{}", n.text);
-        let Some(decl) = self
-            .a
-            .templates
-            .get(&key)
-            .copied()
-            .or_else(|| self.a.functions.get(&key).map(|f| f.node))
-        else {
-            return Ok(None);
-        };
-        let first = &self.b.nodes[self.b.nodes[decl].x()];
-        if first.kind != "Parameter" || first.text != "self" {
-            return Err(n.span.err(format!(
-                "{key} has no self parameter. Call it through the type"
-            )));
-        }
-        let ty = if self.a.templates.contains_key(&key) {
-            self.specialize(field, decl, owner.args.clone())?
-        } else {
-            self.a.targets.insert(field, key.clone());
-            self.function_type(&key, field)?
-        };
-        self.a.types.insert(field, ty.clone());
-        self.a.receivers.insert(field, receiver);
-        Ok(Some(ty))
-    }
-
     // A noncapturing lambda is a function with its own stack frame. Check
     // it immediately, since the surrounding expression may need its result.
     fn lambda(&mut self, id: Id, hint: &Ty) -> Result<String> {
@@ -741,8 +714,10 @@ impl Checker<'_> {
 
     fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
         self.resolve_value(id);
+        self.resolve_associated(id)?;
         if matches!(self.b.nodes[id].kind, "Call" | "Assign" | "Unary") {
             self.resolve_value(self.b.nodes[id].x());
+            self.resolve_associated(self.b.nodes[id].x())?;
         }
         let n = self.b.nodes[id].clone();
         let op = n.text.as_str();
@@ -998,9 +973,7 @@ impl Checker<'_> {
                     // exactly when the declared parameter is implicit self.
                     // Ordinary *T parameters continue to require explicit &.
                     let explicit = left.kind == "Name"
-                        && name
-                            .rsplit_once("::")
-                            .is_some_and(|(base, _)| self.a.records.contains_key(base))
+                        && !left.owner.is_empty()
                         && self
                             .a
                             .functions
@@ -1015,7 +988,7 @@ impl Checker<'_> {
                     {
                         let actual = self.argument(arg, scope, &want)?;
                         if arg == y && explicit && self.b.types[&want].element == actual {
-                            self.a.receivers.insert(x, arg);
+                            self.borrow_receiver(x, arg, &actual)?;
                             continue;
                         }
                         self.expect(arg, &actual, &want)?;
@@ -1233,6 +1206,13 @@ impl Checker<'_> {
                 result = "!".into();
                 for &aid in &n.children[1..] {
                     let arm = self.b.nodes[aid].clone();
+                    if !arm.owner.is_empty()
+                        && !methods::overlaps(&self.b.types, &arm.owner, &subject)
+                    {
+                        return Err(arm
+                            .span
+                            .err(format!("Switch on {subject} cannot match {}", arm.owner)));
+                    }
                     if remaining.is_empty() {
                         return Err(arm.span.err(format!("Unreachable switch arm {}", arm.text)));
                     }

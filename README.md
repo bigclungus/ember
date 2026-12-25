@@ -217,9 +217,36 @@ Ember parses the template once and checks its operations separately for each req
 
 Open **Mono** to inspect the concrete trees, their EmberASM labels, address ranges and uses. A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version. Generated EmberASM marks each function with its concrete signature and a matching end comment. These comments also appear in `emberc --emit asm` output.
 
+### Type aliases and specialized methods
+
+```ember
+struct Vector<T> { first: T }
+struct Map<K, V> { key: K, value: V }
+typealias String = Vector<Char>;
+typealias IntMap<V> = Map<Int, V>;
+
+impl<T> Vector<T> { fn get(self): T = self.first; }
+impl String { fn code(self): Uint = self.get() as Uint; }
+impl<V> IntMap<V> { fn read(self): V = self.value; }
+impl Uint { fn bump(self) { *self = *self + 1; } }
+
+fn main() {
+    let s = String { first: '*' };
+    let entry = IntMap { key: 0, value: s.code() };
+    let n = entry.read();
+    n.bump();
+}
+```
+
+Aliases are transparent. `String` and `Vector<Char>` share a layout, constructors, methods and generic specializations. Aliases participate in `use` and `export`. The right side can contain other aliases, including declarations later in the file. Cycles and unused type parameters are errors.
+
+Declare free parameters immediately after `impl`. A concrete receiver needs none. For example, `impl String` and `impl Vector<Char>` address the same type, and `impl<V> IntMap<V>` means `impl<V> Map<Int, V>`. A method on an alias of a builtin applies to every value of that builtin.
+
+Overlapping implementations can add different names. Ember rejects a repeated name if any concrete receiver could match both definitions, even if the method is never used. For example, `Map<Int, V>` and `Map<K, Char>` overlap at `Map<Int, Char>`. Disjoint implementations may reuse names. Supply explicit receiver type arguments on a qualified call if more than one implementation matches.
+
 ### Associated functions and cleanup
 
-The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<Uint>` are rejected.
+The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl<T> Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`.
 
 Call a constructor with `let v = Vec::new(storage[..]);`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
