@@ -66,6 +66,8 @@ pub struct Port {
 struct Checker<'a> {
     b: &'a mut Build,
     a: Analysis,
+    root: Id,
+    checked: Set<Id>,
     env: Vec<Map<String, Id>>,
     boundary: usize,
     loops: Vec<bool>,
@@ -78,6 +80,8 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
     let mut c = Checker {
         b,
         a: Analysis::default(),
+        root,
+        checked: Set::new(),
         env: vec![],
         boundary: 0,
         loops: vec![],
@@ -90,25 +94,12 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
     if c.b.library {
         c.check_statics(root)?;
     }
-    // New specializations are appended to this ordered work list. Register
-    // their signature before checking their body so recursion can reuse it.
+    // Specializations extend this list. Checking a body can also resolve
+    // a later function if a call needs its inferred return type.
     let mut i = 0;
     while i < c.a.functions.len() {
-        let (name, f) = c.a.functions.get_index(i).unwrap();
-        c.current = name.clone();
-        let generic = f.template.is_some();
-        let node = f.node;
-        // Lambdas are checked at their expression site with the expected signature.
-        if c.b.nodes[node].kind == "Lambda" {
-            i += 1;
-            continue;
-        }
-        c.check_function(node, root).map_err(|mut e| {
-            if generic {
-                e.reason = format!("In {} · {}", c.current, e.reason)
-            }
-            e
-        })?;
+        let name = c.a.functions.get_index(i).unwrap().0.clone();
+        c.check_named(&name)?;
         i += 1;
     }
     Ok(c.a)
@@ -126,14 +117,6 @@ impl Checker<'_> {
     }
     fn register(&mut self, node: Id, label: String, depth: usize, template: Option<Id>) {
         let n = &self.b.nodes[node];
-        let args = n
-            .children
-            .iter()
-            .take(n.children.len() - 1)
-            .map(|&p| self.b.nodes[p].declared.clone())
-            .collect();
-        let ty = self.b.types.signature(args, &n.declared);
-        self.a.types.insert(node, ty.clone());
         self.a.functions.insert(
             n.text.clone(),
             Function {
@@ -141,10 +124,12 @@ impl Checker<'_> {
                 label,
                 depth,
                 template,
-                ty,
                 ..Default::default()
             },
         );
+        if !n.declared.is_empty() {
+            self.publish_signature(node);
+        }
     }
     fn register_all(&mut self, root: Id) -> Result<()> {
         let mut addr = STACK_BOTTOM;
@@ -235,7 +220,7 @@ impl Checker<'_> {
         }
         for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
             let arg = self.b.nodes[self.a.ports[&name].node].x();
-            let x = &self.b.nodes[arg];
+            let x = self.b.nodes[arg].clone();
             if x.kind == "Name" && x.text != "_" {
                 self.entry(&x.text, arg, false)?;
                 self.a.ports[&name].handler = Some(x.text.clone());
@@ -243,7 +228,7 @@ impl Checker<'_> {
         }
         Ok(())
     }
-    fn entry(&self, name: &str, at: Id, main: bool) -> Result<()> {
+    fn entry(&mut self, name: &str, at: Id, main: bool) -> Result<()> {
         if let Some(&id) = self.a.templates.get(name) {
             return Err(self.err(id, format!("{name} cannot be a generic entry point")));
         }
@@ -252,7 +237,11 @@ impl Checker<'_> {
             .functions
             .get(name)
             .ok_or_else(|| self.err(at, format!("Missing function {name}")))?;
-        let n = &self.b.nodes[f.node];
+        let id = f.node;
+        if self.b.nodes[id].declared.is_empty() {
+            self.set_result(id, "()".into());
+        }
+        let n = &self.b.nodes[id];
         if n.children.len() != 1 || !(n.declared == "()" || main && n.declared == "!") {
             return Err(n
                 .span
@@ -340,17 +329,74 @@ impl Checker<'_> {
             );
             self.instances += 1;
         }
-        let f = &mut self.a.functions[&name];
-        f.sites.push(id);
-        self.a.targets.insert(id, name);
-        Ok(f.ty.clone())
+        self.a.functions[&name].sites.push(id);
+        self.a.targets.insert(id, name.clone());
+        self.function_type(&name, id)
     }
-    fn check_function(&mut self, id: Id, root: Id) -> Result<()> {
+
+    // A reference needs a complete signature. For an inferred result, check
+    // the body on first use, independently of the caller's locals and hints.
+    fn function_type(&mut self, name: &str, at: Id) -> Result<String> {
+        let f = &self.a.functions[name];
+        if f.ty.is_empty() {
+            if self.checked.contains(&f.node) {
+                return Err(self.err(at, format!("Cannot infer the return type of recursive function {name}. Add an explicit return type")));
+            }
+            self.check_named(name)?;
+        }
+        Ok(self.a.functions[name].ty.clone())
+    }
+
+    fn check_named(&mut self, name: &str) -> Result<()> {
+        let f = &self.a.functions[name];
+        let id = f.node;
+        let generic = f.template.is_some();
+        if self.b.nodes[id].kind == "Lambda" || !self.checked.insert(id) {
+            return Ok(());
+        }
+        let current = std::mem::replace(&mut self.current, name.into());
+        let env = std::mem::take(&mut self.env);
+        let boundary = std::mem::take(&mut self.boundary);
+        let loops = std::mem::take(&mut self.loops);
+        let was_static = std::mem::take(&mut self.static_init);
+        self.check_function(id).map_err(|mut e| {
+            if generic {
+                e.reason = format!("In {name} · {}", e.reason);
+            }
+            e
+        })?;
+        self.current = current;
+        self.env = env;
+        self.boundary = boundary;
+        self.loops = loops;
+        self.static_init = was_static;
+        Ok(())
+    }
+
+    fn set_result(&mut self, id: Id, ret: String) {
+        let n = &mut self.b.nodes[id];
+        n.declared = ret.clone();
+        n.annotation = ret;
+        self.publish_signature(id);
+    }
+
+    fn publish_signature(&mut self, id: Id) {
+        let n = &self.b.nodes[id];
+        let args = n.children[..n.children.len() - 1]
+            .iter()
+            .map(|&p| self.b.nodes[p].declared.clone())
+            .collect();
+        let ty = self.b.types.signature(args, &n.declared);
+        self.a.functions[&n.text].ty = ty.clone();
+        self.a.types.insert(id, ty);
+    }
+
+    fn check_function(&mut self, id: Id) -> Result<()> {
         let n = self.b.nodes[id].clone();
         let body = n.last();
         self.env = vec![Map::new()];
         if !self.b.library && n.text == self.a.entry_name() {
-            self.check_statics(root)?;
+            self.check_statics(self.root)?;
         }
         let raw = self.b.nodes[body].kind == "AsmBody";
         for &id in &n.children[..n.children.len() - 1] {
@@ -360,7 +406,15 @@ impl Checker<'_> {
         if raw {
             return Ok(());
         }
-        self.require(body, body, &n.declared)?;
+        let tail = self.expr(body, body, &n.declared)?;
+        // Explicit returns may already have supplied the first result type.
+        let ret = self.b.nodes[id].declared.clone();
+        if !ret.is_empty() {
+            self.expect(body, &tail, &ret)?;
+        }
+        if n.declared.is_empty() {
+            self.set_result(id, if ret.is_empty() { tail } else { ret });
+        }
         self.allocate(body)
     }
     fn check_statics(&mut self, root: Id) -> Result<()> {
@@ -550,7 +604,7 @@ impl Checker<'_> {
             self.specialize(field, decl, owner.args.clone())?
         } else {
             self.a.targets.insert(field, key.clone());
-            self.a.functions[&key].ty.clone()
+            self.function_type(&key, field)?
         };
         self.a.types.insert(field, ty.clone());
         self.a.receivers.insert(field, receiver);
@@ -831,8 +885,8 @@ impl Checker<'_> {
                         return Err(n.span.err("A static cannot read another variable"));
                     }
                     self.b.nodes[g].declared.clone()
-                } else if let Some(f) = self.a.functions.get(op) {
-                    f.ty.clone()
+                } else if self.a.functions.contains_key(op) {
+                    self.function_type(op, id)?
                 } else if op == "heap" {
                     self.a.helpers.insert(op.into());
                     let bytes = self.b.types.slice("Byte");

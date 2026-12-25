@@ -400,11 +400,14 @@ impl Parser<'_> {
         if self.text() == "->" {
             return Err(self.expected(": before a function return type"));
         }
-        let ret = if self.eat(":") {
+        let mut ret = if self.eat(":") {
             self.ty()?
-        } else {
+        } else if raw {
             "()".into()
+        } else {
+            String::new()
         };
+        let first = self.b.nodes.len();
         let body = if raw {
             self.asm_body()?
         } else if self.eat("=") {
@@ -418,6 +421,19 @@ impl Parser<'_> {
         } else {
             self.block()?
         };
+        // A statement-only function already has a known signature, even
+        // when a discarded call in the body is recursive.
+        if ret.is_empty()
+            && self.b.nodes[body]
+                .children
+                .last()
+                .is_none_or(|&id| matches!(self.b.nodes[id].kind, "Discard" | "Let" | "Unit"))
+            && !self.b.nodes[first..]
+                .iter()
+                .any(|n| n.kind == "Return" && !n.children.is_empty())
+        {
+            ret = "()".into();
+        }
         args.push(body);
         let n = self.node(at, "Function", name, args);
         self.b.nodes[n].type_params = self.params.clone();

@@ -8,7 +8,7 @@ struct Solution(Map<String, String>);
 
 impl Solution {
     fn learn(&mut self, types: &Types, pattern: &str, actual: &str, at: Span) -> Result<()> {
-        if actual.is_empty() || actual == "!" || !types[pattern].symbolic {
+        if pattern.is_empty() || actual.is_empty() || actual == "!" || !types[pattern].symbolic {
             return Ok(());
         }
         let p = &types[pattern];

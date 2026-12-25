@@ -154,7 +154,9 @@ fn main() {
 
 Use PascalCase for types and camelCase for functions and fields. The compiler checks the exact spelling of built-ins. User-defined names follow these conventions by choice.
 
-Use `fn name(parameters): result` for declarations. The default result is `()`. A final expression without a semicolon is the value of a block. For a single expression, write `fn someFun(): Uint = 0;` as shorthand for `fn someFun(): Uint { 0 }`. The semicolon ends the declaration. This works for Ember methods and generic functions too. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
+Use `fn name(parameters): result` for declarations. Ember infers an omitted result from the final expression and explicit returns. A body without a value returns `()`. Write `fn someFun() = 0;` as shorthand for `fn someFun(): Uint { 0 }`. Expression bodies always end with a semicolon, including when the return type is inferred.
+
+Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points, interrupt handlers and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
 ### Structs, tuples and enums
 

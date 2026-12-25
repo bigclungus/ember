@@ -1732,11 +1732,68 @@ test('expression bodies support generics, associated functions, conditional expr
 test('expression bodies require a value and terminator and check the declared return type',()=>{
   for(const [decl,expected] of [
     ['fn f():Uint = 1',/Expected ;/],
+    ['fn f() = 0',/Expected ;/],
+    ['struct X impl X {fn f() = 0}',/Expected ;/],
     ['fn f():Uint = ;',/Expected .*expression/],
     ['fn f():Uint = true;',/Uint.*Bool/],
     ['fn f():Uint = if true {1}\n@!include(/bad)\nelse {2};',/only allowed at the top level/],
     ['asm fn f():Uint = 0;',/Expected \{/]
   ] as const) assert.match(compile(decl+' fn main(){}').error!.reason,expected,decl);
+});
+
+test('ending the file does not terminate an expression body',()=>{
+  for(const decl of ['fn someFun() = 0','fn someFun(): Uint = 0']){
+    assert.match(compile('fn main(){} '+decl).error!.reason,/Expected ;/);
+    assert.ok(compile('fn main(){} '+decl+';').program);
+  }
+});
+
+test('result inference uses the definition even for forward calls and pointers',()=>{
+  const b=load(`fn main(){
+      let f: () -> Uint = someFun;
+      let signed: Int = negative();
+      *(4000 as *Uint)=f()+answer(false);
+    }
+    fn answer(flag:Bool){if flag {return 0;} 42}
+    fn negative() = -1;
+    fn small():Byte = 0;
+    fn someFun() = 0;`);
+  const funcs=b.analysis!.functions;
+  for(const [name,ty] of [['someFun','Uint'],['negative','Int'],['small','Byte'],['answer','Uint']]){
+    assert.equal(funcs.get(name)!.node.declared!.name,ty);
+  }
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  assert.match(compile('fn main(){let n:Int=f();} fn f()=0;').error!.reason,/Expected Int, got Uint/);
+});
+
+test('inferred results specialize per type and cross file boundaries',()=>{
+  const files=new Map([['/lib.mbr',`mod data {
+    struct Box<T>{x:T}
+    impl Box<T>{ fn new(x:T) = Self{x}; fn get(self) = self.x; }
+    fn id<T>(x:T) = x;
+  }
+  export data::{Box,id};`]]);
+  const b=load(`use lib::{Box,id};
+    fn main(){
+      let b = Box<Uint>::new(id(42));
+      if id(true) { *(4000 as *Uint) = b.get(); }
+    }`,files);
+  assert.equal(b.analysis!.functions.get('lib::data::id<Bool>')!.node.declared!.name,'Bool');
+  assert.equal(b.analysis!.functions.get('lib::data::id<Uint>')!.node.declared!.name,'Uint');
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+});
+
+test('inference detects cycles, mismatched returns and accidental access to caller locals',()=>{
+  for (const [src,reason] of [
+    ['fn a()=b(); fn b()=a(); fn main(){}',/recursive.*explicit return type/],
+    ['fn f<T>(x:T)=f(x); fn main(){f(1);}',/recursive.*explicit return type/],
+    ['fn f(){if true{return 0;} false} fn main(){}',/Expected Uint, got Bool/],
+    ['fn main(){let local=1; f();} fn f()=local;',/Unknown variable local/],
+    ['fn main(){loop { f(); }} fn f(){break; 0}',/outside a loop/]
+  ] as const) assert.match(compile(src).error!.reason,reason,src);
+  load('fn a():Uint=b(); fn b()=a(); fn again(){again();} fn main(){}');
 });
 
 test('use keeps names inside the importing module, including through aliases and globs',()=>{
