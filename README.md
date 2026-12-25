@@ -368,7 +368,7 @@ Ember provides `heap(): &Byte`, which returns the same writable slice on every c
 
 Allocation and release are library operations. For a library with a `mem` module, import `use std::mem::{alloc, free};` after declaring the repository alias. The library determines alignment, failure behavior and which arguments `free` accepts.
 
-A module can define one plain function and one generic function with the same name. When both exist, `alloc(n)` selects the plain function and `alloc<Uint>(n)` selects the generic function. When only a generic function exists, type argument inference works as usual.
+Each function name in a module has one definition. A typed allocator `fn alloc<T>(count: Uint): &T` can delegate to a separately named `allocBytes`. In `let words: &Uint = alloc(4);` Ember infers `T` from the expected slice. Without that context, use `let words = alloc<Uint>(4);`.
 
 `panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 

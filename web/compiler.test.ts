@@ -259,7 +259,7 @@ test('local repeat array and pointer to array', () => {
   run();
   assert.equal(cpu.memory_read(3000),51);
 });
-test('the same imported name selects the plain allocator or its explicit generic wrapper',()=>{
+test('imported alloc infers the element type from a slice, field or function pointer',()=>{
   const lib=`mod mem {
     mod allocator;
     export allocator::{alloc, free};
@@ -269,10 +269,10 @@ test('the same imported name selects the plain allocator or its explicit generic
       ret
     }
     fn alloc<T>(count:Uint):&T {
-      let data=alloc(sizeOf<T>()*count);
+      let data=allocBytes(sizeOf<T>()*count);
       fromRaw<T>(data.ptr as *T, count)
     }
-    fn alloc(bytes:Uint):&Byte {
+    fn allocBytes(bytes:Uint):&Byte {
       let start=next;
       next=start+bytes;
       heap()[start..next]
@@ -280,12 +280,16 @@ test('the same imported name selects the plain allocator or its explicit generic
     fn free<T>(buf:&T){next=next-sizeOf<T>()*buf.size;}`;
   const files=new Map([['/lib.mbr',lib],['/mem/allocator.mbr',allocator]]);
   const b=load(`use lib::mem::{alloc,free};
+    struct Vector<T>{elements:&T}
+    impl<T> Vector<T>{
+      fn new(size:Uint)=Self{elements:alloc(size)};
+    }
     fn main(){
       let make:(Uint)->&Byte=alloc;
-      let words=alloc<Uint>(2);
+      let words=Vector<Uint>::new(2).elements;
       words[1]=42;
       let bytes=make(4);
-      let more=alloc(2);
+      let more:&Byte=alloc(2);
       more[0]=7;
       *(4000 as *Uint)=words[1]+(more[0] as Uint);
       *(4004 as *Uint)=more.ptr as Uint - (words.ptr as Uint);
@@ -296,7 +300,9 @@ test('the same imported name selects the plain allocator or its explicit generic
   assert.deepEqual([4000,4004,4008].map(x=>cpu.memory_read(x)),[49,12,0]);
   assert.doesNotMatch(b.assembly!,/^__(alloc|free|oom|bad_free):/m);
   assert.ok(b.analysis!.functions.has('lib::mem::allocator::alloc<Uint>'));
-  assert.ok(b.analysis!.functions.has('lib::mem::allocator::alloc'));
+  assert.ok(b.analysis!.functions.has('lib::mem::allocator::alloc<Byte>'));
+  assert.ok(b.analysis!.functions.has('lib::mem::allocator::allocBytes'));
+  assert.match(compile('use lib::mem::alloc; fn main(){let x=alloc(1);}',files).error!.reason,/Cannot infer T/);
 });
 test('dynamic bounds stop on the compiler fault before program exit', () => {
   for(const stmt of ['let a = [0; 3]; let i = 3; a[i] = 1;','let a = [0; 3]; let i = 3; let s = a[i..1];']){
@@ -1284,17 +1290,19 @@ test('alloc, free and null are ordinary names with no intrinsic fallback',()=>{
   assert.match(compile('fn alloc():Uint{1} fn main(){alloc<Uint>();}').error!.message,/not a generic/);
 });
 
-test('plain and generic functions can coexist in either order without relaxing duplicates',()=>{
-  const plain='fn pick(n:Uint):Uint{n+1} ';
-  const generic='fn pick<T>(n:T):T{n} ';
-  for (const pair of [plain+generic,generic+plain]) {
-    load(pair+'fn main(){ *(4000 as *Uint)=pick(20)+pick<Uint>(21); }');
-    run();
-    assert.equal(cpu.memory_read(4000),42);
-    for(const extra of [plain,generic,'static pick:Uint=1;','fn Pick(){}']) {
-      assert.match(compile(pair+extra+'fn main(){}').error!.message,/Duplicate/);
-    }
+test('plain and generic declarations conflict in either order within the same module',()=>{
+  const plain='fn alloc(n:Uint):Uint{n+1} ';
+  const generic='fn alloc<T>(n:T):T{n} ';
+  for (const pair of [plain+generic,generic+plain,plain+plain,generic+generic]) {
+    assert.match(compile(pair+'fn main(){}').error!.reason,/Duplicate global alloc/);
+    assert.match(compile('mod mem {'+pair+'} fn main(){}').error!.reason,/Duplicate global mem::alloc/);
   }
+  for (const extra of ['static alloc:Uint=1;','fn Alloc(){}']) {
+    assert.match(compile(generic+extra+'fn main(){}').error!.reason,/Duplicate/);
+  }
+  load('mod a {'+plain+'} mod b {'+generic+'} fn main(){ *(4000 as *Uint)=a::alloc(20)+b::alloc(21); }');
+  run();
+  assert.equal(cpu.memory_read(4000),42);
   load('fn alloc<T>(v:T):T{v} fn main(){*(4000 as *Uint)=alloc(42);}');
   run();
   assert.equal(cpu.memory_read(4000),42);

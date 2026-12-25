@@ -157,20 +157,8 @@ impl Checker<'_> {
                 self.a.types.insert(id, n.declared);
                 continue;
             }
-            // An explicit type argument list selects the template. Without
-            // one, a concrete function of the same name takes precedence.
             if !names.insert(name.to_ascii_uppercase()) {
-                let plain = self.a.functions.contains_key(&name);
-                let generic = self.a.templates.contains_key(&name);
-                let complementary = n.kind == "Function"
-                    && if n.type_params.is_empty() {
-                        generic && !plain
-                    } else {
-                        plain && !generic
-                    };
-                if !complementary {
-                    return Err(n.span.err(format!("Duplicate global {name}")));
-                }
+                return Err(n.span.err(format!("Duplicate global {name}")));
             }
             match n.kind {
                 "Function" => {
@@ -882,10 +870,9 @@ impl Checker<'_> {
             }
             "Name" => {
                 let binding = if n.absolute { None } else { self.find(op) };
-                result = if let Some(&template) = self.a.templates.get(op).filter(|_| {
-                    binding.is_none()
-                        && (!self.a.functions.contains_key(op) || !n.type_args.is_empty())
-                }) {
+                result = if let Some(&template) =
+                    self.a.templates.get(op).filter(|_| binding.is_none())
+                {
                     let args = if n.type_args.is_empty() {
                         self.infer_function(id, template, scope, hint, None)?
                     } else {

@@ -88,7 +88,6 @@ impl Checker<'_> {
         let name = node.global.as_ref().unwrap_or(&node.text);
         if node.kind != "Name"
             || !node.type_args.is_empty()
-            || self.a.functions.contains_key(name)
             || !node.absolute && self.env.iter().any(|frame| frame.contains_key(&node.text))
         {
             return None;
