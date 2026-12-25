@@ -475,7 +475,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ### Planned work
 
-Nothing scheduled.
+1. Park EmberCPU until an interrupt wakes it.
 
 ### Backlog
 
