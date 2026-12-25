@@ -83,7 +83,7 @@ fn cli_project_artifacts_and_errors() {
     fs::remove_dir_all(&path).unwrap();
 }
 #[test]
-fn typed_methods_and_cleanup() {
+fn typed_methods_with_caller_storage() {
     let program = include_str!("../../examples/vec.ember")
         .replace("io display: TextOut = textOut(2);", "")
         .replace("display[0]", "*(4000 as *Char)")
@@ -91,16 +91,11 @@ fn typed_methods_and_cleanup() {
     let build = compile(&program, |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
     let p = build.program.unwrap();
-    let heap = p.symbols["__HEAP"];
+    assert!(!p.symbols.contains_key("__HEAP"));
     let cpu = execute(p);
     assert_eq!(
         cpu.memory.read(4000).unwrap(),
         u16::from_le_bytes(*b"ok") as u32
-    );
-    assert_eq!(
-        cpu.memory.read(heap + 4).unwrap(),
-        0,
-        "v.free() should release the block"
     );
 }
 

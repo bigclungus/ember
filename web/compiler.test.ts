@@ -187,30 +187,50 @@ test('local repeat array and pointer to array', () => {
   run();
   assert.equal(cpu.memory_read(3000),51);
 });
-test('heap allocation splits, frees, coalesces in either order, preserves requested lengths', () => {
-  for(const order of ['free(b); free(a); free(c);','free(c); free(a); free(b);']){
-    const result=load(`io light: Lamp;
-      static counter: Uint = 88;
-      fn main() {
-        let a = alloc(4); let b = alloc(6); let c = alloc(8);
-        a[0] = 5; b[0] = 6; c[0] = 7;
-        counter = counter + (a[0] as Uint) + (b[0] as Uint) + (c[0] as Uint);
-        let start = a.ptr;
-        ${order}
-        let d = alloc(20);
-        *light = d.ptr == start && d.size == 20;
-        free(d);
-      }`);
-    run();
-    assert.equal(cpu.memory_read(result.program!.symbols.get('__VAR_COUNTER')!),106);
-    assert.equal(cpu.device_state(126975),1);
-  }
+test('the same imported name selects the plain allocator or its explicit generic wrapper',()=>{
+  const lib=`mod mem {
+    mod allocator;
+    use allocator::{alloc, free};
+  }`;
+  const allocator=`static next:Uint=0;
+    asm fn fromRaw<T>(ptr:*T, count:Uint):&T {
+      ret
+    }
+    fn alloc<T>(count:Uint):&T {
+      let data=alloc(sizeOf<T>()*count);
+      fromRaw<T>(data.ptr as *T, count)
+    }
+    fn alloc(bytes:Uint):&Byte {
+      let start=next;
+      next=start+bytes;
+      heap()[start..next]
+    }
+    fn free<T>(buf:&T){next=next-sizeOf<T>()*buf.size;}`;
+  const files=new Map([['/lib.mbr',lib],['/mem/allocator.mbr',allocator]]);
+  const b=load(`use lib::mem::{alloc,free};
+    fn main(){
+      let make:(Uint)->&Byte=alloc;
+      let words=alloc<Uint>(2);
+      words[1]=42;
+      let bytes=make(4);
+      let more=alloc(2);
+      more[0]=7;
+      *(4000 as *Uint)=words[1]+(more[0] as Uint);
+      *(4004 as *Uint)=more.ptr as Uint - (words.ptr as Uint);
+      free(more);free(bytes);free(words);
+      *(4008 as *Uint)=lib::mem::allocator::next;
+    }`,files);
+  run();
+  assert.deepEqual([4000,4004,4008].map(x=>cpu.memory_read(x)),[49,12,0]);
+  assert.doesNotMatch(b.assembly!,/^__(alloc|free|oom|bad_free):/m);
+  assert.ok(b.analysis!.functions.has('lib::mem::allocator::alloc<Uint>'));
+  assert.ok(b.analysis!.functions.has('lib::mem::allocator::alloc'));
 });
-test('bad frees and dynamic bounds stop on the compiler fault, not the program exit', () => {
-  for(const stmt of ['let p = alloc(5); free(p); free(p);','free(555 as *Uint);','let a = [0; 3]; let i = 3; a[i] = 1;','let a = [0; 3]; let i = 3; let s = a[i..1];']){
+test('dynamic bounds stop on the compiler fault before program exit', () => {
+  for(const stmt of ['let a = [0; 3]; let i = 3; a[i] = 1;','let a = [0; 3]; let i = 3; let s = a[i..1];']){
     const b=load('fn main() { '+stmt+' }');
     for(let i=0;i<1000;i++) if(cpu.step()!==1) break;
-    assert.match(b.faults.get(cpu.pc()) ?? '',/free|bounds/);
+    assert.match(b.faults.get(cpu.pc()) ?? '',/bounds/);
   }
 });
 test('array lengths, invalid literals, missing returns and callback types are checked', () => {
@@ -243,13 +263,13 @@ test('interrupt handler shares a static buffer and heap with a diverging main', 
   const b=load(String.raw`io key: TextIn = textIn(onKey);
     static buf: &16 Char = ['\0'; 16];
     fn onKey(): () {
-      let p = alloc(2).ptr as *Char;
-      p[0] = *key; buf[1] = p[0]; free(p);
+      let p = heap().ptr as *Char;
+      p[0] = *key; buf[1] = p[0];
     }
     fn main(): ! {
       loop {
-        let p = alloc(4);
-        free(p);
+        let p = heap()[4..8];
+        p[0] = 1;
       }
     }`);
   const addr=b.program!.symbols.get('__VAR_BUF')!;
@@ -286,7 +306,7 @@ test('sizeOf accepts one type argument and no value arguments',()=>{
 
 test('little-endian byte packing, sizeOf, truncation and scaled pointers', () => {
   load(`fn main() {
-    let buf = alloc(4);
+    let buf = heap()[..4];
     *(buf.ptr + 0) = 0x11;
     *(buf.ptr + 1) = 0x22;
     *(buf.ptr + 2) = 0x33;
@@ -298,7 +318,6 @@ test('little-endian byte packing, sizeOf, truncation and scaled pointers', () =>
     *(p+2) = ((word >> 8) as Byte) as Uint;
     let x: Byte = 255;
     *(p+3) = (x + 2) as Uint;
-    free(buf);
   }`);
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[0x44332211,23,34,1]);
@@ -306,7 +325,7 @@ test('little-endian byte packing, sizeOf, truncation and scaled pointers', () =>
 });
 
 test('a pointer cast does not realign an unaligned heap address', () => {
-  load('fn main(){ let buf = alloc(16); let p = (buf.ptr + 1) as *Uint; *p = 42; }');
+  load('fn main(){ let buf = heap()[..16]; let p = (buf.ptr + 1) as *Uint; *p = 42; }');
   for (let i=0;i<500;i++) {
     const pc = cpu.pc();
     const status = cpu.step();
@@ -329,14 +348,11 @@ test('packed nested arrays, byte arguments, slice length and aligned heap blocks
       a
     }
     fn main() {
-      let a = alloc(1);
-      let b = alloc(5);
+      let b = heap()[4..9];
       *(b.ptr as *Uint) = n;
       values[1] = copy(values[1], 1, 2, 6);
       let s = values[1][1..];
       *(4000 as *Uint) = s.size + (s[1] as Uint) + *(b.ptr as *Uint);
-      free(a);
-      free(b);
     }`);
   run();
   const addr = b.program!.symbols.get('__VAR_VALUES')!;
@@ -447,15 +463,14 @@ test('asm source diagnostics reject invalid operands, escaping branches and unba
   assert.match(compile('asm fn main(): ! { ret }').error!.message,/not allowed/);
 });
 
-test('slice cast diagnostics and copying from an ASCII slice into allocated bytes',()=>{
+test('slice cast diagnostics and copying from an ASCII slice into heap storage',()=>{
   assert.match(compile('fn main(){let s="abc" as &Uint;}').error!.message,/&Char.*&Uint.*individually/);
-  assert.match(compile('fn main(){let s=alloc(3).ptr as &Byte;}').error!.message,/no slice length/);
+  assert.match(compile('fn main(){let s=heap().ptr as &Byte;}').error!.message,/no slice length/);
   load(`fn main() {
     let src = "abc";
-    let dest = alloc(src.size).ptr;
+    let dest = heap().ptr;
     memcp(src, dest, src.size);
     *(4000 as *Uint) = (*dest as Uint) | ((*(dest+1) as Uint) << 8) | ((*(dest+2) as Uint) << 16);
-    free(dest);
   }
   fn memcp(src: &Char, dest: *Byte, size: Uint) {
     let idx = 0;
@@ -487,7 +502,7 @@ test('raw functions see zero-extended narrow arguments and work as an entry poin
   assert.equal(cpu.memory_read(4000),42);
 });
 
-test('allocation returns the requested slice length and accepts converted elements', () => {
+test('heap slicing preserves the requested length and accepts converted elements', () => {
   load(`fn memcp(src: &Char, dest: &Byte, size: Uint) {
     let idx = 0;
     while idx < size {
@@ -497,12 +512,11 @@ test('allocation returns the requested slice length and accepts converted elemen
   }
   fn main() {
     let src = "abc";
-    let dest = alloc(sizeOf<Char>() * 3);
+    let dest = heap()[..sizeOf<Char>() * 3];
     memcp(src, dest, src.size);
     *(4000 as *Uint) = dest.size;
     *(4004 as *Uint) = (dest[2] as Uint) + (*dest.ptr as Uint);
     *(4008 as *Uint) = (dest.ptr as Uint) % 4;
-    free(dest);
   }`);
   run();
   assert.deepEqual([4000,4004,4008].map(a=>cpu.memory_read(a)),[3,196,0]);
@@ -512,8 +526,6 @@ test('panic halts at the originating line and skips subsequent side effects', ()
   for (const [statement,reason] of [
     ['panic();', /panic/i],
     ['panic("oops");', /oops/],
-    ['let b = alloc(0);', /zero/i],
-    ['let b = alloc(0xffffffff);', /memory/i]
   ] as const) {
     const b=load('fn main(){\n  '+statement+'\n  *(4000 as *Uint) = 100;\n}');
     let status=1;
@@ -526,25 +538,31 @@ test('panic halts at the originating line and skips subsequent side effects', ()
   }
 });
 
-test('indirect allocation panics at the failing call when the heap fills', () => {
+test('indirect allocator failures point at the library panic', () => {
   const b=load(`fn main() {
-  let make: (Uint) -> &Byte = alloc;
+  let make: (Uint) -> &Byte = lib::alloc;
   let first = make(70000);
   first[69999] = 77;
   *(126000 as *Uint) = first[69999] as Uint;
   let second = make(70000);
   *(126000 as *Uint) = 0;
-}`);
+}`,new Map([['/lib.mbr',`static offset:Uint=0;
+fn alloc(n:Uint):&Byte {
+  if n > heap().size - offset { panic("Out of memory"); }
+  let start=offset;
+  offset=offset+n;
+  heap()[start..offset]
+}`]]));
   let status=1;
   for(let i=0;i<2000 && status===1;i++) status=cpu.step();
   assert.equal(status,12);
   assert.equal(cpu.memory_read(126000),77);
-  assert.match(stopReason(b,cpu)!,/Out of memory at line 6/);
+  assert.match(stopReason(b,cpu)!,/Out of memory at \/lib\.mbr line 3/);
 });
 
-test('bounds panic before accessing rounded padding when storing a converted byte', () => {
+test('bounds panic before accessing storage beyond the slice when storing a converted byte', () => {
   const b=load(`fn main() {
-    let s = alloc(3);
+    let s = heap()[..3];
     s[3] = 'x' as Byte;
   }`);
   let status=1;
@@ -1049,7 +1067,7 @@ test('generic records share layouts across nested applications, functions, point
   ] as const) assert.match(compile(source).error!.message,pattern);
 });
 
-test('byte allocations and both generic method forms operate on the original receiver',()=>{
+test('byte slices and both generic method forms operate on the original receiver',()=>{
   const b=load(`struct Vec<T> {
   elements: &T,
   size: Uint,
@@ -1061,7 +1079,7 @@ impl Vec<T> {
   }
   fn first(self): T { self.elements[0] }
   fn free(self) {
-    free(self.elements);
+    self.elements = self.elements[..0];
     self.size = 0;
   }
 }
@@ -1069,7 +1087,7 @@ impl Vec<T> {
 fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
-  let v = Vec<Byte>::new(alloc(2));
+  let v = Vec<Byte>::new(heap()[..2]);
   v.elements[0] = 12;
   v.elements[1] = 30;
   *(4000 as *Uint) = (v.first() + v.last()) as Uint;
@@ -1090,7 +1108,17 @@ test('defer is an ordinary identifier and the former statement is rejected',()=>
 });
 
 test('explicit cleanup can release the old slice before replacing it',()=>{
-  load(`struct Buffer { data: &Byte }
+  load(`static taken:Bool=false;
+    fn alloc(n:Uint):&Byte {
+      if n==1 {
+        if taken { panic("Original slot still in use"); }
+        taken=true;
+        return heap()[..1];
+      }
+      heap()[1..1+n]
+    }
+    fn free(s:&Byte){if s.ptr==heap().ptr {taken=false;}}
+    struct Buffer { data: &Byte }
     fn Buffer.grow(self, more: &Byte) {
       let next = alloc(self.data.size + more.size);
       let i = 0;
@@ -1116,25 +1144,31 @@ test('explicit cleanup can release the old slice before replacing it',()=>{
   assert.equal(cpu.memory_read(4000),42);
 });
 
-test('only byte allocation is built in, and null is an ordinary name',()=>{
-  assert.match(compile('fn main(){alloc<Uint>(1);}').error!.message,/not a generic function/);
-  assert.match(compile('fn main(){let p:*Uint=null;}').error!.message,/Unknown variable null/);
-  assert.match(compile('fn alloc(){} fn main(){}').error!.message,/reserved/);
-  load('fn null():Uint{42} fn main(){*(4000 as *Uint)=null();}');
+test('alloc, free and null are ordinary names with no intrinsic fallback',()=>{
+  for(const expr of ['alloc(1)','alloc<Uint>(1)','free(heap())','alloc','free','null']) {
+    assert.match(compile('fn main(){let x='+expr+';}').error!.message,/Unknown (function|variable)/,expr);
+  }
+  load('fn alloc():Uint{40} fn free(n:Uint):Uint{n+1} fn null():Uint{1} fn main(){*(4000 as *Uint)=free(alloc())+null();}');
   run();
   assert.equal(cpu.memory_read(4000),42);
-  const failed=load('fn main(){free(0 as *Byte);}');
-  let status=1;
-  for(let i=0;i<500 && status===1;i++) status=cpu.step();
-  assert.equal(status,12);
-  assert.match(stopReason(failed,cpu)!,/Invalid or repeated free/);
+  assert.match(compile('fn free(p:*Byte){} fn main(){free(heap());}').error!.message,/Expected \*Byte, got &Byte/);
+  assert.match(compile('fn alloc():Uint{1} fn main(){alloc<Uint>();}').error!.message,/not a generic/);
 });
 
-test('an included generic alloc can call the byte allocator',()=>{
-  const lib='fn alloc<T>(n:Uint): &Byte { alloc(n + 1) }';
-  load('@!include(/mem)\nfn main(){let f=alloc<Uint>; let b=f(3); *(4000 as *Uint)=b.size; free(b);}',new Map([['/mem',lib]]));
+test('plain and generic functions can coexist in either order without relaxing duplicates',()=>{
+  const plain='fn pick(n:Uint):Uint{n+1} ';
+  const generic='fn pick<T>(n:T):T{n} ';
+  for (const pair of [plain+generic,generic+plain]) {
+    load(pair+'fn main(){ *(4000 as *Uint)=pick(20)+pick<Uint>(21); }');
+    run();
+    assert.equal(cpu.memory_read(4000),42);
+    for(const extra of [plain,generic,'static pick:Uint=1;','fn Pick(){}']) {
+      assert.match(compile(pair+extra+'fn main(){}').error!.message,/Duplicate/);
+    }
+  }
+  load('fn alloc<T>(v:T):T{v} fn main(){*(4000 as *Uint)=alloc(42);}');
   run();
-  assert.equal(cpu.memory_read(4000),4);
+  assert.equal(cpu.memory_read(4000),42);
 });
 
 test('reject concrete impls and invalid receiver signatures',()=>{
@@ -1689,17 +1723,14 @@ test('heap() is a function returning all aligned storage after the program image
   assert.equal(cpu.text_byte(126973,0),65);
 });
 
-test('heap() takes no arguments and cannot share RAM with the built-in allocator',()=>{
+test('heap() takes no arguments and can be shadowed',()=>{
   for(const [source,re] of [
     ['static heap:&Byte; fn main(){}',/Expected =/],
     ['fn main(){heap(1);}',/argument|Expected 0/],
     ['fn main(){heap<Byte>();}',/not a generic/],
-    ['fn main(){heap();alloc(1);}',/Cannot mix/],
-    ['fn main(){free(heap());}',/Cannot mix/],
-    ['fn main(){let f=alloc;heap();}',/Cannot mix/]
   ] as const) assert.match(compile(source).error?.message ?? '',re,source);
-  const b=load('static heap:Uint=42; fn main(){let s=alloc(heap);free(s);}');
-  assert.ok(b.analysis!.helpers.has('alloc'));
+  const b=load('static heap:Uint=42; fn main(){*(4000 as *Uint)=heap;}');
+  assert.equal(b.analysis!.helpers.size,0);
   run();
 });
 

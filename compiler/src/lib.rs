@@ -123,7 +123,6 @@ pub struct Build {
     pub assembly: Option<String>,
     pub lines: Vec<Id>,
     pub faults: Map<u32, String>,
-    pub heap_faults: Set<u32>,
     pub program: Option<Program>,
     pub error: Option<Diagnostic>,
 }

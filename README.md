@@ -40,13 +40,12 @@ One flat 128 KiB address space holds code, data, I/O and stack. All addresses an
 
 ```ember
 fn main() {
-    let buf = alloc(4);
+    let buf = [0 as Byte; 4];
     buf[0] = 0x11;
     buf[1] = 0x22;
     buf[2] = 0x33;
     buf[3] = 0x44;
     let word = *(buf.ptr as *Uint); // 0x44332211
-    free(buf);
 }
 ```
 
@@ -218,9 +217,9 @@ Open **Mono** to inspect the concrete trees, their EmberASM labels, address rang
 
 The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`. Implementations must cover the full type with one parameter per type parameter. Concrete specializations such as `impl Vec<Uint>` are rejected.
 
-Call a constructor with `let v = Vec::new(alloc(4));`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
+Call a constructor with `let v = Vec::new(storage[..]);`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
-Call `v.free()` explicitly after the last use of the allocation, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
+The example uses caller-supplied storage. For dynamically allocated storage, call the matching library cleanup function after the last use, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
 ### Lambdas
 
@@ -319,25 +318,22 @@ The implicit conversion from `*&N T` to `&T` still works where a slice is expect
 ```ember
 fn main() {
     let src = "abc";
-    let dest = alloc(src.size);
+    let dest = heap()[..src.size];
     let i = 0;
     while i < src.size {
         dest[i] = src[i] as Byte;
         i = i + 1;
     }
-    free(dest);
 }
 ```
 
-`alloc(count): &Byte` returns uninitialized storage. The slice contains a four-byte-aligned address and exactly the requested byte count. Use `buf[i]` for checked access, `buf.size` for the count, and `buf.ptr` for a raw address. The built-in allocator takes a byte count and panics on failure. A project can define its own generic `fn alloc<T>` alongside it. Calls without type arguments still use the built-in allocator.
+Ember provides `heap(): &Byte`, which returns the same writable slice on every call. It starts after code, literals and initialized statics and ends at the aligned start of IO or the stack. The compiler reserves no allocator metadata. Avoid using this region directly when a library manages it.
 
-Call `free(buf)` once on the original allocation. The original raw address also works. Address zero is ordinary memory and is invalid as an argument to `free`. Never free a borrowed slice or an offset into a block. Invalid and repeated frees panic when they fail to identify a currently allocated block. Address reuse can make a stale pointer indistinguishable from a valid one.
+Allocation and release are library operations. For a library with a `mem` module, import `use std::mem::{alloc, free};` after declaring the repository alias. The library determines alignment, failure behavior and which arguments `free` accepts.
 
-`panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Zero-byte requests, exhausted memory and bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
+A module can define one plain function and one generic function with the same name. When both exist, `alloc(n)` selects the plain function and `alloc<Uint>(n)` selects the generic function. When only a generic function exists, type argument inference works as usual.
 
-`heap(): &Byte` returns the same writable slice on every call. It starts after code, literals and initialized statics and ends at the aligned start of IO or the stack. It reserves no metadata. A library allocator can use this entire region. Import its allocation functions explicitly. The compiler rejects programs that also use the built-in `alloc` or `free`.
-
-The compiler links the built-in allocator when referenced. The heap starts at `__heap` after code and static data and ends before IO or the stack. Each block has a two-word header. First-fit allocation splits blocks with room for another header and at least one word. Free merges adjacent free blocks. Interrupts are masked during these operations and the previous status is restored.
+`panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 
 ### Embedded EmberASM
 

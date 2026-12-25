@@ -239,26 +239,6 @@ impl Generator<'_> {
                 "sub b, a",
                 "ret"
             )
-        } else if !self.a.helpers.is_empty() {
-            for row in include_str!("allocator.asm")
-                .replace("${limit}", &self.a.limit.to_string())
-                .lines()
-            {
-                self.emit(main, row)
-            }
-            for (label, msg) in [
-                ("__zero", "Cannot allocate zero bytes"),
-                ("__oom", "Out of memory"),
-                ("__bad_free", "Invalid or repeated free"),
-            ] {
-                self.emit(main, format!("{label}:"));
-                if label != "__bad_free" {
-                    self.emit(main, "pop b")
-                }
-                emit!(self, main, "pop e", "pop d", "pop s");
-                self.b.heap_faults.insert(self.pc);
-                self.panic(main, msg);
-            }
         }
         if runtime {
             self.emit(main, "; end runtime helpers");
@@ -280,16 +260,6 @@ impl Generator<'_> {
                 return Err(self.b.nodes[main].span.err("No room for the heap"));
             }
             self.emit(main, "__heap_start:");
-        } else if !self.a.helpers.is_empty() {
-            if self.pc + 12 > self.a.limit {
-                return Err(self.b.nodes[main].span.err("No room for the heap"));
-            }
-            self.append(
-                main,
-                "__heap",
-                vec![(self.a.limit - self.pc).to_string(), "0".into()],
-                false,
-            )?;
         }
         Ok(())
     }

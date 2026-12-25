@@ -6,19 +6,16 @@ impl Vec<T> {
     Self { elements, size: elements.size }
   }
   fn first(self): T { self.elements[0] }
-  fn free(self) {
-    free(self.elements);
-    self.elements = self.elements[..0];
-    self.size = 0;
-  }
+  fn clear(self) { self.size = 0; }
 }
 fn Vec<T>.last(self): T { self.elements[self.size - 1] }
 
 fn main() {
-  let v = Vec::new(alloc(2));
+  let storage = [0 as Byte; 2];
+  let v = Vec::new(storage[..]);
   v.elements[0] = 'o' as Byte;
   v.elements[1] = 'k' as Byte;
   display[0] = Vec::first(v) as Char;
   display[1] = v.last() as Char;
-  v.free();
+  v.clear();
 }

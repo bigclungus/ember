@@ -486,10 +486,7 @@ impl Modules {
                         .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
                 } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                     name.clone()
-                } else if matches!(
-                    t.text.as_str(),
-                    "heap" | "alloc" | "free" | "panic" | "Self" | "self"
-                ) {
+                } else if matches!(t.text.as_str(), "heap" | "panic" | "Self" | "self") {
                     t.text.clone()
                 } else {
                     join(scope, &t.text)

@@ -4,7 +4,7 @@ import { displayWord, type Ty } from './types.js';
 import { upgradeDeclarations } from './language.js';
 import { readSetting, writeSetting } from './program-storage.js';
 import { highlightEditor } from './syntax.js';
-import { compile, ENTRY, validPath, sourceSpan, sourcePC, location, type Build } from './compiler.js';
+import { compile, ENTRY, validPath, sourceSpan, location, type Build } from './compiler.js';
 import type { Span, Tree } from './language.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 import type { LineAddresses } from './assembler.js';
@@ -513,7 +513,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         const ref = refs[0];
         const name = create('u',ref.text);
         name.onmouseenter = () => {
-          const pc = sourcePC(snapshot!,cpu);
+          const pc = cpu.pc() >>> 0;
           const variable = refs.map(r=>snapshot!.analysis!.bindings.get(r)!).find(v=>pc >= v.from && pc < v.until);
           if (!variable) { name.title = ref.text+' · out of scope'; return; }
           const value = inspectValue(variable.type,(cpu.register_f()>>>0)+variable.offset);
@@ -572,8 +572,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   function trace() {
     if (get('runtime').hidden) return;
     let pc = cpu.pc()>>>0, f = cpu.register_f()>>>0;
-    const origin = snapshot ? sourcePC(snapshot,cpu) : pc;
-    const span = snapshot?.locations[origin];
+    const span = snapshot?.locations[pc];
     const index = showSource && span ? span.line-1 : pcLines[pc];
     const row = listing.children[index] as HTMLElement | undefined;
     if (row !== activeRow) {
@@ -591,10 +590,9 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const at = span && snapshot && sourceSpan(snapshot,span);
     info.textContent = 'PC ' + pc + (at?.file ? ' · ' + at.file : '') + (at ? ' · Line ' + at.line : '');
     const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
-    const instance = functions?.find(fn=>fn.template && fn.entry <= origin && origin < fn.end);
+    const instance = functions?.find(fn=>fn.template && fn.entry <= pc && pc < fn.end);
     if (instance) info.textContent += ' · '+instance.node.text;
     if (locals.hidden) return;
-    pc = origin;
     const rows: string[] = [];
     if (functions) {
       const raw = functions.find(fn=>fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody');

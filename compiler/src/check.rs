@@ -148,7 +148,7 @@ impl Checker<'_> {
     }
     fn register_all(&mut self, root: Id) -> Result<()> {
         let mut addr = STACK_BOTTOM;
-        let mut names = Set::<String>::from(["FREE".into()]);
+        let mut names = Set::<String>::new();
         for id in self.b.nodes[root].children.clone() {
             let n = self.b.nodes[id].clone();
             let name = n.text.clone();
@@ -157,11 +157,20 @@ impl Checker<'_> {
                 self.a.types.insert(id, n.declared);
                 continue;
             }
-            // Only a generic definition can coexist with the byte allocator.
-            let reserved_alloc = name.eq_ignore_ascii_case("alloc")
-                && !(name == "alloc" && n.kind == "Function" && !n.type_params.is_empty());
-            if reserved_alloc || !names.insert(name.to_ascii_uppercase()) {
-                return Err(n.span.err(format!("Duplicate or reserved global {name}")));
+            // An explicit type argument list selects the template. Without
+            // one, a concrete function of the same name takes precedence.
+            if !names.insert(name.to_ascii_uppercase()) {
+                let plain = self.a.functions.contains_key(&name);
+                let generic = self.a.templates.contains_key(&name);
+                let complementary = n.kind == "Function"
+                    && if n.type_params.is_empty() {
+                        generic && !plain
+                    } else {
+                        plain && !generic
+                    };
+                if !complementary {
+                    return Err(n.span.err(format!("Duplicate global {name}")));
+                }
             }
             match n.kind {
                 "Function" => {
@@ -783,12 +792,10 @@ impl Checker<'_> {
             }
             "Name" => {
                 let binding = if n.absolute { None } else { self.find(op) };
-                result = if let Some(&template) = self
-                    .a
-                    .templates
-                    .get(op)
-                    .filter(|_| binding.is_none() && (op != "alloc" || !n.type_args.is_empty()))
-                {
+                result = if let Some(&template) = self.a.templates.get(op).filter(|_| {
+                    binding.is_none()
+                        && (!self.a.functions.contains_key(op) || !n.type_args.is_empty())
+                }) {
                     let args = if n.type_args.is_empty() {
                         self.infer_function(id, template, scope, hint, None)?
                     } else {
@@ -813,25 +820,10 @@ impl Checker<'_> {
                     self.b.nodes[g].declared.clone()
                 } else if let Some(f) = self.a.functions.get(op) {
                     f.ty.clone()
-                } else if matches!(op, "alloc" | "free" | "heap") {
-                    // Both allocators would own the same region of RAM.
-                    if self
-                        .a
-                        .helpers
-                        .iter()
-                        .any(|h| (h == "heap") != (op == "heap"))
-                    {
-                        return Err(n.span.err("Cannot mix heap() with built-in alloc/free. Import the library allocator instead"));
-                    }
+                } else if op == "heap" {
                     self.a.helpers.insert(op.into());
                     let bytes = self.b.types.slice("Byte");
-                    if op == "heap" {
-                        self.b.types.signature(vec![], &bytes)
-                    } else if op == "alloc" {
-                        self.b.types.signature(vec!["Uint".into()], &bytes)
-                    } else {
-                        self.b.types.signature(vec![bytes], "()")
-                    }
+                    self.b.types.signature(vec![], &bytes)
                 } else {
                     return Err(n.span.err(format!("Unknown variable {op}")));
                 };
@@ -882,7 +874,7 @@ impl Checker<'_> {
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
                     && !self.a.ports.contains_key(name)
-                    && !matches!(name, "free" | "alloc" | "heap");
+                    && name != "heap";
                 if unknown && name == "panic" && left.type_args.is_empty() {
                     if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
                         return Err(n
@@ -959,13 +951,7 @@ impl Checker<'_> {
                             self.a.receivers.insert(x, arg);
                             continue;
                         }
-                        if !(name == "free"
-                            && left.kind == "Name"
-                            && !self.a.bindings.contains_key(&x)
-                            && matches!(self.b.types[&actual].kind, "pointer" | "slice"))
-                        {
-                            self.expect(arg, &actual, &want)?
-                        }
+                        self.expect(arg, &actual, &want)?;
                     }
                     result = f.result;
                     if self.b.types[&result].agg() {

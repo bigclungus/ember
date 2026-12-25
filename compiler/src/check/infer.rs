@@ -85,17 +85,15 @@ struct Input {
 
 impl Checker<'_> {
     pub(super) fn implicit_template(&self, node: &Node) -> Option<Id> {
+        let name = node.global.as_ref().unwrap_or(&node.text);
         if node.kind != "Name"
             || !node.type_args.is_empty()
-            || node.text == "alloc"
+            || self.a.functions.contains_key(name)
             || !node.absolute && self.env.iter().any(|frame| frame.contains_key(&node.text))
         {
             return None;
         }
-        self.a
-            .templates
-            .get(node.global.as_ref().unwrap_or(&node.text))
-            .copied()
+        self.a.templates.get(name).copied()
     }
 
     pub(super) fn infer_function(

@@ -24,7 +24,6 @@ export interface Build {
   locations: Span[];
   program?: Program;
   faults: Map<number,string>;
-  heapFaults: Set<number>;
   error?: Diagnostic;
 }
 // The compiler and line stepper use unique expanded lines. Translate back at
@@ -46,16 +45,10 @@ export function sourceSpan(build: Build, at: Span): Span {
   return {file:row.file, line:row.line, col:at.col, start, end:Math.max(start,end)};
 }
 
-// Heap helpers halt with the caller's return address at the top of the stack.
-// Attribute a shared helper to the call that failed, including indirect calls.
-export function sourcePC(build: Build, cpu: Cpu) {
-  const pc = cpu.pc() >>> 0;
-  return build.heapFaults.has(pc) ? (cpu.memory_read(cpu.register_sp()) >>> 0) - 4 : pc;
-}
 export function stopReason(build: Build, cpu: Cpu) {
   const reason = build.faults.get(cpu.pc());
   if (!reason) return;
-  const span = build.locations[sourcePC(build,cpu)];
+  const span = build.locations[cpu.pc()];
   if (!span) return reason;
   const at = sourceSpan(build,span);
   return reason + ' at ' + (at.file ? at.file + ' ' : '') + 'line ' + at.line;
@@ -71,7 +64,7 @@ interface WireBuild {
   missing?: string;
   source:string; origins:Origin[]; included:string[]; tokens:Token[];
   ast:number|null; nodes:WireNode[]; types:Record<string,WireType>; analysis:WireAnalysis|null;
-  lines:number[]; faults:Record<string,string>; heapFaults:number[];
+  lines:number[]; faults:Record<string,string>;
   assembly:string|null; program:Image|null; error:{at:Span;reason:string;file:string|null}|null;
 }
 
@@ -101,5 +94,5 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),
-    heapFaults:new Set(b.heapFaults),error:error ?? undefined};
+    error:error ?? undefined};
 }
