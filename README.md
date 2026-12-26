@@ -524,14 +524,16 @@ let code = (cell & 255) as Uint
 
 Words support `&`, `|`, `^`, `<<`, logical `>>`, `==`, `!=` and exact `switch` cases. Shift counts are `Uint`. Literals like `255` can take the expected `Word` type. Typed values require explicit casts. Cast to `Uint` or `Int` for arithmetic or ordering. Casts between these types and `Word` preserve every bit and emit no instructions.
 
+Casting a `Byte` to `Word` fills the upper 24 bits with zeros. A `Bool` becomes `0` for `false` or `1` for `true`.
+
 ### Explicit casts
 
 Ember checks each `as` independently. Only the following direct conversions are available.
 
 | Source | Allowed destinations |
 | --- | --- |
-| `Bool` | `Uint`, `Int`, `Byte` |
-| `Byte` | `Uint`, `Int`, `Char`, `Bool` |
+| `Bool` | `Uint`, `Int`, `Byte`, `Word` |
+| `Byte` | `Uint`, `Int`, `Char`, `Bool`, `Word` |
 | `Char` | `Byte`, `Uint`, `Int` |
 | `Int` | `Uint`, `Word`, `Byte`, `Char`, `Bool` |
 | `Uint` | `Int`, `Word`, `Byte`, `Char`, `Bool`, `*T` |

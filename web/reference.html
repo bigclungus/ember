@@ -153,8 +153,8 @@ ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
             <p>Use <code>*()</code> for an opaque address. For example, a callback of type <code>(*()) -&gt; ()</code> can take <code>&amp;state as *()</code>. Cast the context back to its original pointer type before dereferencing, indexing or performing pointer arithmetic. Keep the data alive for as long as the handler can run.</p>
             <h3>Allowed casts with <code>as</code></h3>
-            <pre>Bool     → Uint, Int, Byte
-Byte     → Uint, Int, Char, Bool
+            <pre>Bool     → Uint, Int, Byte, Word
+Byte     → Uint, Int, Char, Bool, Word
 Char     → Byte, Uint, Int
 Int      → Uint, Word, Byte, Char, Bool
 Uint     → Int, Word, Byte, Char, Bool, *T
@@ -162,6 +162,7 @@ Word     → Uint, Int
 *T       → Uint, *U
 &amp;N T     → *T
 &amp;T       → *T</pre>
+            <p>When casting to <code>Word</code>, a Byte fills the low eight bits and clears the rest. A Bool becomes 0 for false or 1 for true.</p>
             <p>Each step must be explicit. Numeric addresses go through <code>Uint</code>. A pointer cast preserves the address, including any misalignment.</p>
             <p>For a character slice, use <code>src[i] as Byte</code> to convert one element or <code>src.ptr as *Byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
             <h3>Embedded EmberASM</h3>

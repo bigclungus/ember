@@ -80,7 +80,7 @@ impl Ty {
     pub fn cast(&self, to: &Ty) -> bool {
         match self.kind {
             "word" => matches!(to.kind, "uint" | "int"),
-            "uint" | "int" if to.is("word") => true,
+            "uint" | "int" | "byte" | "bool" if to.is("word") => true,
             "pointer" => matches!(to.kind, "uint" | "pointer"),
             "slice" | "array" => to.is("pointer") && self.element == to.element,
             "bool" => matches!(to.kind, "uint" | "int" | "byte"),

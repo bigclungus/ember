@@ -1085,9 +1085,36 @@ fn word_casts_emit_no_instructions() {
 }
 
 #[test]
+fn byte_and_bool_widen_to_word() {
+    let b = compile(
+        r#"
+        static enabled: Word = true as Word
+        static mask: Word = 0xFF as Byte as Word
+        fn widen(b: Byte, flag: Bool): Word = (b as Word) | ((flag as Word) << 8)
+        fn main() {
+            let out = 4000 as *Word
+            out[0] = enabled
+            out[1] = mask
+            out[2] = widen(255, false)
+            out[3] = widen(128, true)
+        }
+    "#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 255);
+    assert_eq!(cpu.memory.read(4008).unwrap(), 0xff);
+    assert_eq!(cpu.memory.read(4012).unwrap(), 0x180);
+}
+
+#[test]
 fn word_is_not_numeric() {
     for stmt in [
         "let x: Word = n",
+        "let x: Word = true",
+        "let x: Word = 255 as Byte",
         "let x: Uint = w",
         "let x: Int = w",
         "let x = w + 1",

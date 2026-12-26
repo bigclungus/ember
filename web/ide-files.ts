@@ -107,7 +107,7 @@ fn main() {
   let result = factorial(5)
   let pins = gpio()
   pins[2] = 1 // Configure pin 0 as an output
-  pins[1] = (result == 120) as Uint as Word
+  pins[1] = (result == 120) as Word
   let display = displayCells()
 
   let message = "Hello, Ember!"

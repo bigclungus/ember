@@ -752,8 +752,8 @@ test('slice coercions work in reassignment, function returns, nested types and a
 
 test('as checks each direct conversion against the directional cast matrix',()=>{
   const allowed: Record<string,string[]> = {
-    Bool: ['Uint','Int','Byte'],
-    Byte: ['Uint','Int','Char','Bool'],
+    Bool: ['Uint','Int','Byte','Word'],
+    Byte: ['Uint','Int','Char','Bool','Word'],
     Char: ['Byte','Uint','Int'],
     Int: ['Uint','Word','Byte','Char','Bool'],
     Uint: ['Int','Word','Byte','Char','Bool','*Uint','*Char'],
