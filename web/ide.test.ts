@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { browserProject, storageKey, saveLocal, availablePath, playgroundFiles } from './ide-files.js';
+import { browserProject, storageKey, saveLocal, availablePath, playgroundFiles, readFolder, projectBoard } from './ide-files.js';
 import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
 import { loadImage } from './runtime.js';
 import { cpuExports } from './cpu.js';
-import { selectBoard, starter } from './board.js';
+import { selectBoard, starter, boardPath, boardText, parseBoard, legacyBoardKey } from './board.js';
 import { instance } from './toolchain.js';
 
 function storage() {
@@ -98,6 +98,53 @@ test('playground slots and drafts stay recoverable alongside an existing workspa
   assert.equal(new Map(fresh.files).get('/slot-4-1.asm'), 'halt');
 });
 
+test('a workspace carries its own clock, devices, memory, wiring and peripheral files', async () => {
+  const board = starter();
+  board.hz = 27_000_000;
+  board.banks = [{
+    name: 'vram', base: null, system: false, bytes: 16384, latency: 2, lanes: 1, interval: 1, policy: 'priority',
+  }];
+  board.nodes = [{
+    source: '/devices/counter.ts', base: 0xe3000, bytes: 12, irq: 5, ports: { data: 'vram' },
+  }];
+  const text = boardText(board);
+  const file = (name: string, data: string) => ({
+    name, kind: 'file', getFile: async () => new File([data], name),
+  });
+  const root = {
+    async *values() {
+      yield file('board.json', text);
+      yield file('package.json', '{}');
+      yield {
+        name: 'devices', kind: 'directory',
+        async *values() {
+          yield file('board.json', 'unrelated');
+          yield file('counter.ts', '// peripheral');
+        },
+      };
+    },
+  } as unknown as FileSystemDirectoryHandle;
+  const files = await readFolder(root);
+  assert.deepEqual([...files.keys()], [boardPath, '/devices/counter.ts']);
+  const project = { ...browserProject(storage()), files: [...files] };
+  assert.deepEqual(projectBoard(project), { board, text });
+  assert.equal(boardText(parseBoard('\uFEFF' + text)), text);
+  assert.throws(() => parseBoard('{'), /Invalid board.json/);
+  assert.throws(() => parseBoard(text.replace('/devices/', '/../')), /peripheral paths/);
+});
+
+test('only legacy browser projects inherit the old browser hardware setting', () => {
+  const s = storage();
+  const previous = { ...starter(), hz: 27_000_000 };
+  s.setItem(legacyBoardKey, JSON.stringify(previous));
+  const old = browserProject(s);
+  assert.deepEqual(projectBoard(old, s).board, previous);
+  assert.deepEqual(projectBoard(old), { board: starter(), text: undefined });
+  assert.deepEqual(projectBoard({ ...old, version: 2 }, s), { board: starter(), text: undefined });
+  old.files.push([boardPath, boardText(starter())]);
+  assert.deepEqual(projectBoard(old, s).board, starter());
+});
+
 test('IDE local save checks original content and refuses collisions and unsafe paths', async () => {
   let text = 'disk';
   const root = {
@@ -117,6 +164,11 @@ test('IDE local save checks original content and refuses collisions and unsafe p
   assert.equal(text, 'disk');
   await saveLocal(root, '/main.mbr', 'disk', 'new');
   assert.equal(text, 'new');
+  await assert.rejects(saveLocal(root, '/other.json', 'new', 'bad'), /Invalid/);
+  await assert.rejects(saveLocal(root, '/sub/board.json', 'new', 'bad'), /Invalid/);
+  await assert.rejects(saveLocal(root, boardPath, 'older', 'bad'), /changed/);
+  await saveLocal(root, boardPath, 'new', boardText(starter()));
+  assert.deepEqual(parseBoard(text), starter());
 });
 
 test('IDE page, editor assets and runtime are staged locally with matching release keys', async () => {

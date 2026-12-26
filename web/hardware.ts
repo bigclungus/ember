@@ -1,6 +1,8 @@
 import {
   board,
   selectBoard,
+  boardText,
+  parseBoard,
   validate,
   starter,
   emptyBoard,
@@ -116,6 +118,8 @@ function select(label: string, choices: string[], index: number, set: (index: nu
 }
 
 interface HardwareHost {
+  save: (board: Board, demo: boolean, generated?: { path: string; text: string }) => Promise<void>;
+  local: () => boolean;
   area: HTMLElement;
   outline: HTMLElement;
   row: (icon: string, title: string, action: () => void, extra: string) => HTMLButtonElement;
@@ -200,7 +204,9 @@ export function hardware(
         message(e);
       }
     }
-    const apply = button('Apply', () => commit(), 'accent');
+    const apply = button(host?.local() ? 'Save board' : 'Apply', () => commit(), 'accent');
+    if (host) apply.title = 'Save board.json to this workspace (Ctrl+S)';
+    let saving = false;
     function check() {
       status.classList.remove('invalid');
       status.textContent = '';
@@ -231,12 +237,19 @@ export function hardware(
         message(e);
       }
     }
-    function commit(demo?: { file: string; code: string }) {
-      attempt(() => {
+    async function commit(demo?: { file: string; code: string }) {
+      if (saving) return;
+      try {
         check();
         if (apply.disabled) return;
-        // An open tab continues editing the draft after Apply.
-        selectBoard(structuredClone(draft));
+        const next = structuredClone(draft);
+        if (host) {
+          saving = dialog.inert = list.inert = true;
+          const generated = pendingCounter && nodes().includes(pendingCounter)
+            ? { path: counter, text: counterSource } : undefined;
+          await host.save(next, !!demo, generated);
+          if (!dialog.isConnected) return;
+        } else selectBoard(next);
         baseline = snapshot();
         badge();
         host?.changed(false, count(draft));
@@ -249,8 +262,12 @@ export function hardware(
           if (host) render();
         }
         onApply(demo?.code, demo?.file);
-        if (host && !demo) status.textContent = 'Applied';
-      });
+        if (host && !demo) status.textContent = 'Saved board.json';
+      } catch (e) {
+        message(e);
+      } finally {
+        saving = dialog.inert = list.inert = false;
+      }
     }
     function replace(next: Board, demo?: string) {
       draft = next;
@@ -266,8 +283,8 @@ export function hardware(
       try {
         const f = upload.files?.[0];
         if (!f) return;
-        if (f.size > 32768) throw Error('Board files must be smaller than 32 KiB.');
-        replace(validate(JSON.parse(await f.text())));
+        if (f.size > 1_000_000) throw Error('Board files must be smaller than 1 MB.');
+        replace(parseBoard(await f.text()));
         discover();
       } catch (e) {
         message(e);
@@ -280,7 +297,7 @@ export function hardware(
         const a = el('a');
         a.download = 'board.json';
         a.href = URL.createObjectURL(
-          new Blob([JSON.stringify(validate(draft), null, 2)], { type: 'application/json' }),
+          new Blob([boardText(draft)], { type: 'application/json' }),
         );
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -560,7 +577,8 @@ export function hardware(
     function files() {
       heading(
         'Board files',
-        'The IDE saves one board in this browser. JSON stores settings and connections. Workspace code stays in its own files.',
+        host ? 'Save board.json at the workspace root. Commit it with your Ember files and any TypeScript peripherals. Paths start at the workspace root.'
+          : 'This browser stores one board. Export its settings and connections as JSON.',
       );
       choice('Import JSON', 'Load a board into the editor for review.', 'folder-opened', () =>
         upload.click(),
@@ -581,7 +599,9 @@ export function hardware(
     function demos() {
       heading(
         'Examples',
-        'Load a preset to inspect it first. Running a demo applies its preset and opens a new program file.',
+        host?.local()
+          ? 'Running a demo opens a program and applies a preset. Save the board and program separately to keep them on disk.'
+          : 'Load a preset to inspect it first. Running a demo applies its preset and opens a new program file.',
       );
       function sample(title: string, text: string, next: () => Board, run: string, code: () => string) {
         const box = el('div', '', 'hw-sample');
@@ -621,7 +641,7 @@ export function hardware(
       section('Workspace example');
       choice(
         'Counter in TypeScript',
-        'Add a 10 Hz counter. Apply creates ' + counter + ' with a matching Ember program.',
+        'Add a 10 Hz counter. Saving creates ' + counter + ' with a matching Ember program.',
         'file-code',
         () => {
           const found = pendingCounter && nodes().includes(pendingCounter) ? pendingCounter : undefined;
@@ -648,7 +668,7 @@ export function hardware(
       if (!all().length) {
         panel.append(cpu());
         section('No devices or memory');
-        panel.append(el('p', 'Apply saves this empty board. Source files stay in your workspace.'));
+        panel.append(el('p', 'Save to use this empty board. Source files stay in your workspace.'));
         choice('Add hardware', 'Connect a device or allocate memory.', 'add', () => go('add'));
         choice('Browse examples', 'Start from a working board.', 'circuit-board', () => go('examples'));
         return;
@@ -775,7 +795,7 @@ export function hardware(
         ports.append(
           el(
             'p',
-            'This counter only uses registers. Apply creates ' +
+            'This counter only uses registers. Saving creates ' +
               counter +
               ' and selects a matching Ember program. Press Run to try it.',
           ),
@@ -1089,5 +1109,11 @@ export function hardware(
     discover();
     if (dialog instanceof HTMLDialogElement) dialog.showModal();
   });
-  return { dispose: () => mounted?.dispose(), save: () => mounted?.save() };
+  return {
+    dispose: () => {
+      mounted?.dispose();
+      badge();
+    },
+    save: () => mounted?.save(),
+  };
 }

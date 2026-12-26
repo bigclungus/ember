@@ -1,4 +1,4 @@
-// The selected board belongs to this browser. Source code can only use it.
+// The IDE selects a board for the current workspace. Programs can only use it.
 export const kinds = ['Keyboard', 'Display', 'GPIO', 'Timer', 'Speaker', 'RTC'] as const;
 export type Kind = (typeof kinds)[number];
 export interface Part {
@@ -35,7 +35,8 @@ export interface Board {
   parts: Part[];
 }
 export const hex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(5, '0');
-const key = 'ember.hardware.v1';
+export const legacyBoardKey = 'ember.hardware.v1';
+export const boardPath = '/board.json';
 export const wired = (k: Kind) => k !== 'Speaker' && k !== 'Display';
 export function size(p: Part) {
   return p.kind === 'Display'
@@ -140,7 +141,8 @@ export function validate(b: Board) {
   for (const n of nodes) {
     if (
       typeof n.source !== 'string' ||
-      (n.source !== 'Text720' && !/^\/[^\\]*\.ts$/i.test(n.source)) ||
+      (n.source !== 'Text720' && (!/^\/[^\\\0]+\.ts$/i.test(n.source) ||
+        n.source.slice(1).split('/').some(part => !part || part === '.' || part === '..'))) ||
       !n.ports ||
       typeof n.ports !== 'object' ||
       Object.values(n.ports).some((v) => !names.has(v))
@@ -165,11 +167,22 @@ export function validate(b: Board) {
   }
   return b;
 }
+// Board paths use the same leading slash as the workspace file map.
+export function parseBoard(text: string): Board {
+  try {
+    return validate(JSON.parse(text.replace(/^\uFEFF/, '')));
+  } catch (error) {
+    throw Error('Invalid board.json. ' + (error instanceof Error ? error.message : String(error)));
+  }
+}
+export function boardText(value: Board): string {
+  return JSON.stringify(validate(value), null, 2) + '\n';
+}
 function restore(): Board | undefined {
   // Only the IDE owns the default board. Workers and headless callers supply their own.
   if (typeof window === 'undefined') return undefined;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = window.localStorage.getItem(legacyBoardKey);
     if (raw) return validate(JSON.parse(raw));
   } catch {
     // Storage can be unavailable in private browsing.
@@ -177,9 +190,13 @@ function restore(): Board | undefined {
   return starter();
 }
 export let board = restore();
+// Folder changes must not modify the browser workspace or the legacy playground.
+export function activateBoard(next: Board) {
+  board = validate(next);
+}
 export function selectBoard(next?: Board) {
-  if (next) localStorage.setItem(key, JSON.stringify(validate(next)));
-  else localStorage.removeItem(key);
+  if (next) localStorage.setItem(legacyBoardKey, boardText(next));
+  else localStorage.removeItem(legacyBoardKey);
   board = next;
 }
 export function checkLayout(b: Board, top: number, stack: number, bytes: number) {

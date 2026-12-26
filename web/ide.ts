@@ -5,6 +5,8 @@ import type * as M from 'monaco-editor';
 import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
   browserProject,
+  projectBoard,
+  checkLocal,
   primaryEntry,
   availablePath,
   playgroundFiles,
@@ -25,7 +27,7 @@ import { valueView } from './value.js';
 import { instance } from './toolchain.js';
 import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
 import { Libraries, libraryName } from './github.js';
-import {board} from './board.js';
+import { activateBoard, board, boardPath, boardText, parseBoard, type Board } from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
 import { loadImage, instructionStatus } from './runtime.js';
@@ -123,6 +125,8 @@ const hasProjectFiles = () => [...files.keys()].some(writable);
 const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
 let folder: FileSystemDirectoryHandle | undefined;
+let boardFile: string | undefined;
+let savingBoard = false;
 let addressMode = false;
 let boardOpen = false, boardSelected = false, boardDirty = false;
 const deviceCount = () => (board?.parts.length ?? 0) + (board?.nodes?.length ?? 0);
@@ -201,6 +205,21 @@ function modelFor(path: string, text: string) {
   paintPoints(path);
   return model;
 }
+function writeBrowserWorkspace(hardware: string | undefined, generated?: { path: string; text: string }) {
+  if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
+  const project: Project = {
+    version: 2,
+    entry,
+    files: [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]),
+    active: writable(active) ? active : entry,
+    tabs: tabs.filter(writable),
+    breakpoints: [...bp].filter(([p]) => writable(p)),
+  };
+  if (generated) project.files.push([generated.path, generated.text]);
+  if (hardware !== undefined) project.files.push([boardPath, hardware]);
+  localStorage.setItem(storageKey, JSON.stringify(project));
+}
+
 function persist() {
   if (updating) return;
   if (folder) {
@@ -209,15 +228,7 @@ function persist() {
     return;
   }
   try {
-    if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
-    const project: Project = {
-      entry,
-      files: [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]),
-      active: writable(active) ? active : entry,
-      tabs: tabs.filter(writable),
-      breakpoints: [...bp].filter(([p]) => writable(p)),
-    };
-    localStorage.setItem(storageKey, JSON.stringify(project));
+    writeBrowserWorkspace(boardFile);
     storeFailed = false;
   } catch (e) {
     if (!storeFailed) error(e);
@@ -227,7 +238,7 @@ function persist() {
   $('saved').classList.toggle('bad', storeFailed);
 }
 function unsaved() {
-  return !!dirty.size || storeFailed || boardDirty;
+  return !!dirty.size || storeFailed || boardDirty || savingBoard;
 }
 window.addEventListener('beforeunload', (event) => {
   if (unsaved()) {
@@ -410,6 +421,7 @@ function openBoard() {
   updateToggles();
 }
 function closeBoard() {
+  if (savingBoard) return notify('Saving board.json…');
   if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
   resetBoardTab();
   endMenu();
@@ -421,6 +433,7 @@ function resetBoardTab() {
   boardCount = deviceCount();
 }
 function show(path: string, line?: number, col = 1) {
+  if (path === boardPath) return btn('hardware').click();
   const model = files.get(path);
   if (!model) return;
   if (boardSelected) {
@@ -502,7 +515,12 @@ function installStdlib() {
   }
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
+  if (savingBoard) throw Error('Wait for board.json to finish saving.');
+  // Validate before replacing any open documents or the running board.
+  const config = projectBoard(project, dir || storageBlocked ? undefined : localStorage);
   invalidate();
+  activateBoard(config.board);
+  boardFile = config.text;
   resetBoardTab();
   endEditing();
   endMenu();
@@ -518,6 +536,8 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   editor.setModel(null);
   for (const path of [...files.keys()]) discard(path);
   originals.clear();
+  dirty.clear();
+  if (dir && boardFile !== undefined) originals.set(boardPath, boardFile);
   bp.clear();
   stdIndex.clear();
   library = new Libraries();
@@ -526,7 +546,7 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   index = [];
   for (const [path, lines] of project.breakpoints) bp.set(path, lines);
   for (const [path, text] of project.files) {
-    if (!writable(path) || files.has(path)) continue;
+    if (path === boardPath || !writable(path) || files.has(path)) continue;
     modelFor(path, text);
     if (dir) originals.set(path, text);
   }
@@ -541,7 +561,11 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
   if (first) show(files.has(project.active) && writable(project.active) ? project.active : entry || first);
-  else closeDrawers();
+  else if (boardFile !== undefined) show(boardPath);
+  else {
+    closeDrawers();
+    drawFiles();
+  }
   updating = false;
   persist();
   check();
@@ -555,7 +579,16 @@ function restore() {
     storageBlocked = true;
     project = browserProject({ getItem: () => null, setItem: () => {} });
   }
-  workspace(project);
+  try {
+    workspace(project);
+  } catch (e) {
+    // Preserve an unreadable snapshot until the user takes explicit action.
+    if (!folder) {
+      storageBlocked = true;
+      workspace({ files: [], tabs: [], breakpoints: [], active: '' });
+    }
+    error(e);
+  }
 }
 function drawFiles() {
   $('center').classList.toggle('board-view', boardSelected);
@@ -563,7 +596,10 @@ function drawFiles() {
   $('outline').parentElement!.hidden = boardSelected;
   if (!boardSelected) boardSection.open = false;
   $('hardware').classList.toggle('selected', boardSelected);
-  $('board-summary').textContent = boardDirty ? 'Modified' : boardCount + (boardCount === 1 ? ' device' : ' devices');
+  const modifiedBoard = boardDirty || dirty.has(boardPath);
+  $('board-summary').textContent = modifiedBoard
+    ? 'Modified'
+    : boardCount + (boardCount === 1 ? ' device' : ' devices');
   $('empty-workspace').hidden = !!active || boardSelected;
   $('editor').hidden = !active;
   $('file-title').textContent = boardSelected ? 'Hardware' : active ? nameOf(active) + (dirty.has(active) ? ' •' : '') : 'Workspace';
@@ -599,7 +635,7 @@ function drawFiles() {
   }
   if (boardOpen) {
     const tab = element('div', 'tab' + (boardSelected ? ' active' : ''));
-    const label = element('button', '', (boardDirty ? '● ' : '') + 'Hardware');
+    const label = element('button', '', (modifiedBoard ? '● ' : '') + 'Hardware');
     label.prepend(icon('circuit-board'));
     label.onclick = () => btn('hardware').click();
     const close = element('button', 'close');
@@ -612,7 +648,9 @@ function drawFiles() {
   }
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   let dir = '';
-  for (const p of [...files.keys()]
+  const paths = [...files.keys()];
+  if (boardFile !== undefined) paths.push(boardPath);
+  for (const p of paths
     .filter((p) => p !== generated)
     .sort(
       (a, b) =>
@@ -625,6 +663,13 @@ function drawFiles() {
     if (parent !== dir) {
       dir = parent;
       if (dir) list.append(directory(dir));
+    }
+    if (p === boardPath) {
+      const item = row('circuit-board', 'board.json', () => show(p), modifiedBoard ? '●' : '');
+      item.title = 'Open board.json in Hardware';
+      item.classList.toggle('current', boardSelected);
+      list.append(item);
+      continue;
     }
     const item = row('file', nameOf(p), () => show(p), dirty.has(p) ? '●' : !writable(p) ? 'read only' : '');
     item.title = display(p);
@@ -647,7 +692,7 @@ function drawFiles() {
   btn('file-menu').setAttribute('aria-label', boardSelected
     ? (active ? 'Return to ' + nameOf(active) : 'Close Hardware')
     : 'File tabs and assembly tools');
-  btn('save').title = boardSelected ? 'Apply hardware (Ctrl+S)' : 'Save file (Ctrl+S)';
+  btn('save').title = boardSelected ? 'Save board.json (Ctrl+S)' : 'Save file (Ctrl+S)';
   btn('save').setAttribute('aria-label', btn('save').title);
   for (const id of ['generated', 'refresh', 'target']) btn(id).disabled = empty;
   $('path').textContent =
@@ -691,7 +736,7 @@ function newPath(message: string, suggestion: string) {
 function add(path: string, text: string) {
   invalidate();
   modelFor(path, text);
-  if (folder) dirty.add(path);
+  if (folder && originals.get(path) !== text) dirty.add(path);
   if (!entry || /^\/main\.(mbr|ember)$/.test(path)) entry = primary();
   show(path);
   check();
@@ -708,6 +753,8 @@ on('copyasm', () => {
 });
 on('rename', () => {
   if (folder || !writable(active)) return;
+  if (board?.nodes?.some(n => n.source === active))
+    return notify('Remove this peripheral from Hardware and apply the change before renaming its file.');
   const path = newPath('Rename file. Update imports separately.', display(active));
   if (!path) return;
   const old = active,
@@ -719,10 +766,16 @@ on('rename', () => {
 });
 on('delete', () => {
   if (folder || !writable(active)) return;
+  if (board?.nodes?.some(n => n.source === active))
+    return notify('Remove this peripheral from Hardware and apply the change before deleting its file.');
   const last = ![...files.keys()].some(p => p !== active && writable(p));
-  const warning = last ? ' This is the last file. The workspace and chat will reset.' : '';
+  const warning = last && boardFile === undefined ? ' This is the last file. The workspace and chat will reset.' : '';
   if (!confirm('Delete ' + display(active) + ' from browser storage?' + warning)) return;
-  if (last) return startEmpty();
+  if (last) {
+    if (boardFile === undefined) return startEmpty();
+    if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
+    return workspace({ version: 2, files: [[boardPath, boardFile]], active: '', tabs: [], breakpoints: [] });
+  }
   const old = active;
   invalidate();
   discard(old);
@@ -753,7 +806,24 @@ input('upload').onchange = async () => {
   input('upload').value = '';
   try {
     const imported = await Promise.all(selected.map(async (f) => ['/' + f.name, await readText(f)] as const));
+    if (savingBoard) throw Error('Wait for board.json to finish saving.');
     for (const [path, text] of imported) {
+      if (path === boardPath) {
+        if (boardFile !== undefined || boardDirty) {
+          notify('Use Hardware → Board files → Import JSON to replace your current board.');
+          continue;
+        }
+        const next = parseBoard(text);
+        invalidate();
+        activateBoard(next);
+        boardFile = text;
+        if (folder) dirty.add(boardPath);
+        resetBoardTab();
+        drawFiles();
+        persist();
+        check();
+        continue;
+      }
       if (!supported(path) || !validPath(path) || files.has(path)) {
         notify('Skipped ' + path + ' (existing or unsupported file)');
         continue;
@@ -766,15 +836,18 @@ input('upload').onchange = async () => {
 };
 const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
 function startEmpty() {
+  if (savingBoard) return notify('Saving board.json…');
   if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
-  const empty: Project = { files: [], tabs: [], active: '', entry: '', breakpoints: [] };
+  const empty: Project = { version: 2, files: [], tabs: [], active: '', entry: '', breakpoints: [] };
   // Commit first. If storage is unavailable, keep the open workspace intact.
   localStorage.setItem(storageKey, JSON.stringify(empty));
   storageBlocked = false;
   workspace(empty);
 }
 on('new-workspace', () => {
-  const count = folder ? browserProject(localStorage).files.length : [...files.keys()].filter(writable).length;
+  const count = folder
+    ? browserProject(localStorage).files.length
+    : [...files.keys()].filter(writable).length + Number(boardFile !== undefined);
   const warning = folder
     ? 'This closes the local folder' + (dirty.size ? ' and discards unsaved edits' : '') +
       '. Files on disk stay untouched.\n\n'
@@ -808,7 +881,7 @@ on('save', async () => {
   }
   const path = active,
     model = files.get(path)!;
-  if (saving || !dirty.has(path)) return;
+  if (saving || savingBoard || !dirty.has(path)) return;
   saving = true;
   try {
     const text = content(model);
@@ -875,7 +948,7 @@ function choose(placeholder: string, list: (q: string) => Choice[]) {
 }
 on('quick', () =>
   choose('Go to file', (q) =>
-    [...files.keys()]
+    [...files.keys(), ...(boardFile === undefined ? [] : [boardPath])]
       .filter((p) => display(p).toLowerCase().includes(q))
       .map((p) => ({ label: display(p), run: () => show(p) })),
   ),
@@ -1635,6 +1708,50 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
+async function saveBoard(next: Board, demo: boolean, generated?: { path: string; text: string }) {
+  if (saving || savingBoard) throw Error('Wait for the current save to finish.');
+  const text = boardText(next);
+  const dir = folder;
+  savingBoard = true;
+  try {
+    if (!dir) {
+      writeBrowserWorkspace(text, generated);
+      storeFailed = false;
+    } else if (demo) {
+      // Running an example must never overwrite the user's files.
+      if (text === originals.get(boardPath)) dirty.delete(boardPath);
+      else dirty.add(boardPath);
+    } else {
+      const sources = new Set(next.nodes?.map(node => node.source));
+      const edits = [...sources].filter(path => dirty.has(path));
+      if (edits.length && !confirm('Save these peripherals with board.json?\n\n' + edits.join('\n')))
+        throw Error('Save cancelled. Your edits are still open.');
+      // Check for a board conflict before writing dependencies. Save the manifest last.
+      if (edits.length || generated) await checkLocal(dir, 'board.json', originals.get(boardPath));
+      for (const path of edits) {
+        const model = files.get(path)!;
+        const source = content(model);
+        await saveLocal(dir, path, originals.get(path), source);
+        originals.set(path, source);
+        if (content(model) === source) dirty.delete(path);
+      }
+      if (generated) {
+        await saveLocal(dir, generated.path, originals.get(generated.path), generated.text);
+        originals.set(generated.path, generated.text);
+      }
+      await saveLocal(dir, boardPath, originals.get(boardPath), text);
+      originals.set(boardPath, text);
+      dirty.delete(boardPath);
+    }
+    activateBoard(next);
+    boardFile = text;
+  } finally {
+    savingBoard = false;
+    if (dir) persist();
+    drawFiles();
+  }
+}
+
 boardSection.ontoggle = () => {
   if (boardSection.open && !boardSelected) btn('hardware').click();
 };
@@ -1656,6 +1773,8 @@ const hardwareTab = hardware(
   },
   path => files.get(path)?.getValue(),
   {
+    save: saveBoard,
+    local: () => !!folder,
     area: $('board-editor'),
     outline: $('board-outline'),
     row,

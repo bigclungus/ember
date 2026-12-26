@@ -1,9 +1,11 @@
+import { boardPath, boardText, legacyBoardKey, parseBoard, starter } from './board.js';
 import { readSetting } from './program-storage.js';
 
 export const isAsm = (p: string) => /\.(asm|emberasm|s)$/i.test(p);
 export const supported = (p: string) => isAsm(p) || /\.(ember|mbr|ts)$/i.test(p);
 export const storageKey = 'ember.ide.project.v1';
 export type Project = {
+  version?: 2;
   entry?: string;
   files: [string, string][];
   active: string;
@@ -11,6 +13,23 @@ export type Project = {
   breakpoints: [string, number[]][];
 };
 type BrowserStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+// The hardware document is a workspace file, but never a compiler input.
+// Only old browser snapshots inherit the previously global board setting.
+export function projectBoard(project: Project, browser?: BrowserStorage) {
+  let text = project.files.find(([path]) => path === boardPath)?.[1];
+  if (text === undefined && browser && !project.version) {
+    const old = browser.getItem(legacyBoardKey);
+    if (old) {
+      try {
+        text = boardText(parseBoard(old));
+      } catch {
+        // A corrupt legacy setting must not block access to the user's code.
+      }
+    }
+  }
+  return { text, board: text === undefined ? starter() : parseBoard(text) };
+}
 
 // Keep the originals available even if an IDE workspace already exists.
 export function playgroundFiles(storage: BrowserStorage) {
@@ -144,7 +163,7 @@ export async function readFolder(root: FileSystemDirectoryHandle) {
         continue;
       const path = prefix + '/' + item.name;
       if (item.kind === 'directory') await walk(item, path, depth + 1);
-      else if (supported(path)) {
+      else if (path === boardPath || supported(path)) {
         const f = await item.getFile();
         bytes += f.size;
         if (bytes > 8_000_000 || f.size > 1_000_000 || files.size >= 512)
@@ -164,6 +183,17 @@ export async function readText(file: File) {
 
 // Only write on a direct save. Never replace a file that appeared or changed
 // since the folder was opened, even when a new path differs only in case.
+export async function checkLocal(root: FileSystemDirectoryHandle, name: string, expected?: string) {
+  try {
+    const handle = await root.getFileHandle(name);
+    if (expected === undefined || (await readText(await handle.getFile())) !== expected)
+      throw Error(name + ' changed on disk. Download your edit before reopening the folder.');
+    return handle;
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'NotFoundError' && expected === undefined)) throw e;
+  }
+}
+
 export async function saveLocal(
   root: FileSystemDirectoryHandle,
   path: string,
@@ -173,22 +203,14 @@ export async function saveLocal(
   const parts = path.slice(1).split('/');
   if (
     !path.startsWith('/') ||
-    !supported(path) ||
+    (path !== boardPath && !supported(path)) ||
     parts.some((p) => !p || p.startsWith('.') || /[\\\0]/.test(p))
   )
     throw Error('Invalid local source path.');
   const name = parts.pop()!;
   let dir = root;
   for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: expected === undefined });
-  let handle: FileSystemFileHandle;
-  try {
-    handle = await dir.getFileHandle(name);
-    if (expected === undefined || (await readText(await handle.getFile())) !== expected)
-      throw Error('File changed on disk. Download your edit before reopening the folder.');
-  } catch (e) {
-    if (!(e instanceof DOMException && e.name === 'NotFoundError' && expected === undefined)) throw e;
-    handle = await dir.getFileHandle(name, { create: true });
-  }
+  const handle = (await checkLocal(dir, name, expected)) ?? await dir.getFileHandle(name, { create: true });
   const stream = await handle.createWritable();
   try {
     await stream.write(text);
