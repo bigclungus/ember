@@ -166,6 +166,9 @@ dialog.hw-large {
 .hw-title {
   flex-wrap: wrap;
 }
+.hw:is(dialog, #board-editor > div) {
+  container: hardware / size;
+}
 dialog.hw {
   width: min(860px, 95vw);
   height: min(650px, 91dvh);
@@ -513,6 +516,8 @@ dialog.hw::backdrop {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
       env(safe-area-inset-left);
   }
+}
+@container hardware (max-width: 700px) or (max-height: 490px) {
   .hw-body {
     display: block;
   }
@@ -610,7 +615,7 @@ dialog.hw::backdrop {
     align-items: center;
   }
 }
-@media (max-width: 365px) {
+@container hardware (max-width: 365px) {
   .hw-head button:not(.monaco-editor *) {
     padding-inline: 5px;
   }
@@ -632,7 +637,7 @@ dialog.hw::backdrop {
 .hw input {
   scroll-margin-block: 12px;
 }
-@media (max-width: 700px), (max-height: 490px) {
+@container hardware (max-width: 700px) or (max-height: 490px) {
   .hw .hw-head > i.codicon,
   .hw .hw-end i.codicon {
     display: none;
@@ -673,13 +678,6 @@ dialog.hw::backdrop {
   .hw-panel .hw-wire {
     grid-template-columns: minmax(0, 1fr) 70px minmax(0, 1fr);
   }
-  dialog.hw.hw-keyboard {
-    position: fixed;
-    top: var(--hw-top);
-    bottom: auto;
-    height: var(--hw-height);
-    margin: 0;
-  }
   .hw-keyboard .hw-head,
   .hw-keyboard .hw-mobile {
     display: none;
@@ -689,8 +687,17 @@ dialog.hw::backdrop {
     overflow: auto;
   }
 }
+@media (max-width: 700px), (max-height: 490px) {
+  dialog.hw.hw-keyboard {
+    position: fixed;
+    top: var(--hw-top);
+    bottom: auto;
+    height: var(--hw-height);
+    margin: 0;
+  }
+}
 @media (max-height: 490px) and (min-width: 600px) {
-  .hw-mobile {
+  dialog.hw .hw-mobile {
     position: absolute;
     top: 0;
     left: 205px;
@@ -704,6 +711,65 @@ dialog.hw::backdrop {
   }
 }
 
+/* In the IDE, the component list lives in Explorer. */
+#board-outline .hw-list {
+  border: 0;
+  height: 100%;
+  padding: 4px;
+}
+#board-outline .hw-tree:not(.monaco-editor *) {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+#board-editor > .hw {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+#board-editor .hw-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+#board-editor .hw-panel {
+  width: min(100%, 940px);
+  margin-inline: auto;
+}
+#board-editor .hw-head, #board-editor .hw-foot {
+  padding: 5px 10px;
+}
+#board-editor .hw-head > i, #board-editor .hw-head strong {
+  display: none;
+}
+#board-editor .hw-mobile {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+#board-editor .hw-mobile select {
+  width: 100%;
+  min-width: 0;
+  max-width: 260px;
+  flex: 1;
+}
+#board-editor .hw-head .space { flex: 0; }
+#board-editor .hw-keyboard .hw-head { display: none; }
+#board-editor .hw-status:not(.invalid) { color: var(--ok); }
+#board-editor .hw-source { color: #9ac7fe; overflow-wrap: anywhere; white-space: normal; }
+@container hardware (max-width: 540px) {
+  #board-editor .hw-head, #board-editor .hw-foot {
+    gap: 3px;
+    padding: 3px 6px;
+  }
+  #board-editor .hw-head > button[aria-label="Examples"] {
+    font-size: 0;
+    gap: 0;
+  }
+  #board-editor .hw-head button { min-width: 40px; }
+  #board-editor .hw-foot button { padding-inline: 9px; }
+  #board-editor .hw-status:not(.invalid) { display: none; }
+}
 /* Device reference shares the selected component and its draft base address. */
 .reg-nav {
   display: flex;
@@ -922,7 +988,7 @@ dialog.hw::backdrop {
   border-top: 1px solid var(--line);
   padding-top: 10px;
 }
-@media (max-width: 700px), (max-height: 490px) {
+@container hardware (max-width: 700px) or (max-height: 490px) {
   .hw .reg-nav button:not(.monaco-editor *) {
     min-height: 44px;
     padding-inline: 6px;

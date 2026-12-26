@@ -115,20 +115,35 @@ function select(label: string, choices: string[], index: number, set: (index: nu
   return s;
 }
 
+interface HardwareHost {
+  area: HTMLElement;
+  outline: HTMLElement;
+  show: () => void;
+  changed: (modified: boolean, devices: number) => void;
+  source: (path: string) => void;
+}
+
 export function hardware(
   trigger: HTMLElement,
   onApply: (demo?: string, file?: string) => void,
   paths: () => string[] = () => [],
   create?: (file: string, source: string, program: string) => void,
   source?: (p: string) => string | undefined,
+  host?: HardwareHost,
 ) {
+  let mounted: { dispose(): void; save(): void; resume(): void } | undefined;
   const badge = () => {
     trigger.title = board ? 'Hardware · ' + count(board) + ' devices' : 'Hardware';
     trigger.classList.toggle('hw-on', !!board);
   };
   badge();
   trigger.addEventListener('click', () => {
-    const dialog = el('dialog', '', 'hw'),
+    if (mounted) {
+      host!.show();
+      mounted.resume();
+      return;
+    }
+    const dialog = host ? el('div', '', 'hw') : el('dialog', '', 'hw'),
       head = el('div', '', 'hw-head'),
       foot = el('div', '', 'hw-foot'),
       body = el('div', '', 'hw-body'),
@@ -140,7 +155,7 @@ export function hardware(
     // Mobile keyboards can shrink the visual viewport without changing 100dvh.
     const viewport = window.visualViewport;
     const fit = () => {
-      if (!viewport) return;
+      if (!viewport || host?.area.hidden) return;
       const keyboard = window.innerHeight - viewport.height > 120 && viewport.scale === 1;
       dialog.classList.toggle('hw-keyboard', keyboard);
       dialog.style.setProperty('--hw-height', viewport.height + 'px');
@@ -149,14 +164,19 @@ export function hardware(
         document.activeElement?.scrollIntoView({ block: 'nearest' });
     };
     viewport?.addEventListener('resize', fit);
-    dialog.onclose = () => {
+    function dispose() {
       viewport?.removeEventListener('resize', fit);
       dialog.remove();
-    };
+      list.remove();
+      mounted = undefined;
+    }
+    if (dialog instanceof HTMLDialogElement) dialog.onclose = dispose;
     status.setAttribute('role', 'status');
     let draft = board ? structuredClone(board) : starter(),
       page: Page = 'overview';
-    const counter = availablePath(new Set(paths()), '/counter.ts');
+    const snapshot = () => JSON.stringify({ ...draft, nodes: draft.nodes ?? [], banks: draft.banks ?? [] });
+    let baseline = snapshot();
+    let counter = availablePath(new Set(paths()), '/counter.ts');
     const discovered = new Map<string, Map<string, number>>([['Text720', new Map([['vram', 14400]])]]);
     const nodes = () => (draft.nodes ??= []),
       banks = () => (draft.banks ??= []),
@@ -183,11 +203,18 @@ export function hardware(
       status.classList.remove('invalid');
       status.textContent = '';
       apply.disabled = false;
+      host?.changed(snapshot() !== baseline, count(draft));
       try {
+        if (panel.querySelector('input:invalid')) {
+          host?.changed(true, count(draft));
+          throw Error('Use a unique bank name starting with a letter.');
+        }
         validate(draft);
         for (const n of nodes()) {
           if (n === pendingCounter && n.bytes < 12)
             throw Error('The counter needs 12 bytes for three registers.');
+          if (n === pendingCounter && paths().includes(counter))
+            throw Error(counter + ' already exists. Remove this counter and add another.');
           if (n.source !== 'Text720' && n !== pendingCounter && !paths().includes(n.source))
             throw Error('Missing workspace file ' + n.source);
           for (const [key, bytes] of required(n)) {
@@ -204,12 +231,23 @@ export function hardware(
     }
     function commit(demo?: { file: string; code: string }) {
       attempt(() => {
-        selectBoard(draft);
+        check();
+        if (apply.disabled) return;
+        // An open tab continues editing the draft after Apply.
+        selectBoard(structuredClone(draft));
+        baseline = snapshot();
         badge();
-        dialog.close();
-        if (pendingCounter && nodes().includes(pendingCounter))
-          create?.(counter, counterSource, counterDemo(pendingCounter.base));
+        host?.changed(false, count(draft));
+        if (dialog instanceof HTMLDialogElement) dialog.close();
+        if (pendingCounter && nodes().includes(pendingCounter)) {
+          const base = pendingCounter.base;
+          pendingCounter = undefined;
+          create?.(counter, counterSource, counterDemo(base));
+          counter = availablePath(new Set(paths()), '/counter.ts');
+          if (host) render();
+        }
         onApply(demo?.code, demo?.file);
+        if (host && !demo) status.textContent = 'Applied';
       });
     }
     function replace(next: Board, demo?: string) {
@@ -260,31 +298,54 @@ export function hardware(
       el('span', '', 'space'),
       examples,
       tool('Board files', 'folder-opened', () => go(page === 'files' ? 'overview' : 'files')),
-      tool('Close', 'close', () => dialog.close()),
+      ...(dialog instanceof HTMLDialogElement ? [tool('Close', 'close', () => dialog.close())] : []),
     );
     const clear = button('Clear board', () => replace(emptyBoard()), 'hw-clear');
     foot.append(
       clear,
       status,
-      button('Cancel', () => dialog.close(), 'hw-cancel'),
+      button(host ? 'Revert' : 'Cancel', () => {
+        if (dialog instanceof HTMLDialogElement) return dialog.close();
+        replace(structuredClone(board ?? starter()));
+        discover();
+      }, 'hw-cancel'),
       apply,
     );
-    body.append(list, panel);
-    dialog.append(head, mobile, body, foot, upload);
-    document.body.append(dialog);
+    if (host) {
+      host.outline.append(list);
+      head.prepend(mobile);
+      examples.prepend(icon('beaker'));
+      examples.title = 'Examples';
+      examples.setAttribute('aria-label', 'Examples');
+      host.area.append(dialog);
+    } else {
+      body.append(list);
+      document.body.append(dialog);
+    }
+    body.append(panel);
+    dialog.append(head);
+    if (!host) dialog.append(mobile);
+    dialog.append(body, foot, upload);
     function go(p: Page) {
       page = p;
       render();
       panel.scrollTop = 0;
     }
+    const inspectedSources = new Map<string, string>();
     function discover() {
       for (const file of new Set(nodes().map((n) => n.source))) {
         const code = source?.(file);
-        if (!code || discovered.has(file)) continue;
+        if (file === 'Text720' || code === inspectedSources.get(file)) continue;
+        discovered.delete(file);
+        if (!code) {
+          inspectedSources.delete(file);
+          continue;
+        }
+        inspectedSources.set(file, code);
         declaredPorts(code)
           .then((ports) => {
+            if (!dialog.isConnected || inspectedSources.get(file) !== code) return;
             discovered.set(file, ports);
-            if (!dialog.isConnected) return;
             if (typeof page === 'object' && 'source' in page && page.source === file) wiring(page);
             if (page === 'overview') render();
             else check();
@@ -311,7 +372,10 @@ export function hardware(
       );
       function row(p: Page, id: string, extra = '') {
         const title = titles[pages.indexOf(p)];
-        const b = button('', () => go(p), 'hw-tree');
+        const b = button('', () => {
+          host?.show();
+          go(p);
+        }, 'hw-tree');
         b.title = title;
         b.append(icon(id), el('span', title));
         if (extra) b.append(el('small', extra));
@@ -800,10 +864,13 @@ export function hardware(
       id.oninput = () => {
         const value = id.value.trim();
         if (!/^[a-zA-Z]\w*$/.test(value) || banks().some((b) => b !== m && b.name === value)) {
+          id.setCustomValidity('Invalid bank name');
           apply.disabled = true;
+          host?.changed(true, count(draft));
           message('Use a unique bank name starting with a letter.');
           return;
         }
+        id.setCustomValidity('');
         for (const n of nodes())
           for (const [k, v] of Object.entries(n.ports)) if (v === m.name) n.ports[k] = value;
         m.name = value;
@@ -909,6 +976,11 @@ export function hardware(
           return;
         }
       }
+      if (host && 'source' in i && i !== pendingCounter && paths().includes(i.source)) {
+        const open = button('Open ' + i.source, () => host.source(i.source), 'hw-source');
+        open.prepend(icon('go-to-file'));
+        panel.append(open);
+      }
       route(i);
       panel.append(preview);
       if ('name' in i) return memory(i);
@@ -983,8 +1055,29 @@ export function hardware(
       else inspector(page);
       check();
     }
+    if (host) {
+      mounted = {
+        dispose,
+        save: () => apply.click(),
+        resume: () => {
+          fit();
+          if (!pendingCounter) counter = availablePath(new Set(paths()), '/counter.ts');
+          if (page === 'add' || page === 'examples') render();
+          if (typeof page === 'object' && 'source' in page && page !== pendingCounter &&
+              inspectedSources.get(page.source) !== source?.(page.source)) {
+            const reference = panel.querySelector('.reg-nav button:nth-child(2)')?.getAttribute('aria-pressed') === 'true';
+            panel.replaceChildren();
+            inspector(page, reference);
+          }
+          discover();
+          check();
+        },
+      };
+      host.show();
+    }
     render();
     discover();
-    dialog.showModal();
+    if (dialog instanceof HTMLDialogElement) dialog.showModal();
   });
+  return { dispose: () => mounted?.dispose(), save: () => mounted?.save() };
 }

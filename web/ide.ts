@@ -118,6 +118,9 @@ const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
 let folder: FileSystemDirectoryHandle | undefined;
 let addressMode = false;
+let boardOpen = false, boardSelected = false, boardDirty = false;
+const deviceCount = () => (board?.parts.length ?? 0) + (board?.nodes?.length ?? 0);
+let boardCount = deviceCount();
 let active = '',
   entry = '',
   tabs: string[] = [],
@@ -218,7 +221,7 @@ function persist() {
   $('saved').classList.toggle('bad', storeFailed);
 }
 function unsaved() {
-  return !!dirty.size || storeFailed;
+  return !!dirty.size || storeFailed || boardDirty;
 }
 window.addEventListener('beforeunload', (event) => {
   if (unsaved()) {
@@ -386,9 +389,37 @@ chat.register(editor);
 function primary() {
   return primaryEntry(files.keys());
 }
+function openBoard() {
+  endEditing();
+  endMenu();
+  closeDrawers();
+  if (compact.matches) {
+    closeChat();
+    $('dock').hidden = true;
+  }
+  boardOpen = boardSelected = true;
+  drawFiles();
+  updateToggles();
+}
+function closeBoard() {
+  if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
+  resetBoardTab();
+  endMenu();
+  drawFiles();
+}
+function resetBoardTab() {
+  hardwareTab.dispose();
+  boardOpen = boardSelected = boardDirty = false;
+  boardCount = deviceCount();
+}
 function show(path: string, line?: number, col = 1) {
   const model = files.get(path);
   if (!model) return;
+  if (boardSelected) {
+    boardSelected = false;
+    endMenu();
+    drawFiles();
+  }
   if (active !== path) {
     if (active && editor.getModel()) views.set(active, editor.saveViewState()!);
     if (!updating && (isAsm(path) || isAsm(active)) && session?.path !== path) invalidate();
@@ -435,7 +466,11 @@ function closeTab(path: string) {
     editor.setModel(null);
     $('cursor').textContent = '';
     liveAsm();
-  } else if (active === path) show(tabs[Math.max(at - 1, 0)]);
+  } else if (active === path) {
+    const stay = boardSelected;
+    show(tabs[Math.max(at - 1, 0)]);
+    if (stay) openBoard();
+  }
   drawFiles();
   persist();
 }
@@ -460,6 +495,7 @@ function installStdlib() {
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   invalidate();
+  resetBoardTab();
   endEditing();
   endMenu();
   chat.reset();
@@ -514,9 +550,14 @@ function restore() {
   workspace(project);
 }
 function drawFiles() {
-  $('empty-workspace').hidden = !!active;
+  $('center').classList.toggle('board-view', boardSelected);
+  $('board-editor').hidden = $('board-outline').hidden = !boardSelected;
+  $('board-entry').classList.toggle('current', boardSelected);
+  $('hardware').classList.toggle('selected', boardSelected);
+  $('board-summary').textContent = boardDirty ? 'Modified' : boardCount + (boardCount === 1 ? ' device' : ' devices');
+  $('empty-workspace').hidden = !!active || boardSelected;
   $('editor').hidden = !active;
-  $('file-title').textContent = active ? nameOf(active) + (dirty.has(active) ? ' •' : '') : 'Workspace';
+  $('file-title').textContent = boardSelected ? 'Hardware' : active ? nameOf(active) + (dirty.has(active) ? ' •' : '') : 'Workspace';
   const tree = $('files'),
     bar = $('tabs');
   const dependencies = $('dependency-files');
@@ -531,7 +572,7 @@ function drawFiles() {
     return i;
   };
   for (const p of tabs) {
-    const tab = element('div', 'tab' + (p === active ? ' active' : ''));
+    const tab = element('div', 'tab' + (!boardSelected && p === active ? ' active' : ''));
     const item = element('button', '', (dirty.has(p) ? '● ' : '') + nameOf(p));
     item.title = display(p);
     item.onclick = () => show(p);
@@ -546,6 +587,19 @@ function drawFiles() {
     tab.onauxclick = (e) => {
       if (e.button === 1) closeTab(p);
     };
+  }
+  if (boardOpen) {
+    const tab = element('div', 'tab' + (boardSelected ? ' active' : ''));
+    const label = element('button', '', (boardDirty ? '● ' : '') + 'Hardware');
+    label.prepend(icon('circuit-board'));
+    label.onclick = () => btn('hardware').click();
+    const close = element('button', 'close');
+    close.title = 'Close Hardware';
+    close.setAttribute('aria-label', close.title);
+    close.append(icon('close'));
+    close.onclick = closeBoard;
+    tab.append(label, close);
+    bar.append(tab);
   }
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   let dir = '';
@@ -570,7 +624,7 @@ function drawFiles() {
     const item = row('file', nameOf(p), () => show(p), dirty.has(p) ? '●' : !writable(p) ? 'read only' : '');
     item.title = display(p);
     item.firstChild!.replaceWith(fileIcon(p));
-    item.classList.toggle('current', p === active);
+    item.classList.toggle('current', !boardSelected && p === active);
     item.classList.toggle(
       'bad',
       m.editor.getModelMarkers({ resource: files.get(p)!.uri, owner: 'ember', take: 1 }).length > 0,
@@ -582,20 +636,27 @@ function drawFiles() {
   if (!tree.childElementCount) tree.append(element('div', 'muted', 'No files'));
   tree.scrollTop = scroll;
   dependencies.scrollTop = dependencyScroll;
-  for (const id of ['download', 'save', 'breakpoint', 'undo', 'redo', 'split', 'source-link', 'file-menu', 'edit-definition'])
-    btn(id).disabled = !active;
+  for (const id of ['download', 'breakpoint', 'undo', 'redo', 'split', 'source-link', 'edit-definition'])
+    btn(id).disabled = !active || boardSelected;
+  btn('save').disabled = btn('file-menu').disabled = !active && !boardSelected;
+  btn('file-menu').setAttribute('aria-label', boardSelected
+    ? (active ? 'Return to ' + nameOf(active) : 'Close Hardware')
+    : 'File tabs and assembly tools');
+  btn('save').title = boardSelected ? 'Apply hardware (Ctrl+S)' : 'Save file (Ctrl+S)';
+  btn('save').setAttribute('aria-label', btn('save').title);
   for (const id of ['generated', 'refresh', 'target']) btn(id).disabled = empty;
   $('path').textContent =
     active ? display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '') : '';
-  $('language').textContent = !active ? '' : isPeripheral(active) ? 'TypeScript' : asmFile(active) ? 'EmberASM' : 'Ember';
+  $('language').textContent = boardSelected ? 'Hardware' : !active ? '' :
+    isPeripheral(active) ? 'TypeScript' : asmFile(active) ? 'EmberASM' : 'Ember';
+  $('cursor').hidden = boardSelected;
   $('copyasm').hidden = active !== generated;
   $('addresses').hidden = !asmFile(active);
   $('source-link').hidden = !active || isAsm(active);
   $('source-link').textContent = active === generated ? 'Go to source' : 'EmberASM';
-  btn('rename').disabled = !writable(active);
-  btn('delete').disabled = !writable(active);
+  btn('rename').disabled = btn('delete').disabled = boardSelected || !writable(active);
   $('target').textContent = empty ? '' : 'Entry · ' + display(isAsm(active) ? active : entry || active);
-  document.title = active ? nameOf(active) + ' · Ember IDE' : 'Ember IDE';
+  document.title = boardSelected ? 'Hardware · Ember IDE' : active ? nameOf(active) + ' · Ember IDE' : 'Ember IDE';
   const outline = $('outline');
   outline.replaceChildren();
   for (const s of index.filter((s) => s.model === files.get(active) && s.kind !== 'let' && !s.declName))
@@ -700,6 +761,7 @@ input('upload').onchange = async () => {
 };
 const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
 function startEmpty() {
+  if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
   const empty: Project = { files: [], tabs: [], active: '', entry: '', breakpoints: [] };
   // Commit first. If storage is unavailable, keep the open workspace intact.
   localStorage.setItem(storageKey, JSON.stringify(empty));
@@ -729,6 +791,7 @@ on('browser', () => {
 });
 let saving = false;
 on('save', async () => {
+  if (boardSelected) return hardwareTab.save();
   if (!writable(active)) {
     btn('download').click();
     return;
@@ -1498,11 +1561,12 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
-hardware(
+on('board-entry', () => btn('hardware').click());
+const hardwareTab = hardware(
   $('hardware'),
   (demo, file) => {
     invalidate();
-    if (!demo || !file) return check(true);
+    if (!demo || !file) return check();
     const path = availablePath(files, file);
     if (!isAsm(path)) entry = path;
     add(path, demo);
@@ -1515,6 +1579,18 @@ hardware(
     add(path, text);
   },
   path => files.get(path)?.getValue(),
+  {
+    area: $('board-editor'),
+    outline: $('board-outline'),
+    show: openBoard,
+    source: show,
+    changed: (modified, count) => {
+      if (boardDirty === modified && boardCount === count) return;
+      boardDirty = modified;
+      boardCount = count;
+      drawFiles();
+    },
+  },
 );
 on('run', () => start(true));
 on('debug', () => start(false));
@@ -1566,6 +1642,7 @@ function endEditing() {
   if (editor.hasTextFocus()) (document.activeElement as HTMLElement)?.blur();
 }
 on('file-menu', () => {
+  if (boardSelected) return active ? show(active) : closeBoard();
   closeDrawers();
   const open = document.body.classList.toggle('file-tools');
   $('file-menu').setAttribute('aria-expanded', String(open));

@@ -313,6 +313,49 @@ details[open] > summary:before {
     display: none;
   }
 }
+/* Hardware shares the document strip and dock, with its outline in Explorer. */
+#board-entry {
+  flex: none;
+  min-height: 34px;
+  border-top: 1px solid var(--line);
+}
+#board-entry i, #tabs .codicon-circuit-board {
+  color: #76ddba;
+}
+#board-outline {
+  flex: 2;
+  min-height: 165px;
+  overflow: auto;
+}
+#board-outline:not([hidden]) ~ details:has(#outline),
+#center.board-view :is(#editors, #crumb) {
+  display: none;
+}
+#center.board-view {
+  grid-template-rows: 38px minmax(0, 1fr) auto auto;
+}
+#board-editor {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+@media (max-width: 920px) {
+  #center.board-view {
+    grid-template-rows: 40px minmax(0, 1fr) auto auto;
+  }
+  #center.board-view #tabs {
+    display: flex;
+  }
+  #board-entry {
+    min-height: 42px;
+  }
+  body:has(#board-editor:not([hidden]) .hw-keyboard) #center.board-view {
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+  body:has(#board-editor:not([hidden]) .hw-keyboard) :is(#center.board-view #tabs, #dock) {
+    display: none;
+  }
+}
 #center:has(#empty-workspace:not([hidden])) {
   grid-template-rows: minmax(0, 1fr) auto auto;
 }
@@ -1948,7 +1991,7 @@ dialog::backdrop {
   #file-menu[aria-expanded='true'] i {
     transform: rotate(180deg);
   }
-  body:not(.file-tools) #center {
+  body:not(.file-tools) #center:where(:not(.board-view)) {
     grid-template-rows: minmax(0, 1fr) auto auto;
   }
   body:not(.file-tools) :is(#tabs, #crumb, footer) {
