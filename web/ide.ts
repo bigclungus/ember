@@ -20,6 +20,9 @@ import { valueView } from './value.js';
 import { instance } from './toolchain.js';
 import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
 import { Libraries, libraryName } from './github.js';
+import {board} from './board.js';
+import {hardware} from './hardware.js';
+import {silence,mountBoard} from './peripherals.js';
 import { mountDevices, loadImage, localRows, instructionStatus } from './runtime.js';
 import type { Tree } from './language.js';
 
@@ -1284,6 +1287,7 @@ function refresh() {
   controls();
 }
 function stop() {
+  silence();
   tick++;
   session = undefined;
   running = finished = false;
@@ -1318,7 +1322,8 @@ function resume(mode?: StepMode | 'instruction', first = false) {
   const token = ++tick;
   function batch() {
     if (token !== tick) return;
-    for (let i = 0; i < 2048; i++) {
+    const batchSize=board?Math.min(8192,Math.max(1,Math.floor(board.hz/60))):2048;
+    for (let i = 0; i < batchSize; i++) {
       const at = cpu.pc() >>> 0;
       if (stops.has(at) && (first || steps > start)) return pause('Breakpoint');
       if (steps > start && (single || arrived?.(at))) return pause('Paused');
@@ -1335,7 +1340,7 @@ function resume(mode?: StepMode | 'instruction', first = false) {
       }
     }
     refresh();
-    window.setTimeout(batch, 12);
+    window.setTimeout(batch, board?1000*batchSize/board.hz:12);
   }
   batch();
 }
@@ -1360,8 +1365,8 @@ function start(run: boolean, reset = false) {
   s.addresses.forEach((range, line) => {
     if (range) for (let pc = range.start; pc <= range.end; pc += 4) asmLines.set(pc, line + 1);
   });
-  refreshDevices = mountDevices($('devices'), cpu, s.program.devices, refresh);
-  if (!s.program.devices.length) $('devices').textContent = 'No I/O devices declared.';
+  $('devices').classList.toggle('hw-widgets',!!board);
+  refreshDevices = board?mountBoard($('devices'),cpu,board,refresh,()=>running):mountDevices($('devices'), cpu, s.program.devices, refresh);
   updateStops();
   closeDrawers();
   closeChat();
@@ -1372,7 +1377,7 @@ function start(run: boolean, reset = false) {
     resume(undefined, true);
     if (
       compact.matches &&
-      s.program.devices.length &&
+      (s.program.devices.length || board?.parts.length) &&
       (running || (finished && !$('status').classList.contains('bad')))
     ) {
       $('inspector').hidden = false;
@@ -1380,6 +1385,15 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
+hardware($('hardware'),demo=>{
+  invalidate();
+  if(demo){
+    let path='/keyboard.asm',i=1;
+    while(files.has(path))path='/keyboard-'+(++i)+'.asm';
+    add(path,demo);
+    start(true);
+  }else check(true);
+});
 on('run', () => start(true));
 on('debug', () => start(false));
 on('reset', () => start(false, true));

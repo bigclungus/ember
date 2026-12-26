@@ -1,3 +1,6 @@
+import {board} from './board.js';
+import {hardware} from './hardware.js';
+import {silence,mountBoard} from './peripherals.js';
 import { studio } from './studio.js';
 import { mountDevices, loadImage, instructionStatus } from './runtime.js';
 import { type Build } from './compiler.js';
@@ -116,7 +119,9 @@ function render(message: string) {
 }
 
 function buildDevices() {
-  refreshDevices = mountDevices($('devices'),cpu,devices,()=>render(status.textContent));
+  silence();
+  $('devices').classList.toggle('hw-widgets',!!board);
+  refreshDevices = board?mountBoard($('devices'),cpu,board,()=>render(status.textContent),()=>running):mountDevices($('devices'),cpu,devices,()=>render(status.textContent));
 }
 
 function loadProgram(text = editor.value, build?: Build, autoRun = false, show = true, reset = false) {
@@ -149,7 +154,9 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
     loaded = false;
     inspector?.load();
     devices = [];
-    buildDevices();
+    refreshDevices=[];
+    silence();
+    $('devices').replaceChildren();
     render(error instanceof Error ? error.message : String(error));
   }
 }
@@ -257,7 +264,8 @@ function execute(mode?: StepMode) {
   function batch() {
     if (!running || session !== runId) return;
     let message = '';
-    for (let i=0;i<256;i++) {
+    const batchSize=board?Math.min(4096,Math.max(1,Math.floor(board.hz/60))):256;
+    for (let i=0;i<batchSize;i++) {
       const pc = cpu.pc()>>>0;
       if (steps && ui?.breaks.has(pc)) { message = 'Breakpoint at ' + pc + '.'; break; }
       if (arrived && steps && (arrived(pc) || steps >= 10000)) {
@@ -268,7 +276,7 @@ function execute(mode?: StepMode) {
       message = executeOne();
       steps++;
       if (!ready || (cpu.pc()>>>0) >= length) break;
-      if (i===255) { render('Running…'); setTimeout(batch,0); return; }
+      if (i===batchSize-1) { render('Running…'); setTimeout(batch,board?1000*batchSize/board.hz:0); return; }
     }
     running = false;
     render(message);
@@ -282,6 +290,16 @@ $('step-out').addEventListener('click', () => execute('out'));
 
 try {
   cpu = cpuExports(instance);
+  hardware($('hardware'),demo=>{
+    running=false;runId++;silence();refreshDevices=[];snapshot=undefined;ready=false;
+    ui?.rebuild();
+    if(demo)loadProgram(demo,undefined,true);
+    else {
+      const build=ui?.sourceBuild();
+      if(!$('source-work').hidden && build?.assembly)loadProgram(build.assembly,build,false,false);
+      else loadProgram(editor.value,undefined,false,false);
+    }
+  });
   inspector = createDebugger(cpu);
   if (document.getElementById('source')) {
     ui = studio(cpu,loadProgram,() => inspector?.refresh());

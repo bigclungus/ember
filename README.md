@@ -498,7 +498,7 @@ Inline inputs are single-word scalars or pointers. Ember evaluates them left to 
 
 Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Declare I/O in Ember. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
 
-An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
+An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. A raw CALL can also name a standalone Ember function in the same module or at the root. Local labels take precedence. For interrupt entry preserve all registers your handler and callees may change and use `iret` to restore flags and PC. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
 
 ### Calling convention
 
@@ -508,6 +508,75 @@ The first three argument words travel in A, B and C. After the normal Ember prol
 **Debugger** holds a snapshot independent of subsequent edits. Click an executable listing row to toggle a breakpoint at its first instruction. **Step** executes an instruction. **Step line** steps over calls on the current line. **Step into line** follows calls into Ember or raw assembly functions. **Step out** runs until the current call returns to its caller. All three pause at breakpoints, stops, faults or after 10,000 instructions. In a compiled run, **Locals** walks active frames using F. Hover underlined variable references to see live values. During frame setup or teardown and at interrupt boundaries a complete call chain may be unavailable.
 
 The Ember project, EmberASM draft and pane split persist locally. Ember reads previous drafts, slots and display preferences on the same browser and origin. Symbols, source mappings and breakpoints live in the current session. Editing a transferred listing removes its source mapping for future runs. Loading that listing as plain assembly still supports instruction stepping, labels and memory inspection.
+
+## Board hardware
+
+Open **Hardware** in the playground header or the circuit board icon in the IDE. Choose **Starter preset** and **Apply** for a keyboard, display, GPIO bank, timer, square wave speaker and RTC. **Run starter ASM demo** loads a self-contained example with that preset. Click the keyboard, then type letters. Esc releases focus. The IDE creates a fresh assembly file. The playground runs the demo in the debugger and leaves your editor intact.
+
+Edit addresses and optional IRQ numbers, add or remove devices, then apply to rebuild with that layout. Export and import a board as JSON to share it. The selection persists across visits in this browser. **Source devices** restores the original playground behavior for existing programs with `io` or `@io`. A board owns its devices and rejects those declarations. Importing a driver cannot change a board.
+
+The default board reserves the area from `0xE0000` up to the stack (or the end of memory without a stack). The board compiler stops the Ember heap at the start of that region. For smaller memory layouts move the I/O start and devices below the stack. Device registers take aligned, 32-bit word accesses. Byte transfers, unconnected addresses in that region and writes to read-only registers fault. Inspecting a register in the debugger does not consume a queued key. Address offsets below count bytes.
+
+| Starter device | Base | IRQ | Registers |
+| --- | --- | --- | --- |
+| Keyboard | `0xE0000` | 1 | Read +0 to pop an event, +4 for status (bit 0 available, bit 1 overflow), +12 for queued count. +8 control bit 0 enables the IRQ, bit 1 clears overflow and bit 2 discards queued events. Full queues drop the incoming event. |
+| Display | `0xE1000` | | +0 columns and +4 rows, +8 cursor index, +12 bit 0 shows cursor, +16 cell 0 then one word per cell in row order. Low byte ASCII, next two bytes RGB332 foreground and background (0 selects the default), bit 24 inverse, bit 25 underline. |
+| GPIO | `0xE2000` | 2 | 32 pins. +0 levels, +4 output latch, +8 direction (0 switch, 1 lamp), +12 IRQ mask, +16 pending bits, +20 rising and +24 falling masks. Write ones to pending to acknowledge. |
+| Timer | `0xE2100` | 3 | +0 and +4 ticks low and high, +8 interval, +12 control (bits 0 run, 1 repeat, 2 IRQ), +16 pending. Write 1 to pending to acknowledge. Set interval before enabling. Missed periods coalesce. |
+| Speaker | `0xE2200` | | +0 frequency in Hz (initially 440), +4 bit 0 gate. Click **Enable audio** in the debugger. Output is muted when execution pauses or stops. |
+| RTC | `0xE2300` | 4 | +0 and +4 Unix seconds low and high. +8 and +12 absolute alarm, +16 bit 0 arms, +20 pending. Write 1 to pending to disarm. Tracks browser time at refresh, with guest writes adjusting only this instance. |
+
+Timers follow virtual time, one tick of the board clock per CPU step, including interrupt entry. Pausing freezes that clock. The starter runs at 50,000 virtual steps per second with a 1,000 Hz timer. Host speed and browser scheduling affect how fast the simulation runs. The RTC samples wall time separately.
+
+### Keyboard driver
+
+Read DATA once per event. Bits 0 through 7 contain a USB keyboard usage ID. A through Z are 4 through 29, 1 through 0 are 30 through 39, Enter is 40, Backspace 42, Tab 43, Space 44 and right, left, down, up are 79 through 82. Bit 8 marks release. Bits 9 through 13 mark Shift, Ctrl, Alt, Meta and repeat. The keyboard keeps its interrupt pending while the queue has data. The browser supplies physical key codes where available. Software keyboards synthesize press and release for a limited set of text input.
+
+Hardware IRQs and INT share the same writable vector words. IRQ n reads the word at `4 + 4 * n`. The lowest enabled pending line wins. Use a stack and enable interrupts after installing handlers. The Ember web board build leaves all 256 entries zeroed after a jump at address 0. A driver installs its own raw entry point with a function pointer store. Raw handlers must preserve the registers they use and exit with IRET. Ordinary functions return with RET and can be called by the raw handler.
+
+```ember
+asm fn keyIRQ() {
+    @asm:push a, b, c, d, e, f
+    call onKey
+    @asm:pop f, e, d, c, b, a
+    iret
+}
+
+fn onKey() {
+    let event = *(0xE0000 as *Uint)
+    let key = event & 255
+    if (event & 256) == 0 && key >= 4 && key <= 29 {
+        *(0xE1010 as *Uint) = 65 + key - 4
+    }
+}
+
+fn main() {
+    *(8 as *() -> ()) = keyIRQ
+    *(0xE0008 as *Uint) = 1
+    asm { enableint }
+    loop {}
+}
+```
+
+For EmberASM, lay out the table yourself. This example installs IRQ 1 at runtime, then reads one event per interrupt.
+
+```asm
+jmp start
+@asm:data 0, 0
+start:
+  mov a, keyIRQ
+  mov [8], a
+  mov a, 1
+  mov [0xE0008], a
+  enableint
+wait: jmp wait
+keyIRQ:
+  push a
+  mov a, [0xE0000]
+  pop a
+  iret
+```
+
 
 ### Software interrupts
 
@@ -525,13 +594,15 @@ increment:
   iret
 ```
 
-A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers choose which general registers to preserve. There is no privilege transition or built-in syscall ABI. Use an EmberASM image for this layout. The Ember compiler's ordinary startup code does not install a vector table.
+A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers choose which general registers to preserve. There is no privilege transition or built-in syscall ABI. The Ember board build reserves the table. Bare EmberASM images supply their own entries.
 
 ### Planned work
 
 1. Park EmberCPU until an interrupt wakes it.
 
 ### Backlog
+
+- Build a drag-and-drop physical board editor with basic physics and snap-in slots for components. Explore Bevy and WebAssembly.
 
 - Revisit `io` devices now that Ember has outgrown the original device model.
 - Explore automatic freeing of locals.

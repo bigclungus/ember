@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::collections::BTreeMap;
 
+mod board;
+pub use board::Board;
 mod instructions;
 pub use instructions::*;
 
@@ -38,6 +40,7 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     chunks: Pages,
+    pub board: Option<Board>,
     layout: Layout,
     devices: BTreeMap<Word, Device>,
     text: BTreeMap<Word, Option<u8>>,
@@ -55,11 +58,20 @@ pub struct MemoryAccessError {
 }
 
 impl Memory {
+    fn mmio(&self,address:Word)->bool { self.board.as_ref().is_some_and(|b|b.contains(address)) }
+    pub fn inspect(&self,a:Word)->Result<Word,MemoryAccessError>{
+        if self.mmio(a) {return self.board.as_ref().unwrap().peek(a)}
+        self.read(a)
+    }
+    pub fn load(&mut self,a:Word)->Result<Word,MemoryAccessError>{
+        if self.mmio(a) {return self.board.as_mut().unwrap().read(a)}
+        self.read(a)
+    }
     pub fn top(&self) -> Word { self.layout.top }
     pub fn stack_bottom(&self) -> Word { self.layout.bottom }
     fn location(&self, address: Word) -> Result<(usize, usize), MemoryAccessError> {
         let index = (address / 4) as usize;
-        if address >= self.top() {
+        if address >= self.top() || self.mmio(address) {
             return Err(MemoryAccessError { address });
         }
         Ok((index / WORDS_PER_CHUNK, index % WORDS_PER_CHUNK))
@@ -129,6 +141,7 @@ impl Memory {
     }
 
     pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
+        if self.mmio(address) { return self.board.as_mut().unwrap().write(address,value); }
         let (chunk, offset) = self.aligned_ram(address)?;
         self.set_word(chunk, offset, value);
         Ok(())
@@ -220,6 +233,10 @@ impl Cpu {
     /// Enter one pending interrupt atomically, before fetching the next instruction.
     pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
         if self.halted || self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
+        if let Some(n) = self.memory.board.as_ref().and_then(Board::pending) {
+            *self = self.vector_interrupt(n,self.pc)?;
+            return Ok(true)
+        }
         let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
         let mut next = self.enter_interrupt(handler, self.pc)?;
         next.memory.pending_switches.remove(&address);
@@ -227,6 +244,15 @@ impl Cpu {
         Ok(true)
     }
 
+    fn vector_interrupt(&self,n:u8,resume:Word)->Result<Self,InstructionExecutionError> {
+        let invalid = |_| InstructionExecutionError::InvalidVector(n);
+        let target = self.memory.read(4 + Word::from(n) * 4).map_err(invalid)?;
+        if target==0 || target & 3 != 0 || target >= self.memory.stack_bottom() {
+            return Err(InstructionExecutionError::InvalidVector(n));
+        }
+        self.memory.read(target).map_err(invalid)?;
+        self.enter_interrupt(target,resume)
+    }
     fn enter_interrupt(&self, handler: Word, resume: Word) -> Result<Self, InstructionExecutionError> {
         if self.in_interrupt { return Err(InstructionExecutionError::NestedInterrupt); }
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }

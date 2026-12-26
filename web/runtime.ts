@@ -137,12 +137,20 @@ export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[]
   return refreshDevices;
 }
 
+import {board,kinds,checkLayout} from './board.js';
 export function loadImage(cpu: Cpu, assembled: Program, build?: Build) {
   const { words } = assembled;
+  if(board)checkLayout(board,assembled.memoryBytes,assembled.stackEnabled?assembled.stackBytes:0,words.length*4,!!assembled.devices.length);
   if (!cpu.configure(assembled.memoryBytes, assembled.stackBytes)) throw Error("Invalid target memory layout.");
   if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
   for (const word of words) {
     if (!cpu.append(word)) throw new Error('Could not load program into memory.');
+  }
+  if(board){
+    if(!cpu.board_init(board.base,board.hz,Math.floor(Date.now()/1000)))throw Error('Cannot reserve board I/O.');
+    for(const p of board.parts){
+      if(!cpu.board_attach(kinds.indexOf(p.kind)+1,p.base,p.irq,p.x,p.y))throw Error('Cannot connect '+p.kind);
+    }
   }
   for (const device of assembled.devices) {
     for (let i = 0; i < (device.width || 1); i++) {
@@ -175,12 +183,12 @@ export function instructionStatus(result: number, cpu: Cpu, length: number, buil
     return 'Invalid instruction in memory.';
   }
   if (result === 3) {
-    return 'Memory access fault (out of range or invalid device access).';
+    return board?'Memory access fault. Check board addresses, word width and register permissions.':'Memory access fault (out of range or invalid device access).';
   }
   if (result === 10) {
     return 'Division by zero. EmberCPU state unchanged.';
   }
-  if (result === 14) return 'Invalid software interrupt vector. Check the handler address at 4 + 4 × n.';
+  if (result === 14) return 'Invalid interrupt vector. Check the handler address at 4 + 4 × n.';
   if (result === 15) return 'Cannot invoke INT inside an interrupt handler.';
   if (result === 11) {
     return 'IRET outside an interrupt handler.';

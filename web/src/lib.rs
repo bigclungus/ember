@@ -38,6 +38,14 @@ impl Session {
         if self.cpu.halted { return 12; }
         if self.cpu.pc & 3 != 0 { return 13; }
         if self.cpu.pc as usize >= self.length { return 0; }
+        if let Some(board)=&mut self.cpu.memory.board {
+            board.tick();
+            if !self.cpu.in_interrupt && self.cpu.s & ember_cpu::INTERRUPT_FLAG != 0 {
+                if let Some(n)=board.pending() {
+                    if self.cpu.memory.read(4+4*n as u32).map_or(true,|addr|addr as usize>=self.length){return 14;}
+                }
+            }
+        }
         match self.cpu.service_interrupt() {
             Ok(true) => {
                 self.caller_sp.push(self.cpu.sp + 8);
@@ -146,12 +154,40 @@ pub extern "C" fn take_write() -> i32 {
 }
 // The UI validates addresses before calling this; invalid addresses read as zero.
 #[unsafe(no_mangle)]
-pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
+pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.inspect(address).unwrap_or(0)) }
 #[unsafe(no_mangle)]
 pub extern "C" fn memory_byte(address: Word) -> Word {
-    SESSION.with(|s| s.borrow().cpu.memory.read_byte(address).unwrap_or(0))
+    SESSION.with_borrow(|s|{
+        let mem=&s.cpu.memory;
+        if mem.board.as_ref().is_some_and(|b|b.contains(address)){
+            return mem.inspect(address & !3).unwrap_or(0)>>((address&3)*8)&255
+        }
+        mem.read_byte(address).unwrap_or(0)
+    })
 }
 // Devices are added only after the complete program (including gaps) has been loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn board_init(start:u32,hz:u32,epoch:u32)->u32{
+    SESSION.with_borrow_mut(|s|{
+        if (start as usize)<s.length {return 0}
+        let end=if s.cpu.stack_enabled(){s.cpu.memory.stack_bottom()}else{s.cpu.memory.top()};
+        let Some(b)=ember_cpu::Board::new(start,end,hz,epoch as u64) else{return 0};
+        s.cpu.memory.board=Some(b);
+        1
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn board_attach(kind:u32,base:u32,irq:u32,x:u32,y:u32)->u32{
+    SESSION.with_borrow_mut(|s|u32::from(s.cpu.memory.board.as_mut().is_some_and(|b|b.attach(kind,base,irq,x,y))))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn board_input(base:u32,value:u32){
+    SESSION.with_borrow_mut(|s|if let Some(b)=s.cpu.memory.board.as_mut(){b.input(base,value);})
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn board_clock(seconds:u32){
+    SESSION.with_borrow_mut(|s|if let Some(b)=s.cpu.memory.board.as_mut(){b.wall_clock(seconds as u64)})
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
     let device = match kind { 1 => Device::Lamp(false), 2 => Device::Switch(false), 3 => Device::TextOut, 4 => Device::TextIn, _ => return 0 };

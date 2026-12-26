@@ -41,6 +41,7 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
                     files.get(path).cloned()
                 }));
             }
+            if arg>1 { return json(ember_compiler::compile_board(&entry,|path|files.get(path).cloned(),arg)); }
             json(ember_compiler::compile(&entry, |path| {
                 files.get(path).cloned()
             }))

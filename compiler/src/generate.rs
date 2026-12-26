@@ -140,6 +140,14 @@ impl Generator<'_> {
         }
         let entry = self.a.entry_name();
         let main = self.a.functions[entry].node;
+        if self.b.io_base.is_some() {
+            // Reserve the 256 writable vector words at byte 4. Drivers install their own handlers.
+            let start = self.label();
+            self.emit(main, format!("jmp {start}"));
+            self.emit(main, "@asm:address 1028");
+            self.pc = 1028;
+            self.emit(main, format!("{start}:"));
+        }
         if !wrappers.is_empty() {
             self.emit(main, "enableint")
         }
@@ -1219,6 +1227,15 @@ impl Generator<'_> {
         let mut rows = vec![];
         let mut instructions = vec![];
         let mut written = Set::new();
+        let caller = if raw {
+            self.a
+                .functions
+                .iter()
+                .find(|(_, f)| self.b.nodes[f.node].last() == body)
+                .map(|(key, f)| (key.clone(), self.b.nodes[f.node].inline))
+        } else {
+            None
+        };
         for id in self.b.nodes[body].children.clone() {
             let n = self.b.nodes[id].clone();
             let mut line = tokenize(&n.text).map_err(|e| n.span.err(e))?;
@@ -1256,7 +1273,10 @@ impl Generator<'_> {
             if code(op).is_none() {
                 return Err(n.span.err(format!("Unknown instruction {op}")));
             }
-            if op == "IRET" || !raw && matches!(op, "RET" | "CALL") || diverges && op == "RET" {
+            if !raw && matches!(op, "IRET" | "RET" | "CALL")
+                || diverges && op == "RET"
+                || op == "IRET" && caller.as_ref().is_some_and(|(_, inline)| *inline)
+            {
                 return Err(n.span.err(format!("{op} is not allowed in this asm body")));
             }
             for args in sets {
@@ -1276,7 +1296,33 @@ impl Generator<'_> {
                 rows.push((id, row));
             }
         }
+        // In a raw function CALL may also name an emitted Ember function.
+        // Local labels take precedence and retain normal control-flow validation.
+        let mut external = Map::new();
         for (id, op, args) in &instructions {
+            if raw
+                && op == "CALL"
+                && args.len() == 1
+                && !labels.contains_key(&args[0].to_ascii_uppercase())
+            {
+                let owner = self.b.nodes[body].span;
+                let name = &args[0];
+                let qualified = caller
+                    .as_ref()
+                    .and_then(|(k, _)| k.rsplit_once("::"))
+                    .map(|(module, _)| format!("{module}::{name}"));
+                if let Some(f) = qualified
+                    .as_ref()
+                    .and_then(|k| self.a.functions.get(k))
+                    .or_else(|| self.a.functions.get(name))
+                {
+                    if !self.a.standalone.contains(&f.node) {
+                        return Err(owner.err("Raw CALL needs a standalone function"));
+                    }
+                    external.insert(*id, f.label.clone());
+                    continue;
+                }
+            }
             if branch(op)
                 && (args.len() != 1 || !labels.contains_key(&args[0].to_ascii_uppercase()))
             {
@@ -1292,7 +1338,7 @@ impl Generator<'_> {
             if i == instructions.len() {
                 if raw {
                     return Err(loc.err(
-                        "asm fn can fall through. End the function with ret, halt or a loop",
+                        "asm fn can fall through. End the function with ret, iret, halt or a loop",
                     ));
                 }
                 if d != 0 {
@@ -1307,7 +1353,7 @@ impl Generator<'_> {
                 continue;
             }
             let (id, op, args) = &instructions[i];
-            if op == "RET" || op == "HALT" {
+            if op == "RET" || op == "IRET" || op == "HALT" {
                 continue;
             }
             let next = if raw {
@@ -1324,14 +1370,20 @@ impl Generator<'_> {
                     .span
                     .err("Cannot pop outside this asm block"));
             }
-            if branch(op) {
+            if branch(op) && !external.contains_key(id) {
                 pending.push((labels[&args[0].to_ascii_uppercase()].1, next, *id))
             }
             if op != "JMP" {
                 pending.push((i + 1, next, *id))
             }
         }
-        for (_, row) in &mut rows {
+        for (id, row) in &mut rows {
+            if row.starts_with("call ")
+                && let Some(label) = external.get(id)
+            {
+                *row = format!("call {label}");
+                continue;
+            }
             if let Some((op, args)) = row.split_once(' ') {
                 let renamed = OPERAND.replace_all(args, |m: &regex::Captures| {
                     labels

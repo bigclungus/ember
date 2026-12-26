@@ -12,8 +12,8 @@ sed -i "s|from 'marked'|from './marked.js'|" build/web/chat-markdown.js
 # Stage only runtime files. Tests import these same compiled modules.
 mkdir -p dist
 cp node_modules/marked/LICENSE dist/marked-license.txt
-modules=(chat-markdown.js marked.js ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js syntax.js language.js compiler.js studio.js app.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
-cp deploy/start deploy/app-index.json build/deploy/server.mjs web/{index.html,style.css,ide.html,ide.css} "${modules[@]/#/build/web/}" dist/
+modules=(board.js hardware.js peripherals.js chat-markdown.js marked.js ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js syntax.js language.js compiler.js studio.js app.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
+cp deploy/start deploy/app-index.json build/deploy/server.mjs web/{index.html,style.css,ide.html,ide.css,hardware.css} "${modules[@]/#/build/web/}" dist/
 # Local Monaco AMD distribution. Only the editor, worker and font are used.
 mkdir -p dist/vs
 cp -R node_modules/monaco-editor/min/vs/{loader.js,base,editor} dist/vs/
@@ -24,4 +24,4 @@ cp node_modules/@vscode/codicons/dist/{codicon.css,codicon.ttf} dist/
 cp node_modules/@vscode/codicons/LICENSE dist/codicon-license.txt
 cp node_modules/@vscode/codicons/LICENSE-CODE dist/codicon-code-license.txt
 node build/deploy/reference.mjs
-node build/deploy/stamp.mjs dist/ide-stdlib.json dist/ide-reference.json dist/{index.html,style.css,ide.html,ide.css} "${modules[@]/#/dist/}"
+node build/deploy/stamp.mjs dist/ide-stdlib.json dist/ide-reference.json dist/{index.html,style.css,ide.html,ide.css,hardware.css} "${modules[@]/#/dist/}"

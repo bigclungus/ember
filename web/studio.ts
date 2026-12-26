@@ -593,6 +593,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
   return {
     workspaceChanged, trace, breaks,
     initial: read('workspace') ?? (read('program.draft') === null ? 'tab-code' : 'tab-reference'),
+    rebuild: update,
     sourceBuild: () => current,
     compiled: () => transferred,
     snapshot(text: string, mapping: LineAddresses, build?: Build, reset = false) {

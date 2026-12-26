@@ -149,6 +149,12 @@ impl Checker<'_> {
     }
     fn register_all(&mut self, root: Id) -> Result<()> {
         let mut addr = self.b.memory_bytes - self.b.stack_bytes;
+        if let Some(base) = self.b.io_base {
+            if base >= addr || base % 4 != 0 {
+                return Err(self.err(root,"Board I/O base must be aligned and below the stack. Check Hardware and @!memory"));
+            }
+            addr = base;
+        }
         let mut names = Set::<String>::new();
         for id in self.b.nodes[root].children.clone() {
             let n = self.b.nodes[id].clone();
@@ -195,6 +201,16 @@ impl Checker<'_> {
                     self.a.types.insert(id, n.declared);
                 }
                 _ => {
+                    if self.b.io_base.is_some() {
+                        return Err(self.err(id,"This board supplies its own devices. Remove io declarations or switch off the board in Hardware"));
+                    }
+                    if self
+                        .b
+                        .source_file(n.span)
+                        .is_some_and(|p| p.starts_with("https://"))
+                    {
+                        return Err(self.err(id, "Remote includes cannot declare IO devices"));
+                    }
                     let kind = n.annotation.as_str();
                     let width = if kind == "textout" {
                         self.b.nodes[n.x()].num()

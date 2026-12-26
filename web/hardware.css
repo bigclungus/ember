@@ -1,0 +1,313 @@
+#hardware.hw-on {
+  color: #71e5bf;
+}
+#hardware {
+  touch-action: manipulation;
+}
+.rail #hardware {
+  position: relative;
+}
+.rail #hardware.hw-on::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  background: #6bdfb5;
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+}
+dialog.hw {
+  width: min(48rem, 95vw);
+  max-width: 96vw;
+  max-height: 91dvh;
+  padding: 0;
+  margin: auto;
+  border: 1px solid #394556;
+  background: #121720;
+  color: #ebeff7;
+  border-radius: 13px;
+  box-shadow: 0 25px 80px #01040aac;
+  overflow: hidden;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  color-scheme: dark;
+}
+dialog.hw[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.hw::backdrop {
+  background: #060b14bb;
+}
+.hw-head,
+.hw-actions,
+.hw-foot,
+.hw-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.hw-head,
+.hw-foot {
+  padding: 14px 18px;
+  background: #1b2230;
+  border-bottom: 1px solid #313c4e;
+}
+.hw-head h2 {
+  color: #f1f5fc;
+  margin: 0 auto 0 0;
+  font: 650 20px/1.2 system-ui;
+  letter-spacing: -0.02em;
+}
+.hw-head h2::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 10px;
+  border-radius: 3px;
+  background: #ff9966;
+}
+.hw-foot {
+  border-top: 1px solid #313c4e;
+  border-bottom: 0;
+  justify-content: flex-end;
+}
+.hw-body {
+  padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hw-body p,
+.hw-status {
+  white-space: pre-line;
+  font: 13px/1.6 system-ui;
+  color: #b7c3d7;
+  margin: 10px 0;
+}
+.hw-status {
+  margin: 0 auto 0 0;
+  flex: 1;
+}
+.hw-status.invalid {
+  color: #ff9299;
+}
+dialog.hw button:not(.monaco-editor *),
+.hw input,
+.hw select,
+.hw-widget button:not(.monaco-editor *) {
+  border: 1px solid #3e4a5d;
+  background: #202838;
+  color: #d9e1ef;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: 500 13px/1.4 system-ui;
+  width: auto;
+  min-width: 0;
+  min-height: 34px;
+  height: auto;
+  margin: 0;
+  box-shadow: none;
+}
+dialog.hw button:not(.monaco-editor *):hover,
+.hw-widget button:not(:disabled):hover {
+  border-color: #9ab0c9;
+  background: #28364c;
+}
+dialog.hw button.hw-primary:not(.monaco-editor *) {
+  background: #ff9966;
+  border-color: #ff9966;
+  color: #171a23;
+  font-weight: 650;
+}
+dialog.hw button[aria-pressed='true']:not(.monaco-editor *) {
+  background: #183e39;
+  border-color: #358e7a;
+  color: #86f5c7;
+}
+.hw-actions {
+  align-items: end;
+}
+.hw-actions strong {
+  width: 6rem;
+  align-self: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #e6edff;
+}
+.hw-actions label {
+  display: grid;
+  font: 12px/1.5 system-ui;
+  gap: 3px;
+  color: #aebdd1;
+  min-width: 0;
+}
+.hw-actions input {
+  background: #111721;
+  width: 7.5em;
+  font: 13px/1.4 monospace;
+  box-sizing: border-box;
+}
+.hw-actions input:focus {
+  outline: 1px solid #ff9966;
+}
+.hw-actions > select {
+  margin-left: auto;
+}
+.hw-body > .hw-actions {
+  margin-bottom: 16px;
+}
+.hw-card,
+.hw-demo,
+.hw-widget {
+  border-radius: 9px;
+  background: #1a222e;
+  border: 1px solid #303c50;
+  padding: 12px;
+  margin: 9px 0 0;
+}
+.hw-card details,
+.hw-demo {
+  color: #bdc9dc;
+  padding-top: 8px;
+}
+dialog.hw summary {
+  font: 500 13px/1.6 system-ui;
+  color: #99c4fb;
+  cursor: pointer;
+  background: none;
+  margin: 0;
+  padding: 3px 0 0;
+}
+.hw-card details p {
+  font: 12px/1.7 monospace;
+}
+dialog.hw button.hw-remove:not(.monaco-editor *) {
+  margin-left: auto;
+  color: #ffa7a3;
+}
+.hw-demo pre {
+  white-space: pre;
+  padding: 10px;
+  background: #0c1219;
+  overflow: auto;
+  font: 13px/1.6 monospace;
+  color: #8be6bf;
+}
+.hw-demo button + button {
+  margin-left: 8px !important;
+}
+#devices.hw-widgets {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.hw-widget {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 235px;
+  box-sizing: border-box;
+  max-width: 100%;
+  font: 12px/1.4 monospace;
+  color: #afbed2;
+  white-space: normal;
+}
+.hw-title {
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+.hw-title strong {
+  font: 600 13px system-ui;
+  color: #edf4ff;
+}
+.hw-info {
+  margin-top: 7px;
+  font: 11px/1.5 monospace;
+  overflow-wrap: anywhere;
+}
+.hw-screen {
+  overflow: auto;
+  background: #061512;
+  border: 1px solid #33483f;
+  border-radius: 4px;
+  padding: 4px;
+}
+.hw-screen canvas {
+  display: block;
+  width: 100%;
+  min-width: var(--hw-min, 0px);
+}
+.hw-pins {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+.hw-pins button:not(.monaco-editor *) {
+  padding: 0;
+  min-height: 24px;
+  font: 11px/1 monospace;
+  border-radius: 4px;
+}
+.hw-pins button:disabled:not(.monaco-editor *) {
+  opacity: 1;
+  border-radius: 30px;
+  background: #0f151f;
+}
+.hw-pins button[aria-pressed='true']:not(.monaco-editor *) {
+  background: #ffc06c;
+  color: #241b09;
+  border-color: #ffd99b;
+}
+.hw-pins button:disabled[aria-pressed='true'] {
+  box-shadow: 0 0 8px #f59e0b66;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .hw-body,
+  .hw-foot,
+  .hw-head {
+    padding: 11px;
+  }
+  .hw-actions {
+    gap: 6px;
+  }
+  .hw-actions input,
+  .hw-actions select {
+    font-size: 16px;
+    width: 6.1em;
+    padding-inline: 6px;
+  }
+  .hw-actions strong {
+    width: 100%;
+  }
+  .hw-actions > select {
+    margin-left: 0;
+    width: auto;
+  }
+  .hw-status {
+    flex-basis: 100%;
+  }
+  dialog.hw {
+    max-height: 96dvh;
+  }
+  .hw-demo button + button {
+    margin: 6px 0 0 !important;
+  }
+  .page-header #hardware {
+    font-size: 12px;
+    padding: 0.3rem;
+  }
+  .hw-pins button:not(.monaco-editor *) {
+    min-height: 34px;
+  }
+}
+@media (max-width: 760px) {
+  .rail #hardware::after {
+    content: 'Board';
+  }
+  .rail #hardware {
+    min-width: 0;
+  }
+}

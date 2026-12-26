@@ -130,6 +130,8 @@ impl Node {
 pub struct Build {
     #[serde(skip)]
     target: Target,
+    #[serde(skip)]
+    pub io_base: Option<u32>,
     pub memory_bytes: u32,
     pub stack_bytes: u32,
     #[serde(skip)]
@@ -198,7 +200,7 @@ pub fn compile_for(
     read: impl FnMut(&str) -> Option<String>,
     target: Target,
 ) -> Build {
-    build(source, read, None, false, target)
+    build(source, read, None, false, target, None)
 }
 const PROBE: &str = "<value>";
 
@@ -210,11 +212,23 @@ pub fn compile_value(
     read: impl FnMut(&str) -> Option<String>,
     expression: &str,
 ) -> Build {
-    build(source, read, Some(expression), false, Target::default())
+    build(
+        source,
+        read,
+        Some(expression),
+        false,
+        Target::default(),
+        None,
+    )
 }
 
 pub fn check_library(source: &str, read: impl FnMut(&str) -> Option<String>) -> Build {
-    build(source, read, None, true, Target::default())
+    build(source, read, None, true, Target::default(), None)
+}
+
+/// Compile for an externally configured board, with a reserved MMIO aperture.
+pub fn compile_board(source: &str, read: impl FnMut(&str) -> Option<String>, base: u32) -> Build {
+    build(source, read, None, false, Target::default(), Some(base))
 }
 
 fn build(
@@ -223,8 +237,10 @@ fn build(
     expression: Option<&str>,
     library: bool,
     target: Target,
+    io_base: Option<u32>,
 ) -> Build {
     let mut b = Build {
+        io_base,
         library,
         target,
         source: source.into(),

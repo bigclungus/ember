@@ -198,7 +198,7 @@ fn store_byte(cpu: &Cpu, src: Register, address: Word) -> Result<Cpu, Instructio
 fn load_word(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
     aligned(address)?;
     let mut next = cpu.clone();
-    let value = next.memory.read(address).map_err(InstructionExecutionError::MemoryAccess)?;
+    let value = next.memory.load(address).map_err(InstructionExecutionError::MemoryAccess)?;
     dst.write(&mut next, value);
     advance(&mut next);
     Ok(next)
@@ -584,14 +584,7 @@ impl Instruction for EncodedInstruction {
                 Ok(next)
             }
             Self::SoftwareInterrupt(n) => {
-                // Word zero is the reset instruction. Vectors occupy subsequent words.
-                let invalid = |_| InstructionExecutionError::InvalidVector(*n);
-                let target = cpu.memory.read(4 + Word::from(*n) * 4).map_err(invalid)?;
-                if target == 0 || target & 3 != 0 || target >= cpu.memory.stack_bottom() {
-                    return Err(InstructionExecutionError::InvalidVector(*n));
-                }
-                cpu.memory.read(target).map_err(invalid)?;
-                cpu.enter_interrupt(target, cpu.pc.wrapping_add(4))
+                cpu.vector_interrupt(*n, cpu.pc.wrapping_add(4))
             }
             Self::InterruptReturn => {
                 if !cpu.in_interrupt {

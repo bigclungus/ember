@@ -62,6 +62,7 @@ export function validPath(path: string) { return request<boolean>(Op.ValidPath,p
 interface WireNode extends Omit<Tree,'children'|'declared'|'typeArgs'|'typeParams'> {
   children:number[]; declared:string; typeArgs:string[]; typeParams:string[];
 }
+import {board} from './board.js';
 interface WireBuild {
   definitions: Record<string, Span>;
   missing?: string;
@@ -74,7 +75,7 @@ interface WireBuild {
 export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string): Build {
   const library = expression===undefined && !source.trim() ? ['/lib.mbr','/lib.ember'].find(p=>files.has(p)) : undefined;
   const input = [library ? files.get(library)! : source,Object.fromEntries(files)];
-  const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input),library?1:0)
+  const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input),library?1:board?.base??0)
     : request<WireBuild>(Op.Inspect,JSON.stringify([...input,expression]));
   const types = inspectorTypes(b.types);
   const args = (a:string[]) => a.length ? a.map(k=>types.get(k)!) : undefined;

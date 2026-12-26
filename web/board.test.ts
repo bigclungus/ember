@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { assemble } from './assembler.js';
+import { compile } from './compiler.js';
+import { instantiateCpu } from './cpu.js';
+import { loadImage } from './runtime.js';
+import { starter, validate, selectBoard } from './board.js';
+import { example } from './hardware.js';
+const cpu = await instantiateCpu(await readFile(new URL('./ember_cpu_web.wasm', import.meta.url)));
+Object.defineProperty(globalThis, 'localStorage', { value: { setItem() {}, removeItem() {} } });
+
+test('board registers have disjoint ranges and interrupt lines', () => {
+  const b = starter();
+  assert.equal(validate(b), b);
+  b.parts[1].base = b.base + 4;
+  assert.throws(() => validate(b), /overlap/);
+  const c = starter();
+  c.parts[2].irq = 1;
+  assert.throws(() => validate(c), /IRQ/);
+});
+test('IRQ wrappers dispatch board input, debug peeks preserve events, resets clear hardware', () => {
+  const b = starter();
+  selectBoard(b);
+  const result = compile(example);
+  assert.ok(result.program, result.error?.message);
+  loadImage(cpu, result.program, result);
+  const step = (n: number) => {
+    for (let i = 0; i < n; i++) assert.equal(cpu.step(), 1, 'PC ' + cpu.pc());
+  };
+  step(50);
+  cpu.board_input(b.base, 4);
+  cpu.board_input(b.base, 4 | 256);
+  assert.equal(cpu.memory_read(b.base), 4);
+  assert.equal(cpu.memory_byte(b.base), 4);
+  assert.equal(cpu.memory_read(b.base + 12), 2);
+  step(300);
+  assert.equal(cpu.memory_read(b.base + 12), 0);
+  assert.equal(cpu.memory_read(0xe1010), 65);
+  assert.equal(cpu.call_depth(), 1);
+  loadImage(cpu, result.program, result);
+  assert.equal(cpu.memory_read(0xe1010), 0);
+  assert.equal(cpu.memory_read(b.base + 8), 0);
+  assert.throws(() => loadImage(cpu, assemble('@io:lamp x, 100\nhalt')), /Board active/);
+  assert.match(compile('io x: Lamp; fn main(){}').error!.message, /board/);
+  assert.throws(() => loadImage(cpu, assemble('@conf:memory 2048, 256\nhalt')), /stack/);
+  selectBoard();
+});
+test('board reserves heap space and unconnected slots fault', () => {
+  selectBoard(starter());
+  const b = compile('fn main(){ let h=heap(); *(4000 as *Uint)=(h.ptr as Uint)+h.size; }');
+  assert.ok(b.program, b.error?.message);
+  loadImage(cpu, b.program, b);
+  let status = 1;
+  for (let i = 0; i < 300 && status === 1; i++) status = cpu.step();
+  assert.equal(status, 12);
+  assert.equal(cpu.memory_read(4000), 0xe0000);
+  for (const op of ['mov a, [0xE0100]', 'mov a, byte [0xE0000]', 'mov [0xE0000], a']) {
+    loadImage(cpu, assemble(op));
+    assert.equal(cpu.step(), 3, op);
+  }
+  selectBoard();
+});
+test('a remote textual include cannot install a legacy device', () => {
+  const url = 'https://github.com/owner/repo.git';
+  const b = compile(
+    '@!repo(x, ' + url + ')\n@!include(x/driver)\nfn main(){}',
+    new Map([[url + '#/driver', 'io x: Lamp;']]),
+  );
+  assert.match(b.error!.message, /cannot declare IO/);
+});
