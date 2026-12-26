@@ -711,16 +711,6 @@ dialog.hw::backdrop {
   }
 }
 
-/* In the IDE, the component list lives in Explorer. */
-#board-outline .hw-list {
-  border: 0;
-  height: 100%;
-  padding: 4px;
-}
-#board-outline .hw-tree:not(.monaco-editor *) {
-  padding: 6px 9px;
-  font-size: 12px;
-}
 #board-editor > .hw {
   height: 100%;
   display: flex;

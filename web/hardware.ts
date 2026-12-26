@@ -118,6 +118,8 @@ function select(label: string, choices: string[], index: number, set: (index: nu
 interface HardwareHost {
   area: HTMLElement;
   outline: HTMLElement;
+  row: (icon: string, title: string, action: () => void, extra: string) => HTMLButtonElement;
+  directory: (title: string) => HTMLElement;
   show: () => void;
   changed: (modified: boolean, devices: number) => void;
   source: (path: string) => void;
@@ -147,7 +149,7 @@ export function hardware(
       head = el('div', '', 'hw-head'),
       foot = el('div', '', 'hw-foot'),
       body = el('div', '', 'hw-body'),
-      list = el('div', '', 'hw-list'),
+      list = host?.outline ?? el('div', '', 'hw-list'),
       mobile = el('div', '', 'hw-mobile'),
       panel = el('div', '', 'hw-panel'),
       status = el('div', '', 'hw-status');
@@ -167,7 +169,7 @@ export function hardware(
     function dispose() {
       viewport?.removeEventListener('resize', fit);
       dialog.remove();
-      list.remove();
+      list.replaceChildren();
       mounted = undefined;
     }
     if (dialog instanceof HTMLDialogElement) dialog.onclose = dispose;
@@ -312,7 +314,6 @@ export function hardware(
       apply,
     );
     if (host) {
-      host.outline.append(list);
       head.prepend(mobile);
       examples.prepend(icon('beaker'));
       examples.title = 'Examples';
@@ -356,6 +357,7 @@ export function hardware(
       }
     }
     function navigation() {
+      const scroll = list.scrollTop;
       list.replaceChildren();
       mobile.replaceChildren();
       const pages: Page[] = ['overview', 'settings', ...all(), 'add', 'examples', 'files'];
@@ -372,13 +374,19 @@ export function hardware(
       );
       function row(p: Page, id: string, extra = '') {
         const title = titles[pages.indexOf(p)];
-        const b = button('', () => {
+        const activate = () => {
           host?.show();
           go(p);
-        }, 'hw-tree');
-        b.title = title;
-        b.append(icon(id), el('span', title));
-        if (extra) b.append(el('small', extra));
+        };
+        const b = host ? host.row(id, title, activate, extra) : button('', activate, 'hw-tree');
+        if (host) {
+          b.classList.toggle('current', p === page);
+          b.classList.toggle('nested', typeof p === 'object');
+        } else {
+          b.title = title;
+          b.append(icon(id), el('span', title));
+          if (extra) b.append(el('small', extra));
+        }
         b.setAttribute('aria-current', String(p === page));
         list.append(b);
       }
@@ -389,9 +397,11 @@ export function hardware(
         ['Devices', devices()],
         ['Memory', banks()],
       ] as const) {
-        list.append(el('div', label + '  ·  ' + items.length, 'hw-label'));
+        if (host && !items.length) continue;
+        list.append(host ? host.directory(label) : el('div', label + '  ·  ' + items.length, 'hw-label'));
         for (const d of items) row(d, glyph(d), d.base === null ? 'Private' : hex(d.base));
       }
+      list.scrollTop = scroll;
       const labels = titles.map((t, i) => {
         const item = pages[i];
         return typeof item === 'object' && titles.indexOf(t) !== titles.lastIndexOf(t)

@@ -56,6 +56,11 @@ for (const el of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   el.prepend(icon(el.dataset.icon!));
   if (el.title) el.setAttribute('aria-label', el.title);
 }
+function directory(name: string) {
+  const label = element('div', 'dir', name);
+  label.prepend(icon('folder-opened'));
+  return label;
+}
 function row(id: string, text: string, action: () => void, extra = '') {
   const b = element('button', 'item');
   b.append(icon(id), element('span', '', text));
@@ -390,6 +395,7 @@ chat.register(editor);
 function primary() {
   return primaryEntry(files.keys());
 }
+const boardSection = $('board-section') as HTMLDetailsElement;
 function openBoard() {
   endEditing();
   endMenu();
@@ -399,6 +405,7 @@ function openBoard() {
     $('dock').hidden = true;
   }
   boardOpen = boardSelected = true;
+  boardSection.open = true;
   drawFiles();
   updateToggles();
 }
@@ -552,8 +559,9 @@ function restore() {
 }
 function drawFiles() {
   $('center').classList.toggle('board-view', boardSelected);
-  $('board-editor').hidden = $('board-outline').hidden = !boardSelected;
-  $('board-entry').classList.toggle('current', boardSelected);
+  $('board-editor').hidden = !boardSelected;
+  $('outline').parentElement!.hidden = boardSelected;
+  if (!boardSelected) boardSection.open = false;
   $('hardware').classList.toggle('selected', boardSelected);
   $('board-summary').textContent = boardDirty ? 'Modified' : boardCount + (boardCount === 1 ? ' device' : ' devices');
   $('empty-workspace').hidden = !!active || boardSelected;
@@ -616,11 +624,7 @@ function drawFiles() {
     const parent = display(p).split('/').slice(0, -1).join('/');
     if (parent !== dir) {
       dir = parent;
-      if (dir) {
-        const label = element('div', 'dir', dir);
-        label.prepend(icon('folder-opened'));
-        list.append(label);
-      }
+      if (dir) list.append(directory(dir));
     }
     const item = row('file', nameOf(p), () => show(p), dirty.has(p) ? '●' : !writable(p) ? 'read only' : '');
     item.title = display(p);
@@ -630,7 +634,7 @@ function drawFiles() {
       'bad',
       m.editor.getModelMarkers({ resource: files.get(p)!.uri, owner: 'ember', take: 1 }).length > 0,
     );
-    if (parent) item.style.paddingLeft = '32px';
+    if (parent) item.classList.add('nested');
     list.append(item);
   }
   $('dependencies').hidden = !dependencies.childElementCount;
@@ -1631,7 +1635,9 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
-on('board-entry', () => btn('hardware').click());
+boardSection.ontoggle = () => {
+  if (boardSection.open && !boardSelected) btn('hardware').click();
+};
 const hardwareTab = hardware(
   $('hardware'),
   (demo, file) => {
@@ -1652,6 +1658,8 @@ const hardwareTab = hardware(
   {
     area: $('board-editor'),
     outline: $('board-outline'),
+    row,
+    directory,
     show: openBoard,
     source: show,
     changed: (modified, count) => {

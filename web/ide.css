@@ -269,6 +269,7 @@ details[open] > summary:before {
   white-space: nowrap;
 }
 #files,
+#board-outline,
 #dependency-files,
 #outline,
 #points,
@@ -295,7 +296,11 @@ details[open] > summary:before {
   background: #2c3342;
   color: white;
 }
-.item small {
+.item.nested:not(.monaco-editor *) {
+  padding-left: 32px;
+}
+.item small,
+#board-summary {
   color: var(--dim);
   margin-left: auto;
 }
@@ -314,20 +319,18 @@ details[open] > summary:before {
   }
 }
 /* Hardware shares the document strip and dock, with its outline in Explorer. */
-#board-entry {
-  flex: none;
-  min-height: 34px;
-  border-top: 1px solid var(--line);
-}
-#board-entry i, #tabs .codicon-circuit-board {
+#tabs .codicon-circuit-board {
   color: #76ddba;
 }
-#board-outline {
-  flex: 2;
-  min-height: 165px;
-  overflow: auto;
+#board-summary {
+  font: 11px/16px system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
 }
-#board-outline:not([hidden]) ~ details:has(#outline),
+#board-outline {
+  max-height: min(46dvh, 490px);
+}
 #center.board-view :is(#editors, #crumb) {
   display: none;
 }
@@ -345,9 +348,6 @@ details[open] > summary:before {
   }
   #center.board-view #tabs {
     display: flex;
-  }
-  #board-entry {
-    min-height: 42px;
   }
   body:has(#board-editor:not([hidden]) .hw-keyboard) #center.board-view {
     grid-template-rows: minmax(0, 1fr) auto auto;
@@ -406,6 +406,7 @@ details[open] > summary:before {
   min-height: 100px;
 }
 #outline i,
+#board-outline .item i,
 .asm {
   color: #8ec5ff;
 }
@@ -817,7 +818,7 @@ footer #status {
 }
 #width {
   width: 6px;
-  right: -3px;
+  right: 0;
   top: 0;
   bottom: 0;
   cursor: col-resize;

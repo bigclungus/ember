@@ -75,10 +75,10 @@
           <button id="recover" data-icon="history" title="Recover playground files" hidden></button>
           <button id="refresh" data-icon="refresh" title="Update libraries"></button>
         </div>
-        <button id="board-entry" class="item" data-icon="circuit-board">
-          <span>Hardware</span><small id="board-summary"></small>
-        </button>
-        <div id="board-outline" class="hw" hidden></div>
+        <details id="board-section">
+          <summary id="board-entry">Hardware <small id="board-summary"></small></summary>
+          <div id="board-outline"></div>
+        </details>
         <details id="dependencies" hidden>
           <summary>Dependencies</summary>
           <div id="dependency-files"></div>
