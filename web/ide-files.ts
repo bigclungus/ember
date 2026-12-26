@@ -61,7 +61,6 @@ export function browserProject(storage: BrowserStorage): Project {
           Array.isArray(b) && typeof b[0] === 'string' && Array.isArray(b[1]) && b[1].every(Number.isInteger),
       ) ||
       !Array.isArray(project.files) ||
-      !project.files.length ||
       !project.files.every((p) => Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string')
     )
       throw Error('Invalid saved workspace');

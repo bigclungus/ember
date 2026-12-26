@@ -63,6 +63,7 @@
           <button id="browser" data-icon="browser" title="Return to browser files" hidden></button>
           <input type="file" multiple hidden id="upload" accept=".asm,.emberasm,.s,.ember,.mbr,.ts" />
         </div>
+        <button id="new-workspace" data-icon="new-folder" title="New workspace">New workspace</button>
         <div id="workspace">
           <i class="codicon codicon-chevron-down"></i><strong id="project">Workspace</strong>
         </div>
@@ -74,6 +75,10 @@
           <button id="recover" data-icon="history" title="Recover playground files" hidden></button>
           <button id="refresh" data-icon="refresh" title="Update libraries"></button>
         </div>
+        <details id="dependencies" hidden>
+          <summary>Dependencies</summary>
+          <div id="dependency-files"></div>
+        </details>
         <details open>
           <summary>Outline</summary>
           <div id="outline"></div>
@@ -96,6 +101,14 @@
           ><button id="target" title="Choose Ember entry file"></button>
         </div>
         <div id="editors">
+          <section id="empty-workspace" hidden>
+            <div>
+              <h1>Empty workspace</h1>
+              <button id="empty-new" data-icon="new-file">New file</button>
+              <button id="empty-import" data-icon="cloud-upload">Import files</button>
+              <button id="empty-folder" data-icon="folder-opened">Open local folder</button>
+            </div>
+          </section>
           <div id="editor"><span id="loading">Starting Monaco…</span></div>
           <textarea id="native-text" aria-label="Plain text editor" spellcheck="false"
             autocorrect="off" autocapitalize="off" autocomplete="off" hidden></textarea>

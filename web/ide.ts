@@ -113,6 +113,7 @@ const display = (p: string) =>
   p === generated ? 'Generated.asm' : p.startsWith('/') ? p.slice(1) : libraryName(p);
 const asmFile = (p: string) => p === generated || isAsm(p);
 const writable = (p: string) => p.startsWith('/');
+const hasProjectFiles = () => [...files.keys()].some(writable);
 const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
 let folder: FileSystemDirectoryHandle | undefined;
@@ -192,7 +193,7 @@ function modelFor(path: string, text: string) {
   return model;
 }
 function persist() {
-  if (updating || !active) return;
+  if (updating) return;
   if (folder) {
     $('saved').textContent = dirty.size ? dirty.size + ' unsaved' : 'Local folder';
     $('saved').classList.toggle('bad', dirty.size > 0);
@@ -280,7 +281,7 @@ function fromAsm(sel: M.Selection) {
   }
 }
 function liveAsm() {
-  const enabled = split && !asmFile(active);
+  const enabled = split && !!active && !asmFile(active);
   $('assembly').hidden = !enabled;
   $('split').hidden = asmFile(active);
   $('split').setAttribute('aria-pressed', String(enabled));
@@ -424,10 +425,17 @@ function show(path: string, line?: number, col = 1) {
   if (!compact.matches && !syncing && $('chat').hidden) editor.focus();
 }
 function closeTab(path: string) {
-  if (tabs.length === 1) return;
+  if (tabs.length === 1 && hasProjectFiles()) return;
   const at = tabs.indexOf(path);
   tabs = tabs.filter((p) => p !== path);
-  if (active === path) show(tabs[Math.max(at - 1, 0)]);
+  if (!tabs.length) {
+    // Closing the last library tab returns to the empty workspace.
+    endMenu();
+    active = '';
+    editor.setModel(null);
+    $('cursor').textContent = '';
+    liveAsm();
+  } else if (active === path) show(tabs[Math.max(at - 1, 0)]);
   drawFiles();
   persist();
 }
@@ -452,8 +460,16 @@ function installStdlib() {
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   invalidate();
+  endEditing();
+  endMenu();
   chat.reset();
+  split = false;
   side?.setModel(null);
+  $('output').replaceChildren();
+  $('points').replaceChildren();
+  $('cursor').textContent = '';
+  input('value-expr').value = '';
+  ($('dependencies') as HTMLDetailsElement).open = false;
   updating = true;
   editor.setModel(null);
   for (const path of [...files.keys()]) discard(path);
@@ -470,10 +486,8 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
     modelFor(path, text);
     if (dir) originals.set(path, text);
   }
-  if (!files.size) {
-    modelFor('/main.mbr', 'fn main() {\n  \n}\n');
-    dirty.add('/main.mbr');
-  }
+  // Pick the first user file before installing virtual library models.
+  const first = files.keys().next().value;
   entry =
     project.entry && files.has(project.entry) ? project.entry : primary();
   installStdlib();
@@ -482,11 +496,8 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   $('browser').hidden = !dir;
   $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
-  show(
-    files.has(project.active)
-      ? project.active
-      : entry || ['/lib.mbr', '/lib.ember'].find((p) => files.has(p)) || files.keys().next().value!,
-  );
+  if (first) show(files.has(project.active) && writable(project.active) ? project.active : entry || first);
+  else closeDrawers();
   updating = false;
   persist();
   check();
@@ -503,11 +514,16 @@ function restore() {
   workspace(project);
 }
 function drawFiles() {
-  $('file-title').textContent = nameOf(active) + (dirty.has(active) ? ' •' : '');
+  $('empty-workspace').hidden = !!active;
+  $('editor').hidden = !active;
+  $('file-title').textContent = active ? nameOf(active) + (dirty.has(active) ? ' •' : '') : 'Workspace';
   const tree = $('files'),
     bar = $('tabs');
-  const scroll = tree.scrollTop;
+  const dependencies = $('dependency-files');
+  const scroll = tree.scrollTop, dependencyScroll = dependencies.scrollTop;
+  const empty = !hasProjectFiles();
   tree.replaceChildren();
+  dependencies.replaceChildren();
   bar.replaceChildren();
   const fileIcon = (p: string) => {
     const i = icon(asmFile(p) ? 'circuit-board' : 'flame');
@@ -524,7 +540,7 @@ function drawFiles() {
     close.title = 'Close ' + nameOf(p);
     close.append(icon('close'));
     close.onclick = () => closeTab(p);
-    close.hidden = tabs.length === 1;
+    close.hidden = tabs.length === 1 && !empty;
     tab.append(item, close);
     bar.append(tab);
     tab.onauxclick = (e) => {
@@ -541,13 +557,14 @@ function drawFiles() {
         a.split('/').length - b.split('/').length ||
         a.localeCompare(b),
     )) {
+    const list = writable(p) ? tree : dependencies;
     const parent = display(p).split('/').slice(0, -1).join('/');
     if (parent !== dir) {
       dir = parent;
       if (dir) {
         const label = element('div', 'dir', dir);
         label.prepend(icon('folder-opened'));
-        tree.append(label);
+        list.append(label);
       }
     }
     const item = row('file', nameOf(p), () => show(p), dirty.has(p) ? '●' : !writable(p) ? 'read only' : '');
@@ -559,22 +576,26 @@ function drawFiles() {
       m.editor.getModelMarkers({ resource: files.get(p)!.uri, owner: 'ember', take: 1 }).length > 0,
     );
     if (parent) item.style.paddingLeft = '32px';
-    tree.append(item);
+    list.append(item);
   }
+  $('dependencies').hidden = !dependencies.childElementCount;
+  if (!tree.childElementCount) tree.append(element('div', 'muted', 'No files'));
   tree.scrollTop = scroll;
+  dependencies.scrollTop = dependencyScroll;
+  for (const id of ['download', 'save', 'breakpoint', 'undo', 'redo', 'split', 'source-link', 'file-menu', 'edit-definition'])
+    btn(id).disabled = !active;
+  for (const id of ['generated', 'refresh', 'target']) btn(id).disabled = empty;
   $('path').textContent =
-    display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '');
-  $('language').textContent = isPeripheral(active)?'TypeScript':asmFile(active) ? 'EmberASM' : 'Ember';
+    active ? display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '') : '';
+  $('language').textContent = !active ? '' : isPeripheral(active) ? 'TypeScript' : asmFile(active) ? 'EmberASM' : 'Ember';
   $('copyasm').hidden = active !== generated;
   $('addresses').hidden = !asmFile(active);
-  $('source-link').hidden = isAsm(active);
+  $('source-link').hidden = !active || isAsm(active);
   $('source-link').textContent = active === generated ? 'Go to source' : 'EmberASM';
   btn('rename').disabled = !writable(active);
-  btn('delete').disabled = !writable(active) || [...files.keys()].filter(writable).length === 1;
-  $('target').textContent =
-    'Entry · ' +
-    display(isAsm(active) ? active : entry || active);
-  document.title = nameOf(active) + ' · Ember IDE';
+  btn('delete').disabled = !writable(active);
+  $('target').textContent = empty ? '' : 'Entry · ' + display(isAsm(active) ? active : entry || active);
+  document.title = active ? nameOf(active) + ' · Ember IDE' : 'Ember IDE';
   const outline = $('outline');
   outline.replaceChildren();
   for (const s of index.filter((s) => s.model === files.get(active) && s.kind !== 'let' && !s.declName))
@@ -610,7 +631,7 @@ function add(path: string, text: string) {
   check();
 }
 on('new', () => {
-  const path = newPath('New file', 'module.mbr');
+  const path = newPath('New file', hasProjectFiles() ? 'module.mbr' : 'main.mbr');
   if (path) add(path, '');
 });
 on('copyasm', () => {
@@ -631,7 +652,11 @@ on('rename', () => {
   add(path, text);
 });
 on('delete', () => {
-  if (folder || !writable(active) || !confirm('Delete ' + display(active) + ' from browser storage?')) return;
+  if (folder || !writable(active)) return;
+  const last = ![...files.keys()].some(p => p !== active && writable(p));
+  const warning = last ? ' This is the last file. The workspace and chat will reset.' : '';
+  if (!confirm('Delete ' + display(active) + ' from browser storage?' + warning)) return;
+  if (last) return startEmpty();
   const old = active;
   invalidate();
   discard(old);
@@ -674,7 +699,25 @@ input('upload').onchange = async () => {
   }
 };
 const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
-$('folder').hidden = !picker();
+function startEmpty() {
+  const empty: Project = { files: [], tabs: [], active: '', entry: '', breakpoints: [] };
+  // Commit first. If storage is unavailable, keep the open workspace intact.
+  localStorage.setItem(storageKey, JSON.stringify(empty));
+  storageBlocked = false;
+  workspace(empty);
+}
+on('new-workspace', () => {
+  const count = folder ? browserProject(localStorage).files.length : [...files.keys()].filter(writable).length;
+  const warning = folder
+    ? 'This closes the local folder' + (dirty.size ? ' and discards unsaved edits' : '') +
+      '. Files on disk stay untouched.\n\n'
+    : '';
+  const message = 'Start an empty workspace? This clears ' + count + (count === 1 ? ' file' : ' files') +
+    ' from the browser workspace and resets its chat. This cannot be undone.';
+  if (confirm(warning + message)) startEmpty();
+});
+for (const id of ['new', 'import', 'folder']) on('empty-' + id, () => btn(id).click());
+$('empty-folder').hidden = $('folder').hidden = !picker();
 on('folder', async () => {
   if (!safeToLeave()) return;
   const dir = await picker()!();
@@ -965,6 +1008,11 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
   let checked: Build | undefined;
   let message = '',
     waiting = false;
+  if (!hasProjectFiles()) {
+    message = 'Empty workspace';
+    finish(false);
+    return;
+  }
   try {
     if (isAsm(path)) {
       const addresses: LineAddresses = [];
@@ -1226,7 +1274,8 @@ function controls() {
   btn('reset').disabled = btn('stop').disabled = !session;
   btn('over').disabled = btn('into').disabled = btn('step').disabled = !paused;
   btn('out').disabled = !paused || !cpu.call_depth();
-  for (const id of ['debug', 'run', 'build']) btn(id).disabled = running;
+  const canBuild = !running && hasProjectFiles();
+  for (const id of ['debug', 'run', 'build']) btn(id).disabled = !canBuild;
   $('state').textContent = !session ? 'Idle' : finished ? 'Halted' : running ? 'Running' : 'Paused';
 }
 on('open-memory', () => pane('memory'));
@@ -1729,7 +1778,7 @@ window.addEventListener(
     if (!id && !['F1', 'F9', 'Ctrl+Shift+P'].includes(key)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (key === 'F9') toggle(active, editor.getPosition()!.lineNumber);
+    if (key === 'F9') btn('breakpoint').click();
     else if (key === 'Ctrl+Shift+P') editor.trigger('ide', 'editor.action.quickCommand', null);
     else if (key === 'F5' && session && !finished) btn('continue').click();
     else btn(id ?? 'commands').click();

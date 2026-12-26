@@ -39,6 +39,15 @@ test('IDE seeds both runnable starter programs, with devices and different stack
   assert.equal(cpu.memory_read(100), 15);
 });
 
+test('an explicitly empty workspace stays empty even when old playground drafts exist', () => {
+  const s = storage();
+  s.setItem('ember.source', 'fn main() {}');
+  const empty = { files: [], tabs: [], active: '', entry: '', breakpoints: [] };
+  s.setItem(storageKey, JSON.stringify(empty));
+  assert.deepEqual(browserProject(s), empty);
+  assert.equal(s.getItem('ember.source'), 'fn main() {}');
+});
+
 test('IDE snapshots are independent of playground drafts and preserve empty files', () => {
   const s = storage();
   s.setItem('ember.source', 'original');
