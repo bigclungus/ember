@@ -55,3 +55,10 @@ test('inspection checks a single expression and stops on runtime errors and loop
     ['()',/returns a value/]
   ] as const) assert.throws(()=>evaluate(main,new Map(),expr),expected);
 });
+
+test('opaque pointers show the address without trying to expand a unit value', () => {
+  const v = evaluate('',new Map(),'4000 as *()');
+  const p = describe(v,v.type,v.address);
+  assert.equal(p.text,'opaque @4000');
+  assert.equal(p.target,undefined);
+});

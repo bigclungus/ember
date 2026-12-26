@@ -818,3 +818,32 @@ fn scalar_switch_compares_full_words_and_preserves_mutable_bindings() {
         assert_eq!(cpu.memory.read(4000 + 4 * i).unwrap(), i + 1);
     }
 }
+
+#[test]
+fn opaque_pointer_callback_round_trip() {
+    let b = compile(
+        r#"struct InterruptHandler {
+    handler: (*()) -> (),
+    context: *(),
+}
+
+fn increment(context: *()) {
+    let counter = context as *Uint
+    *counter = *counter + 1
+}
+
+fn main() {
+    let count = 41
+    let entry = InterruptHandler { handler: increment, context: &count as *() }
+    let invoke = entry.handler
+    invoke(entry.context)
+    *(4000 as *Uint) = count
+    *(4004 as *Uint) = sizeOf<*()>()
+}"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 42);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 4);
+}

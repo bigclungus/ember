@@ -142,6 +142,7 @@ ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
             <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal.</p>
             <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
+            <p>Use <code>*()</code> for an opaque address. For example, a callback of type <code>(*()) -&gt; ()</code> can take <code>&amp;state as *()</code>. Cast the context back to its original pointer type before dereferencing, indexing or performing pointer arithmetic. Keep the data alive for as long as the handler can run.</p>
             <h3>Allowed casts with <code>as</code></h3>
             <pre>Bool     → Uint, Int, Byte
 Byte     → Uint, Int, Char, Bool

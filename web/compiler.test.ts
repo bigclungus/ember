@@ -2349,3 +2349,42 @@ fn main() { *(4000 as *Uint) = sum(); }`);
   run();
   assert.equal(cpu.memory_read(970000),42);
 });
+
+test('opaque pointers pass through callbacks, aliases, statics and typed pointer slots', () => {
+  load(`
+    typealias Context = *();
+    static saved: Context = 0 as *()
+    fn identity<T>(arg: T): T = arg;
+    fn save(p: *()) { saved = p }
+    fn main() {
+      let cb: (*()) -> () = save
+      let value = 42
+      cb(identity(&value as *()))
+      let slot: **() = &saved
+      let addr = *slot
+      *(4000 as *Uint) = *(addr as *Uint)
+      *(4004 as *Uint) = sizeOf<Context>()
+      *(4008 as *Uint) = (addr == (&value as *())) as Uint
+    }
+  `);
+  run();
+  assert.deepEqual([4000,4004,4008].map(n => cpu.memory_read(n)), [42,4,1]);
+});
+
+test('opaque pointers require a concrete pointee to access memory or offset the address', () => {
+  for (const [stmt, message] of [
+    ['*p;', /dereference an opaque pointer/],
+    ['*p = 0;', /dereference an opaque pointer/],
+    ['p[0];', /index an opaque pointer/],
+    ['p[0] = 0;', /index an opaque pointer/],
+    ['p + 1;', /arithmetic on an opaque pointer/],
+    ['p - 1;', /arithmetic on an opaque pointer/],
+    ['let q: *Uint = p;', /Expected \*Uint, got \*\(\)/],
+    ['let n = 1; let q: *() = &n;', /Expected \*\(\), got \*Uint/],
+    ['let q: *! = p;', /pointer target/],
+    ['let n = ();', /must hold a value/],
+  ] as const) {
+    const b = compile(`fn main() { let p: *() = 4000 as *(); ${stmt} }`);
+    assert.match(b.error?.message ?? '', message, stmt + ' gave ' + b.error?.message);
+  }
+});

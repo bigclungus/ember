@@ -41,6 +41,14 @@ impl Ty {
     pub fn is(&self, k: &str) -> bool {
         self.kind == k
     }
+    pub(crate) fn require_pointee(&self, at: Span, operation: &str) -> Result<()> {
+        if self.is("pointer") && self.element == "()" {
+            return Err(at.err(format!(
+                "Cannot {operation} an opaque pointer (*()). Cast it to a typed pointer first"
+            )));
+        }
+        Ok(())
+    }
     pub fn numeric(&self) -> bool {
         matches!(self.kind, "int" | "uint" | "byte")
     }

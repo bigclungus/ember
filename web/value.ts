@@ -71,7 +71,10 @@ export function describe(state:State, type:Ty, at:number) {
     }
     return {base,size,text};
   }
-  if (type.kind==='pointer') return {target:word,text:'→ @'+word};
+  if (type.kind==='pointer') {
+    if (type.element?.kind==='()') return {text:'opaque @'+word};
+    return {target:word,text:'→ @'+word};
+  }
   if (type.callable) {
     const f = [...build.analysis!.functions.values()].find(f=>f.entry===word);
     return {text:(f?.node.text ?? 'unknown function')+' @'+word};

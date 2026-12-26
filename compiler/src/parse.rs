@@ -359,8 +359,9 @@ impl Parser<'_> {
         }
         if self.eat("*") {
             let e = self.ty()?;
-            if !value(&e) {
-                return Err(self.expected("a pointer target with storage"));
+            // Unit may mark an opaque address without becoming a storable value.
+            if e != "()" && !value(&e) {
+                return Err(at.err("Expected a pointer target with storage or ()"));
             }
             return Ok(self.b.types.ptr(&e));
         }

@@ -447,6 +447,32 @@ Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` 
 
 For older programs, replace `&[T]` with `&T` and `[T; 5]` with `&5 T` in type positions. Array literals, repeated values like `[0; 5]`, indexing and ranges keep their brackets.
 
+### Opaque pointers
+
+`*()` stores one 32-bit address. Use it when a callback needs to carry context of a type that only the callback knows. Convert a typed pointer with `as *()` and cast back to the original pointer type before dereferencing, indexing or doing pointer arithmetic. The cast preserves the address. It does not check the original type or extend the lifetime of the data.
+
+```ember
+struct InterruptHandler {
+    handler: (*()) -> (),
+    context: *(),
+}
+
+fn increment(context: *()) {
+    let counter = context as *Uint
+    *counter = *counter + 1
+}
+
+fn main() {
+    let count = 41
+    let entry = InterruptHandler { handler: increment, context: &count as *() }
+    let invoke = entry.handler
+    invoke(entry.context)
+    // count is now 42
+}
+```
+
+`(*()) -> ()` is a function taking one opaque pointer and returning unit. `*() -> ()` remains a pointer to a zero-argument function pointer.
+
 ### Explicit casts
 
 Ember checks each `as` independently. Only the following direct conversions are available.
