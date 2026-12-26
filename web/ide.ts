@@ -4,6 +4,7 @@ import type * as M from 'monaco-editor';
 import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
   browserProject,
+  primaryEntry,
   availablePath,
   playgroundFiles,
   storageKey,
@@ -371,12 +372,7 @@ const chat = createChat(m, {
 chat.register(editor);
 
 function primary() {
-  return (
-    ['/main.mbr', '/main.ember'].find((p) => files.has(p)) ??
-    (files.has('/lib.mbr') || files.has('/lib.ember')
-      ? ''
-      : ([...files.keys()].find((p) => writable(p) && !isAsm(p)) ?? ''))
-  );
+  return primaryEntry(files.keys());
 }
 function show(path: string, line?: number, col = 1) {
   const model = files.get(path);
@@ -467,7 +463,7 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
     dirty.add('/main.mbr');
   }
   entry =
-    project.entry !== undefined && (!project.entry || files.has(project.entry)) ? project.entry : primary();
+    project.entry && files.has(project.entry) ? project.entry : primary();
   installStdlib();
   tabs = project.tabs.filter((p) => files.has(p));
   $('project').textContent = dir?.name ?? 'Browser workspace';
@@ -565,7 +561,7 @@ function drawFiles() {
   btn('delete').disabled = !writable(active) || [...files.keys()].filter(writable).length === 1;
   $('target').textContent =
     'Entry · ' +
-    nameOf(isAsm(active) ? active : entry || (files.has('/lib.ember') ? '/lib.ember' : '/lib.mbr'));
+    display(isAsm(active) ? active : entry || active);
   document.title = nameOf(active) + ' · Ember IDE';
   const outline = $('outline');
   outline.replaceChildren();
@@ -769,7 +765,7 @@ on('target', () =>
         label: display(p),
         run: () => {
           invalidate();
-          if (!isAsm(p)) entry = /^\/lib\.(mbr|ember)$/.test(p) ? '' : p;
+          if (!isAsm(p)) entry = p;
           show(p);
           persist();
           check();
@@ -807,7 +803,7 @@ type Image = { path: string; build?: Build; program: Program; addresses: LineAdd
 function project() {
   const sources = new Map(library.files);
   for (const [p, v] of files) if (writable(p) && p !== entry && !isAsm(p)) sources.set(p, v.getValue());
-  return { main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
+  return { entry, main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
 }
 let loadingLibrary = false;
 const values = valueView(project);
@@ -964,7 +960,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
       message = 'Assembled ' + nameOf(path) + ' · ' + program.words.length + ' words';
     } else {
       const data = project();
-      const build = compile(data.main, data.files);
+      const build = compile(data.main, data.files, undefined, data.entry);
       checked = build;
       if (build.missing && !library.files.has(build.missing)) {
         waiting = true;
@@ -997,7 +993,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
             ' words · ' +
             build.analysis?.functions.size +
             ' functions';
-        } else if (build.library) message = 'Checked ' + nameOf(build.library) + ' · no executable';
+        } else if (build.library) message = 'Checked ' + display(build.library) + ' · no executable';
         if (!build.error && writable(active) && active !== entry && !build.included.has(active))
           message += ' · ' + nameOf(active) + ' outside build';
       }

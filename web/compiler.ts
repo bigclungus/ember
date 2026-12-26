@@ -72,9 +72,20 @@ interface WireBuild {
   assembly:string|null; program:Image|null; diagnostics:{at:Span;reason:string;file:string|null}[];
 }
 
-export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string): Build {
-  const library = expression===undefined && !source.trim() ? ['/lib.mbr','/lib.ember'].find(p=>files.has(p)) : undefined;
-  const input = [library ? files.get(library)! : source,Object.fromEntries(files)];
+// The compiler uses project-relative keys. The IDE keeps workspace paths so
+// switching between sibling projects never changes editor or breakpoint IDs.
+export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string, entry = ENTRY): Build {
+  const root = entry.slice(0, Math.max(0, entry.lastIndexOf('/')));
+  const local = new Map<string,string>();
+  for (const [path, text] of files) {
+    if (!path.startsWith('/')) local.set(path, text); // pinned repository keys
+    else if (path.startsWith(root + '/')) local.set(path.slice(root.length), text);
+  }
+  const selected = entry.slice(root.length);
+  const isLibrary = selected === '/lib.mbr' || selected === '/lib.ember';
+  const library = expression !== undefined ? undefined : isLibrary ? selected :
+    !source.trim() ? ['/lib.mbr','/lib.ember'].find(p=>local.has(p)) : undefined;
+  const input = [library && !isLibrary ? local.get(library)! : source,Object.fromEntries(local)];
   const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input),library?1:board?.base??0)
     : request<WireBuild>(Op.Inspect,JSON.stringify([...input,expression]));
   const types = inspectorTypes(b.types);
@@ -88,15 +99,18 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
   addresses.forEach((range,i)=>{
     if (range) for(let pc=range.start;pc<=range.end;pc++) locations[pc]=lines[i];
   });
-  if (library) {
-    b.included.push(library);
-    for (const row of b.origins) if (row.file===ENTRY || row.file==='/lib.mbr') row.file=library;
+  function workspacePath(path: string) {
+    if (library && (path === ENTRY || path === '/lib.mbr')) return root + library;
+    if (path === ENTRY) return entry;
+    return path.startsWith('/') ? root + path : path;
   }
+  if (library) b.included.push(library);
+  for (const row of b.origins) row.file = workspacePath(row.file);
   const diagnostics = b.diagnostics.map(({at,file,reason})=>{
-    if (library && (!file || file===ENTRY || file==='/lib.mbr')) file=library;
-    return new Diagnostic({...at,file:file ?? undefined},reason);
+    const path = file ? workspacePath(file) : library ? root + library : entry !== ENTRY ? entry : undefined;
+    return new Diagnostic({...at,file:path},reason);
   });
-  return {library,definitions:b.definitions,missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included),tokens:b.tokens,
+  return {library:library && root + library,definitions:b.definitions,missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included.map(workspacePath)),tokens:b.tokens,
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),

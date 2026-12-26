@@ -197,3 +197,16 @@ export async function saveLocal(
     throw e;
   }
 }
+
+// A folder may be the parent of several independent Ember projects.
+// Prefer the nearest conventional entry, independent of OS traversal order.
+export function primaryEntry(paths: Iterable<string>) {
+  const candidates = [...paths].filter(p => p.startsWith('/') && /\.(mbr|ember)$/i.test(p));
+  const priority = (p: string) => {
+    const parts = p.split('/');
+    const rank = ['main.mbr', 'main.ember', 'lib.mbr', 'lib.ember'].indexOf(parts.at(-1)!);
+    return rank < 0 ? Infinity : parts.length * 4 + rank;
+  };
+  candidates.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
+  return candidates[0] ?? '';
+}

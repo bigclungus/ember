@@ -1,7 +1,7 @@
 // Dedicated worker: scratch builds cannot touch a running debugger or fetch libraries.
 import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
-self.onmessage = (event: MessageEvent<{ source: string; language: string; files: [string, string][] }>) => {
+self.onmessage = (event: MessageEvent<{ entry?: string; source: string; language: string; files: [string, string][] }>) => {
   const { source, language, files } = event.data;
   let result = '';
   try {
@@ -9,7 +9,7 @@ self.onmessage = (event: MessageEvent<{ source: string; language: string; files:
       const program = assemble(source);
       result = 'Assembled ' + program.words.length + ' words';
     } else {
-      const b = compile(source, new Map(files));
+      const b = compile(source, new Map(files), undefined, event.data.entry);
       result = b.missing
         ? 'Dependency unavailable in scratch build'
         : b.diagnostics.length

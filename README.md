@@ -24,6 +24,8 @@ The IDE autosaves browser files. New browser workspaces start with your old play
 
 In browsers with a directory picker, Open local folder switches to a separate project. It reads UTF-8 Ember and assembly files up to 1 MB each, skipping hidden and build directories. Save (Ctrl+S) writes the active file explicitly and checks for external edits. Reopen the folder after reloading. Local file names and contents stay out of browser storage. Import and Download are also available without folder access.
 
+A folder can contain several projects. The IDE looks for the shallowest main.mbr, main.ember, lib.mbr or lib.ember, in that order at the same depth. Click **Entry** to switch projects. Modules and local includes resolve from the directory containing the selected entry. For example, opening a parent folder and selecting std/lib.mbr lets mod mem load std/mem/mod.mbr. The sidebar lists directories containing supported source files. Opening a parent folder does not implicitly import sibling projects.
+
 ### Live assembly
 
 Select **Live ASM** on an Ember file to compile after a short pause while editing. The second editor shows the generated assembly beside your code or below it on a phone. Select a source line to find the corresponding instructions. Select instructions to highlight mapped lines in the first corresponding source file. Startup code and some labels have no mapping.
@@ -144,7 +146,7 @@ fn add(a: SomeType, b: SomeType1): Uint { a.n + b.n }
 - Both directives support nested groups, `as` aliases and `*`. For example, `export allocator::{alloc, free};` forwards two functions. Wildcards select the target module's declarations and explicit exports. Conflicting names in either set are errors.
 - Paths start in the current module. Use `self::` for the current module, `super::` for its parent and a leading `::` for the current application or library root. For example, `use ::mem::alloc;` and `::mem::alloc(4)` both start at that root.
 - Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point and cannot declare IO, including in submodules.
-- Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, leave the application entry empty to check the local library. Run and Debug are available when building an application.
+- Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, select the library file as the entry to check it on its own. Run and Debug are available when building an application.
 - In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. The CLI loads local files only.
 
 ### Textual includes

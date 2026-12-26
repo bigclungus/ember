@@ -42,7 +42,7 @@ function baseURL(file: string) {
   url.search = new URL(import.meta.url).search;
   return url;
 }
-async function scratch(source: string, language: string, files: [string, string][], signal: AbortSignal) {
+async function scratch(source: string, language: string, files: [string, string][], signal: AbortSignal, entry?: string) {
   if (source.length > 50000) return 'Scratch program too large';
   const worker = new Worker(baseURL('./ide-check.js'), { type: 'module' });
   return new Promise<string>((resolve) => {
@@ -56,7 +56,7 @@ async function scratch(source: string, language: string, files: [string, string]
     const timeout = setTimeout(() => done('Check timed out'), 12000);
     signal.addEventListener('abort', abort, { once: true });
     worker.onmessage = (e) => {
-      if (e.data === null) worker.postMessage({ source, language, files });
+      if (e.data === null) worker.postMessage({ source, language, files, entry });
       else done(e.data);
     };
     worker.onerror = () => done('Compiler worker unavailable');
@@ -639,7 +639,7 @@ export function createChat(m: typeof M, host: Host) {
               const files = shared
                 .filter((a) => mode === 'workspace' && a.path !== entry)
                 .map((a) => [a.path, a.code] as [string, string]);
-              result = await scratch(args.source, args.language, files, signal);
+              result = await scratch(args.source, args.language, files, signal, mode === 'workspace' ? entry : undefined);
             }
             if (name === 'propose') {
               const a = shared.find((f) => f.path === args.path);

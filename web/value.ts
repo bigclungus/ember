@@ -10,8 +10,8 @@ const faults: Record<number,string> = {
   14:'Invalid software interrupt vector', 15:'Nested software interrupt'
 };
 
-export function evaluate(main:string, files:Map<string,string>, expression:string) {
-  const build = compile(main,files,expression);
+export function evaluate(main:string, files:Map<string,string>, expression:string, entry?:string) {
+  const build = compile(main,files,expression,entry);
   if (build.error) throw build.error;
   const result = build.analysis!.main.variables.find(v=>v.node.text==='<value>')!;
   const cpu = cpuExports(new WebAssembly.Instance(cpuModule));
@@ -126,7 +126,7 @@ function render(state:State, name:string, type:Ty, at:number, offset:number | nu
   return box;
 }
 
-export function valueView(project:()=>{main:string;files:Map<string,string>;loading:boolean}) {
+export function valueView(project:()=>{entry?:string;main:string;files:Map<string,string>;loading:boolean}) {
   const input = document.getElementById('value-expr') as HTMLInputElement;
   const form = document.getElementById('value-form') as HTMLFormElement;
   const status = document.getElementById('value-status')!;
@@ -138,9 +138,9 @@ export function valueView(project:()=>{main:string;files:Map<string,string>;load
     clear();
     status.classList.remove('error');
     try {
-      const {main,files,loading} = project();
+      const {main,files,loading,entry} = project();
       if (loading) throw Error('Resolve library imports before inspecting a value.');
-      const state = evaluate(main,files,input.value);
+      const state = evaluate(main,files,input.value,entry);
       tree.append(render(state,'result',state.type,state.address,null,[]));
       status.textContent = state.type.name+' · '+state.type.bytes+' bytes · '+state.steps+' instructions';
     } catch (error) {
