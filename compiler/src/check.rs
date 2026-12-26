@@ -1348,12 +1348,13 @@ impl Checker<'_> {
                 result = self.b.types.tuple(items)
             }
             "Switch" => {
-                let subject = self.expr(x, scope, "")?;
-                let t = self.b.types[&subject].clone();
+                let input = self.expr(x, scope, "")?;
+                let t = self.b.types.switch_subject(&input).clone();
+                let subject = t.name.clone();
                 let is_enum = t.is("enum");
                 if !is_enum && !t.numeric() && !t.is("char") {
                     return Err(left.span.err(format!(
-                        "Expected an enum, Uint, Int, Byte or Char, got {subject}"
+                        "Expected an enum, a pointer to an enum, Uint, Int, Byte or Char, got {subject}"
                     )));
                 }
                 let base = if t.base.is_empty() { &subject } else { &t.base };

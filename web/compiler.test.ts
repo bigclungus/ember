@@ -1168,6 +1168,43 @@ test('switch narrows a snapshot, handles every enum payload and returns expressi
   assert.equal(b.analysis!.records.size,1);
   assert.deepEqual([4000,4004,4008].map(n=>cpu.memory_read(n)),[16,99,12]);
 });
+test('enum pointers snapshot the full payload and restore the pointer after the arm', () => {
+  load(`enum Event<T> { idle, data { first: T, second: T } }
+    fn consume(p: *Event<Uint>): Uint {
+      let original = p
+      let result = switch p {
+        Event::data -> {
+          *original = Event<Uint>::idle
+          p.first = p.first + 1
+          p.first + p.second
+        },
+        _ -> 0,
+      }
+      let after = *p
+      result + switch after { Event::idle -> 100, _ -> 0 }
+    }
+    fn main() {
+      let e = Event<Uint>::data { first: 20, second: 21 }
+      *(4000 as *Uint) = consume(&e)
+      *(4004 as *Uint) = consume(&e)
+    }`);
+  run();
+  assert.deepEqual([cpu.memory_read(4000), cpu.memory_read(4004)], [142, 100]);
+});
+
+test('pointer switches still check coverage, payload fields and pointer depth', () => {
+  for (const [ty,arms,error] of [
+    ['*Choice', 'Choice::a -> p.0', /Missing switch arms/],
+    ['*Choice', 'Choice::a -> p.b, _ -> 0', /no field/],
+    ['**Choice', '_ -> 0', /got \*\*Choice/],
+    ['*Uint', '_ -> 0', /got \*Uint/],
+    ['*()', '_ -> 0', /got \*\(\)/],
+  ] as const) {
+    const b = compile(choiceDecl + ' fn f(p:' + ty + '):Uint = switch p {' + arms + '}; fn main(){}');
+    assert.match(b.error?.message ?? '', error, ty);
+  }
+});
+
 test('static aggregate constants pack byte arrays inside word-aligned fields and support forward types',()=>{
   load(`struct Outer { inner: Inner, letter: Char }
     static outer: Outer = Outer { letter:'Z', inner:Inner { text:"abc", n:45 } };

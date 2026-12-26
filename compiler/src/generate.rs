@@ -949,11 +949,13 @@ impl Generator<'_> {
             }
             "Switch" => {
                 self.visit(x)?;
-                let is_enum = self.ty(x).is("enum");
+                // A already holds the enum address for both a value and a pointer.
+                let subject = self.b.types.switch_subject(&self.a.types[&x]).clone();
+                let is_enum = subject.is("enum");
                 if is_enum {
                     let off = self.a.temps[&id];
                     self.local(id, off, "c");
-                    self.store(id, &self.ty(x));
+                    self.store(id, &subject);
                     self.local(id, off, "a");
                     out!("mov a, [a]");
                 }

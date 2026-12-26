@@ -820,6 +820,30 @@ fn scalar_switch_compares_full_words_and_preserves_mutable_bindings() {
 }
 
 #[test]
+fn switch_on_enum_receiver_narrows_self() {
+    let b = compile(
+        r#"enum Interrupt { Hardware(Uint), Software(Uint) }
+impl Interrupt {
+    fn vector(self): Uint = switch self {
+        Interrupt::Hardware -> self.0,
+        Interrupt::Software -> self.0,
+    }
+}
+fn main() {
+    let hw = Interrupt::Hardware(1)
+    let sw = Interrupt::Software(255)
+    *(4000 as *Uint) = hw.vector()
+    *(4004 as *Uint) = sw.vector()
+}"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 255);
+}
+
+#[test]
 fn opaque_pointer_callback_round_trip() {
     let b = compile(
         r#"struct InterruptHandler {

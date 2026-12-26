@@ -113,6 +113,17 @@ impl Default for Types {
     }
 }
 impl Types {
+    /// Switch auto-dereferences exactly one pointer to an enum. Keep the
+    /// original binding's type intact outside the arm-local snapshot.
+    pub(crate) fn switch_subject(&self, name: &str) -> &Ty {
+        let ty = &self[name];
+        if ty.is("pointer") && self[&ty.element].is("enum") {
+            &self[&ty.element]
+        } else {
+            ty
+        }
+    }
+
     fn add(&mut self, t: Ty) -> String {
         let key = t.name.clone();
         self.0.entry(key.clone()).or_insert(t);
