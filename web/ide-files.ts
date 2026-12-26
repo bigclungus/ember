@@ -10,7 +10,46 @@ export type Project = {
   tabs: string[];
   breakpoints: [string, number[]][];
 };
-export function browserProject(storage: Pick<Storage, 'getItem' | 'setItem'>): Project {
+type BrowserStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+// Keep the originals available even if an IDE workspace already exists.
+export function playgroundFiles(storage: BrowserStorage) {
+  const files = new Map<string, string>();
+  const main = readSetting(storage, 'source');
+  if (main !== null) files.set('/main.mbr', main);
+  try {
+    const stored = JSON.parse(readSetting(storage, 'files') ?? '[]');
+    if (Array.isArray(stored)) {
+      for (const pair of stored) {
+        if (!Array.isArray(pair)) continue;
+        const [path, text] = pair;
+        if (typeof path === 'string' && path.startsWith('/') && !files.has(path) && typeof text === 'string')
+          files.set(path, text);
+      }
+    }
+  } catch {
+    // A corrupt file list should not prevent recovery of the other drafts.
+  }
+  for (let i = 1; i <= 4; i++) {
+    const slot = readSetting(storage, 'program.' + i);
+    if (slot !== null) files.set(availablePath(files, '/slot-' + i + '.asm'), slot);
+  }
+  const draft = readSetting(storage, 'program.draft');
+  const asm = availablePath(files, '/sum.asm');
+  if (draft !== null) files.set(asm, draft);
+  return { files, asm };
+}
+
+export function availablePath(files: { has(path: string): boolean }, path: string) {
+  if (!files.has(path)) return path;
+  const dot = path.lastIndexOf('.');
+  const stem = dot > path.lastIndexOf('/') ? path.slice(0, dot) : path;
+  let i = 1;
+  while (files.has(stem + '-' + i + path.slice(stem.length))) i++;
+  return stem + '-' + i + path.slice(stem.length);
+}
+
+export function browserProject(storage: BrowserStorage): Project {
   const raw = storage.getItem(storageKey);
   if (raw) {
     const project: Project = JSON.parse(raw);
@@ -28,9 +67,9 @@ export function browserProject(storage: Pick<Storage, 'getItem' | 'setItem'>): P
       throw Error('Invalid saved workspace');
     return project;
   }
-  // Seed once from the playground. Both editors then keep independent drafts.
+  const { files: legacy, asm } = playgroundFiles(storage);
   const files = new Map<string, string>();
-  const main = readSetting(storage, 'source');
+  const main = legacy.get('/main.mbr');
   files.set(
     '/main.mbr',
     main ??
@@ -60,15 +99,10 @@ fn main() {
 }
 `,
   );
-  for (const [path, text] of JSON.parse(readSetting(storage, 'files') ?? '[]')) {
-    if (typeof path === 'string' && path.startsWith('/') && !files.has(path) && typeof text === 'string')
-      files.set(path, text);
-  }
-  let asm = '/sum.asm';
-  while (files.has(asm)) asm = '/demo' + asm;
+  for (const [path, text] of legacy) if (!files.has(path)) files.set(path, text);
   files.set(
     asm,
-    readSetting(storage, 'program.draft') ??
+    legacy.get(asm) ??
       `; Sum 5 + 4 + 3 + 2 + 1 and store it at address 100
 @pp:define count, 5
 

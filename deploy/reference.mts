@@ -1,9 +1,9 @@
 import { standardLibrary } from "./stdlib.mjs";
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 
-// Ship the public manual and the same two references shown by the playground.
+// Ship the public manual and the IDE language and assembly guides.
 // Include both the language and the instruction set in every release.
-const html = readFileSync('web/index.html', 'utf8');
+const html = readFileSync('web/reference.html', 'utf8');
 const manual = readFileSync('README.md', 'utf8').split('## Building the browser app')[0];
 const parts: string[] = [];
 function add(title: string, body: string) {
@@ -21,9 +21,9 @@ for (const section of manual.split(/^#{2,3} /m)) {
   const [title, ...rest] = section.split('\n');
   if (title !== 'Planned work') add(title, rest.join('\n'));
 }
-function excerpt(start: string, end: string) {
+function excerpt(start: string, end?: string) {
   const i = html.indexOf(start),
-    j = html.indexOf(end, i);
+    j = end ? html.indexOf(end, i) : html.length;
   if (i < 0 || j < 0) throw Error('Missing IDE reference ' + start);
   return html
     .slice(i, j)
@@ -36,7 +36,7 @@ function excerpt(start: string, end: string) {
     .replace(/\n[ \t]{10,}/g, '\n');
 }
 add('Ember guide', excerpt('<details id="guide"', '</details>'));
-add('EmberASM reference', excerpt('<div id="panel-reference"', '<div id="panel-debugger"'));
+add('EmberASM reference', excerpt('<div id="panel-reference"'));
 for (const file of readdirSync('examples'))
   if (/\.(ember|mbr|asm|emberasm)$/i.test(file))
     add('Example ' + file, readFileSync('examples/' + file, 'utf8'));

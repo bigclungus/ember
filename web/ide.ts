@@ -4,6 +4,8 @@ import type * as M from 'monaco-editor';
 import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
 import {
   browserProject,
+  availablePath,
+  playgroundFiles,
   storageKey,
   isAsm,
   picker,
@@ -470,6 +472,7 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   tabs = project.tabs.filter((p) => files.has(p));
   $('project').textContent = dir?.name ?? 'Browser workspace';
   $('browser').hidden = !dir;
+  $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
   show(
     files.has(project.active)
@@ -634,6 +637,16 @@ on('download', () => {
   a.download = nameOf(active);
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+on('recover', () => {
+  if (folder) return;
+  const old = playgroundFiles(localStorage).files;
+  choose('Copy a playground file into this workspace', (q) =>
+    [...old].filter(([path]) => path.toLowerCase().includes(q)).map(([path, text]) => {
+      const dest = availablePath(files, validPath(path) ? path : '/recovered.mbr');
+      return { label: path, hint: 'Copy to ' + dest, run: () => add(dest, text) };
+    }),
+  );
 });
 on('import', () => input('upload').click());
 input('upload').onchange = async () => {

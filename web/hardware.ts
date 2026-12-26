@@ -260,7 +260,7 @@ export function hardware(trigger: HTMLElement, onApply: (demo?: string) => void)
         settings,
         el(
           'p',
-          'Word registers · byte offsets · decimal or hex. The area from I/O start to the stack is reserved. Unmapped slots fault. IRQ n uses vector word 4 + 4 × n. Leave IRQ blank for polling. Device time advances one CPU tick per step. RTC follows wall time.',
+          'Word registers · byte offsets · decimal or hex. The area from I/O start to the stack is reserved. Unmapped slots fault. For IRQ 1, the CPU reads the handler address stored at byte address 8 and jumps there. For IRQ n, store the handler address at 4 + 4 × n. Leave IRQ blank for polling. Device time advances one CPU tick per step. RTC follows wall time.',
         ),
       );
       if (!draft.parts.length) host.append(el('p', 'Empty board. Add a device above.'));

@@ -3,10 +3,8 @@ import { readFile } from 'node:fs/promises';
 
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
-  '/ide': ['ide.html', 'text/html; charset=utf-8'],
   '/mono.woff2': ['mono.woff2', 'font/woff2'],
   '/mono-license.txt': ['mono-license.txt', 'text/plain; charset=utf-8'],
-  '/ide.html': ['ide.html', 'text/html; charset=utf-8'],
   '/hardware.css': ['hardware.css', 'text/css; charset=utf-8'],
   '/hardware.js': ['hardware.js', 'text/javascript; charset=utf-8'],
   '/peripherals.js': ['peripherals.js', 'text/javascript; charset=utf-8'],
@@ -43,22 +41,23 @@ const files: Record<string, [string, string]> = {
   '/types.js': ['types.js', 'text/javascript; charset=utf-8'],
   '/toolchain.js': ['toolchain.js', 'text/javascript; charset=utf-8'],
   '/analysis.js': ['analysis.js', 'text/javascript; charset=utf-8'],
-  '/syntax.js': ['syntax.js', 'text/javascript; charset=utf-8'],
   '/language.js': ['language.js', 'text/javascript; charset=utf-8'],
   '/compiler.js': ['compiler.js', 'text/javascript; charset=utf-8'],
-  '/studio.js': ['studio.js', 'text/javascript; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/cpu.js': ['cpu.js', 'text/javascript; charset=utf-8'],
   '/debugger.js': ['debugger.js', 'text/javascript; charset=utf-8'],
   '/assembler.js': ['assembler.js', 'text/javascript; charset=utf-8'],
   '/program-storage.js': ['program-storage.js', 'text/javascript; charset=utf-8'],
-  '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/ember_cpu_web.wasm': ['ember_cpu_web.wasm', 'application/wasm'],
 };
 
 http
   .createServer(async (req, res) => {
-    const path = new URL(req.url ?? '', 'http://localhost').pathname;
+    const { pathname: path, search } = new URL(req.url ?? '', 'http://localhost');
+    if (['/ide', '/ide/', '/ide.html', '/index.html'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
+      // Relative locations preserve the app mount point behind a reverse proxy.
+      const location = (path === '/ide/' ? '../' : './') + search;
+      return res.writeHead(308, { location }).end();
+    }
     if (path === '/healthz') return res.writeHead(200).end('ok');
     if (path === '/connected') {
       res.writeHead(200, {

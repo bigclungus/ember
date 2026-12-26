@@ -4,7 +4,7 @@
 
 ## Full-page IDE
 
-[Open Ember IDE](https://apps.clung.us/ember/ide) for a Monaco workspace backed by the same Rust compiler, assembler and CPU as the playground. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
+The IDE runs Monaco and the Rust compiler, assembler and CPU in your browser. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
 
 Write `///` lines above a declaration. Plain `//` comments between them or before the declaration are ignored. A blank line or `////` divider ends the group. Use a bare `///` for a paragraph break. Hover a name or expand a completion to read docs from the current sources, including libraries. On touchscreens, put the cursor on the name and tap the book in the editing strip. The command palette also has **Show documentation at cursor**.
 
@@ -20,7 +20,7 @@ Brackets link to a declaration when the IDE can resolve it. Backticks only forma
 
 Click the gutter or press F9 to toggle a breakpoint. F5 starts or resumes debugging. Step over with F10, into a call with F11 and out with Shift+F11. Use EmberASM above the editor to view generated instructions or save an editable copy. Value evaluates an expression on an isolated CPU. Memory accepts addresses and labels.
 
-The first visit copies any existing playground drafts. The IDE then autosaves a separate workspace in this browser. Clearing site storage removes browser files. Download files you want to keep elsewhere.
+The IDE autosaves browser files. New browser workspaces start with your old playground drafts and ASM slots. If you already used both editors, press F1 and choose **Recover playground files** to copy a saved file without overwriting your work. Clearing site storage removes browser files. Download files you want to keep elsewhere.
 
 In browsers with a directory picker, Open local folder switches to a separate project. It reads UTF-8 Ember and assembly files up to 1 MB each, skipping hidden and build directories. Save (Ctrl+S) writes the active file explicitly and checks for external edits. Reopen the folder after reloading. Local file names and contents stay out of browser storage. Import and Download are also available without folder access.
 
@@ -38,7 +38,7 @@ On phones the filename opens file tabs and assembly tools. Tap the code to edit 
 
 Load models queries `/models`. Select a model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Workspace allows reading other project files and diagnostics. Large files are excerpted and Agent mode can request more lines. Agent requires native tool calling and may make up to six model requests per turn. It can search the current manual, read shared code, check a scratch build in a separate worker and offer changes. Review the diff before applying. Local files still require Save.
 
-Each build indexes this manual, the playground guides and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.
+Each build indexes this manual, the language and assembly guides and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.
 
 The IDE also indexes [ember-std](https://github.com/Centronias/ember-std) at build time. Type `std::mem::` for suggestions, hover a name for its declaration and doc comments, or use F12 or Ctrl/Cmd-click to open the read-only source. On phones, put the cursor on a name and tap **Go to definition** on the editing toolbar. The standard library snapshot is for reference only. Declare your repository and imports as usual. The snapshot revision appears in the file tree and may differ from a project pin. Unqualified names use a name-based lookup, so prefer qualified paths for ambiguous names.
 
@@ -511,9 +511,9 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ## Board hardware
 
-Open **Hardware** in the playground header or the circuit board icon in the IDE. Choose **Starter preset** and **Apply** for a keyboard, display, GPIO bank, timer, square wave speaker and RTC. **Run starter ASM demo** loads a self-contained example with that preset. Click the keyboard, then type letters. Esc releases focus. The IDE creates a fresh assembly file. The playground runs the demo in the debugger and leaves your editor intact.
+Open **Hardware** using the circuit board icon in the IDE. Choose **Starter preset** and **Apply** for a keyboard, display, GPIO bank, timer, square wave speaker and RTC. **Run starter ASM demo** loads a self-contained example with that preset. Click the keyboard, then type letters. Esc releases focus. The IDE creates a fresh assembly file.
 
-Edit addresses and optional IRQ numbers, add or remove devices, then apply to rebuild with that layout. Export and import a board as JSON to share it. The selection persists across visits in this browser. **Source devices** restores the original playground behavior for existing programs with `io` or `@io`. A board owns its devices and rejects those declarations. Importing a driver cannot change a board.
+Edit addresses and optional IRQ numbers, add or remove devices, then apply to rebuild with that layout. Export and import a board as JSON to share it. The selection persists across visits in this browser. **Source devices** uses source declarations for existing programs with `io` or `@io`. A board owns its devices and rejects those declarations. Importing a driver cannot change a board.
 
 The default board reserves the area from `0xE0000` up to the stack (or the end of memory without a stack). The board compiler stops the Ember heap at the start of that region. For smaller memory layouts move the I/O start and devices below the stack. Device registers take aligned, 32-bit word accesses. Byte transfers, unconnected addresses in that region and writes to read-only registers fault. Inspecting a register in the debugger does not consume a queued key. Address offsets below count bytes.
 
@@ -532,7 +532,7 @@ Timers follow virtual time, one tick of the board clock per CPU step, including 
 
 Read DATA once per event. Bits 0 through 7 contain a USB keyboard usage ID. A through Z are 4 through 29, 1 through 0 are 30 through 39, Enter is 40, Backspace 42, Tab 43, Space 44 and right, left, down, up are 79 through 82. Bit 8 marks release. Bits 9 through 13 mark Shift, Ctrl, Alt, Meta and repeat. The keyboard keeps its interrupt pending while the queue has data. The browser supplies physical key codes where available. Software keyboards synthesize press and release for a limited set of text input.
 
-Hardware IRQs and INT share the same writable vector words. IRQ n reads the word at `4 + 4 * n`. The lowest enabled pending line wins. Use a stack and enable interrupts after installing handlers. The Ember web board build leaves all 256 entries zeroed after a jump at address 0. A driver installs its own raw entry point with a function pointer store. Raw handlers must preserve the registers they use and exit with IRET. Ordinary functions return with RET and can be called by the raw handler.
+Hardware IRQs and INT share the same writable vector words. For IRQ 1, the CPU reads the handler address stored at byte address 8 and jumps there. For IRQ n, store the address at `4 + 4 * n`. The lowest enabled pending line wins. Use a stack and enable interrupts after installing handlers. The Ember web board build leaves all 256 entries zeroed after a jump at address 0. A driver installs its own raw entry point with a function pointer store. Raw handlers must preserve the registers they use and exit with IRET. Ordinary functions return with RET and can be called by the raw handler.
 
 ```ember
 asm fn keyIRQ() {

@@ -1,489 +1,340 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ember · EmberASM &amp; EmberCPU</title>
-  <meta name="description" content="Write Ember, inspect the generated EmberASM and step through programs on EmberCPU.">
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="hardware.css">
-</head>
-<body>
-  <main>
-    <header class="page-header">
-      <h1>Ember</h1>
-        <div class="pane-tabs" role="tablist" aria-label="Workspace">
-          <button type="button" role="tab" id="tab-code" aria-selected="false" aria-controls="panel-code" tabindex="-1">Code</button>
-          <button type="button" role="tab" id="tab-reference" aria-selected="true" aria-controls="panel-reference">EmberASM</button>
-          <button type="button" role="tab" id="tab-debugger" aria-selected="false" aria-controls="panel-debugger" tabindex="-1">Debugger</button>
-        </div>
-      <div id="mobile-toggle"><button id="primary">Editor</button><button id="secondary">Inspect</button></div>
-      <button id="hardware" type="button">Hardware</button>
-      <a class="ide-link" href="./ide">Open IDE ↗</a>
-      <a href="https://github.com/bigclungus/toy-cpu">GitHub ↗</a>
-    </header>
-    <div class="layout">
-      <section id="work">
-        <div id="source-work" hidden>
-          <div class="toolbar">
-            <strong>Ember</strong>
-            <button id="transfer">Edit as EmberASM</button>
-            <button id="source-debug">Debug</button>
-            <button id="source-run" class="accent">▶ Run</button>
-          </div>
-          <div class="toolbar files" id="file-bar">
-            <select id="source-file" aria-label="Ember file"></select>
-            <button id="new-file">New file</button>
-            <button id="rename-file">Rename</button>
-            <button id="delete-file">Delete</button>
-          </div>
-          <form class="toolbar files" id="file-form" hidden>
-            <input id="file-path" aria-label="Absolute project path" placeholder="/math.mbr" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-            <button id="save-path" class="accent">Create</button>
-            <button type="button" id="cancel-path">Cancel</button>
-          </form>
-          <div id="library-bar" class="toolbar files" hidden>
-            <span id="library-info" role="status"></span>
-            <button id="update-libraries">Update libraries</button>
-          </div>
-          <div id="file-hint" hidden></div>
-          <div class="source-shell">
-            <div class="source-gutter"><div id="numbers"></div></div>
-            <textarea id="source" aria-label="Ember source code" spellcheck="false" wrap="off">io success: Lamp;
-
-fn factorial(n: Uint): Uint {
-  if n &lt;= 1 {
-    1
-  } else {
-    n * factorial(n - 1)
-  }
-}
-
-fn main(): () {
-  let result: Uint = factorial(5);
-  *(1000 as *Uint) = result;
-  *success = result == 120;
-}</textarea>
-          </div>
-          <div id="compiler-status" class="notice" role="status"></div>
-          <details id="guide">
-            <summary>Ember quick reference</summary>
-            <h3>Modules</h3>
-            <p>Run and Debug start at the root <code>fn main()</code> in <code>/main.mbr</code>. Add files with <b>New file</b>. Each <code>mod name;</code> loads one matching file, either <code>name.mbr</code> or <code>name/mod.mbr</code>. Both layouts also accept <code>.ember</code>.</p>
-            <pre>// /main.mbr
-mod math { mod ops; }
-use math::ops::{add, double};
-fn main() { let n = double(add(10, 11)); }</pre>
-            <pre>// /math/ops.mbr
-fn add(x: Uint, y: Uint): Uint { x + y }
-fn double(x: Uint): Uint { x + x }</pre>
-            <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and a leading <code>::</code> for the current application or library root, as in <code>use ::mem::alloc;</code> or <code>::mem::alloc(4)</code>.</p>
-            <p>Declarations are public. <code>use ::mem::copySlice;</code> adds a local name only. Add <code>export copySlice;</code> to share it with callers, or use <code>export ::mem::copySlice;</code> alone to forward it without a local binding. Both directives accept groups, aliases and wildcards. A wildcard selects declarations and explicit exports.</p>
-            <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function and cannot declare IO. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
-            <h3>Textual includes</h3>
-            <p>To share a namespace, put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
-            <h3>Public GitHub libraries</h3>
-            <pre>!@repo(pkg, https://github.com/owner/repo.git, release/v1)
-use pkg::mem::alloc;</pre>
-            <p>Omit the last argument for <code>master</code>. Use <code>HEAD</code> for the default branch, or specify a branch, tag or commit SHA. The <code>@!repo</code> spelling also works. Use separate aliases for different revisions.</p>
-            <p>For a textual include, write <code>@!include(pkg/std/string)</code>. Within a library, <code>/</code> starts at that repository’s root. Open files in the picker to see their commits. Reload or choose <b>Update libraries</b> to refresh moving refs. The commit link and source files show the selected revision even if the build fails. A full commit SHA keeps the same version across reloads. Only run code you trust.</p>
-            <p>The default machine has 1 MiB of memory and a 64 KiB stack. Set <code>@!memory(512 KiB)</code> and <code>@!stack(32 KiB)</code> on separate lines in the entry file to use a smaller machine.</p>
-            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use Uint, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value. For a single expression, write `fn inc(n: Int): Int = n + 1;`. Newlines end complete statements. Continue after an operator or end a line with <code>\</code> to join it to the next one. You can omit the return type. <code>fn zero() = 0;</code> returns <code>Uint</code>, while <code>fn zero(): Byte = 0;</code> returns <code>Byte</code>. Ember infers results from the function body. Give recursive functions an explicit result if inference would depend on itself.</p>
-            <pre>io key: TextIn = textIn(keyInt);
-io display: TextOut = textOut(32);
-io button: Switch = switch(_);
-io light: Lamp;
-
-fn keyInt() {
-  let c = *key;
-  if c as Uint &gt;= 32 &amp;&amp; c as Uint &lt; 127 { display[0] = c; }
-}
-
-fn main() {
-  loop { *light = *button; }
-}</pre>
-            <p>Use <code>_</code> to poll without interrupts. Locals are mutable. Try <code>let p = 1000 as *Uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
-            <p>Ember infers generic arguments from inputs and the expected result. If a type is ambiguous, annotate the result or supply the type arguments explicitly. The compiler checks each requested version separately and reuses it for repeated calls. Open <b>Mono</b> to inspect the concrete functions.</p>
-            <pre>fn max&lt;T&gt;(a: T, b: T): T {
-  if a &gt; b { a } else { b }
-}
-
-fn main() {
-  let x = max(2, 7);
-  let y = max(-3, 1);
-  let narrow = max&lt;Byte&gt;(2, 7);
-  let compare: (Int, Int) -&gt; Int = max;
-}</pre>
-            <pre>fn inc(n: Int): Int { n + 1 }
-
-fn main(): () {
-  let f: (Int) -> Int = inc;
-  let a: &amp;3 Int = [-2, 0, 4];
-  let s: &amp;Int = a[1..3];
-  s[0] = f(s[1]);
-  let p = s.ptr;
-  *p = f(*p);
-}</pre>
-            <h3>Lambdas</h3>
-            <p>Lambdas are function pointers. Give the parameters types or let the expected signature supply them. For one parameter, omit the header to use <code>it</code>. The last expression gives the result. Annotate the pointer to specify the return type.</p>
-            <pre>fn apply(x: Uint, f: (Uint) -&gt; Uint): Uint { f(x) }
-
-fn main() {
-  let add = { x: Uint, y: Uint -&gt; x + y };
-  let positive: (Uint) -&gt; Bool = { it &gt; 0 };
-  let n = apply(5) { x -&gt; x + 1 };
-}</pre>
-            <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and IO. Stored callbacks cannot capture locals.</p>
-            <p>Direct calls to <code>inline fn</code> and <code>inline asm fn</code> expand in the caller. A lambda passed directly to an inline callback can capture and change locals. In <code>foreach { ... }</code>, use <code>return@foreach</code> to leave the callback or <code>return</code> to leave the enclosing function. Mark a parameter <code>noinline</code> to store or return an ordinary function pointer.</p>
-            <h3>Structs, tuples and enums</h3>
-            <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
-            <pre>io display: TextOut = textOut(2);
-
-struct Ready
-struct Pair&lt;T&gt; { first: T, second: T, state: Ready }
-enum Choice&lt;T&gt; { none, one(T), both { items: Pair&lt;T&gt; } }
-
-fn main() {
-  let a = 12;
-  let a = "banana";
-  let pair = Pair&lt;Char&gt; { first: a[0], second: '!', state: Ready };
-  let choice = Choice&lt;Char&gt;::both { items: pair };
-  let chars = switch choice {
-    Choice::none -&gt; ('?', '?'),
-    Choice::one -&gt; (choice.0, '!'),
-    Choice::both -&gt; (choice.items.first, choice.items.second),
-  };
-  display[0] = chars.0;
-  display[1] = chars.1;
-}</pre>
-            <p>Switch on an enum variable. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
-            <h3>Type aliases and specialized methods</h3>
-            <pre>struct Vector&lt;T&gt; { first: T }
-struct Map&lt;K, V&gt; { key: K, value: V }
-typealias String = Vector&lt;Char&gt;;
-typealias IntMap&lt;V&gt; = Map&lt;Int, V&gt;;
-
-impl String { fn code(self) = self.first as Uint; }
-impl&lt;V&gt; IntMap&lt;V&gt; { fn read(self) = self.value; }
-impl Uint { fn bump(self) { *self = *self + 1; } }</pre>
-            <p>Aliases share the underlying type’s layout and methods. <code>impl String</code> also extends <code>Vector&lt;Char&gt;</code>. Declare free parameters after <code>impl</code>. Two implementations may share a method name only when no concrete receiver could match both. Inspect alias definitions in Types.</p>
-            <h3>Associated functions and cleanup</h3>
-            <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec::first(v)</code> pass the original receiver by address.</p>
-            <pre>io display: TextOut = textOut(2);
-
-struct Vec&lt;T&gt; { elements: &amp;T, size: Uint }
-impl&lt;T&gt; Vec&lt;T&gt; {
-  fn new(elements: &amp;T): Self {
-    Self { elements, size: elements.size }
-  }
-  fn first(self): T { self.elements[0] }
-  fn clear(self) { self.size = 0; }
-}
-fn Vec&lt;T&gt;.last(self): T { self.elements[self.size - 1] }
-
-fn main() {
-  let storage = [0 as Byte; 2];
-  let v = Vec::new(storage[..]);
-  v.elements[0] = 'o' as Byte;
-  v.elements[1] = 'k' as Byte;
-  display[0] = Vec::first(v) as Char;
-  display[1] = v.last() as Char;
-  v.clear();
-}</pre>
-            <p>The caller supplies the storage. <code>v.clear()</code> sets the element count to zero and leaves the buffer available for reuse.</p>
-            <h3>Arrays, slices and pointers</h3>
-            <p>Use <code>&amp;T</code> for a slice and <code>&amp;5 T</code> for a fixed array of five elements. For example, <code>&amp;3 &amp;4 Uint</code> stores three rows of four integers. In expressions, <code>&amp;x</code> takes the address of <code>x</code>.</p>
-            <pre>let arr: &amp;3 Char = "abc";
-let p = &amp;arr;              // *&amp;3 Char
-let s: &amp;Char = &amp;arr;       // whole slice
-let tail = arr[1..];       // size 2
-let ptr = tail as *Char;   // &amp;arr[1]
-ptr[0] = 'B';              // changes arr[1]</pre>
-            <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p><code>textOut(10)</code> is a write-only <code>&amp;10 Char</code>. Use <code>display[i] = c</code>. Pass <code>display</code> to a function expecting <code>&amp;Char</code> to share the display’s address and width. Reading a cell or copying the array by value faults at runtime.</p>
-            <p><code>sizeOf&lt;T&gt;()</code> counts bytes. A Byte, Bool or Char takes one, an Int, Uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
-            <p>Import <code>alloc</code> and <code>free</code> from your library or define them in your program. Give the raw byte allocator a separate name such as <code>allocBytes</code>. For a generic allocator returning <code>&amp;T</code>, write <code>let words: &amp;Uint = alloc(4);</code> or <code>let words = alloc&lt;Uint&gt;(4);</code>.</p>
-            <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
-            <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal.</p>
-            <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
-            <h3>Allowed casts with <code>as</code></h3>
-            <pre>Bool     → Uint, Int, Byte
-Byte     → Uint, Int, Char, Bool
-Char     → Byte, Uint, Int
-Int      → Uint, Byte, Char, Bool
-Uint     → Int, Byte, Char, Bool, *T
-*T       → Uint, *U
-&amp;N T     → *T
-&amp;T       → *T</pre>
-            <p>Each step must be explicit. Numeric addresses go through <code>Uint</code>. A pointer cast preserves the address, including any misalignment.</p>
-            <p>For a character slice, use <code>src[i] as Byte</code> to convert one element or <code>src.ptr as *Byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
-            <h3>Embedded EmberASM</h3>
-            <pre>fn rotate(x: Uint, n: Uint): Uint {
-  asm(a = x, b = n) -&gt; a {
-    rol a, b
-  }
-}
-
-asm fn rotateRaw(x: Uint, n: Uint): Uint {
-  rol a, b
-  ret
-}</pre>
-            <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>Uint</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
-            <p>Write one instruction per line. Use <code>;</code> for comments and local labels for jumps. Only <code>@asm:push</code> and <code>@asm:pop</code> directives are allowed. Raw <code>asm fn</code> bodies receive the first three argument words in A, B and C, then at <code>[sp + 4]</code> and above. Preserve D, E, F and SP yourself and return scalars in A with <code>ret</code>.</p>
-          </details>
-        </div>
-        <div id="asm-work">
-          <div class="toolbar">
-      <div class="gutter-mode" role="group" aria-label="Gutter numbering">
-        <span>Gutter</span>
-        <label title="EmberASM line numbers, starting at 1">
-          <input type="radio" name="gutter-mode" id="line-numbers" checked>Lines
-        </label>
-        <label title="Byte addresses matching the PC, starting at 0">
-          <input type="radio" name="gutter-mode" id="instruction-numbers">Instructions
-        </label>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#11141b" />
+    <title>Ember IDE</title>
+    <meta name="description" content="Write Ember, inspect generated EmberASM and debug programs on EmberCPU." />
+    <link rel="preload" href="mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="codicon.css" />
+    <link rel="stylesheet" href="ide.css" />
+    <link rel="stylesheet" href="hardware.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg width="25" height="30" viewBox="0 0 30 36" aria-hidden="true">
+          <path
+            fill="#ff8757"
+            d="M16 1C21 11 5 13 6 22c-2-1-3-4-3-4C-3 35 19 40 27 28c5-9-3-18-5-20 .8 5-2 7-2 7C21 10 21 6 16 1Z"
+          />
+          <path fill="#ffdb97" d="M15 34c-8-4-4-11 2-16-1 7 9 9-2 16" />
+        </svg>
+        Ember <span>IDE</span>
       </div>
-
-            <button id="load" disabled>Load / reset</button>
-            <button id="asm-run" class="accent" disabled>▶ Run</button>
-          </div>
-        <div class="editor-shell">
-          <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
-          <div class="editor-area">
-            <div class="highlights-clip" aria-hidden="true"><div id="highlights"></div></div>
-            <textarea id="program" aria-label="EmberASM program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1 at address 100
-@pp:define count, 5
-mov a, %count
-mov b, 0
-loop:
-  add b, a
-  sub a, 1
-  cmp a, 0
-  jgt loop
-mov [100], b
-halt</textarea>
-          </div>
+      <button id="quick" title="Quick open (Ctrl+P)" data-icon="search">Go to file <kbd>Ctrl P</kbd></button>
+      <button
+        id="file-menu"
+        aria-label="File tabs and assembly tools"
+        aria-expanded="false"
+        aria-controls="tabs crumb"
+      >
+        <span><strong id="file-title"></strong><small id="file-status"></small></span
+        ><i class="codicon codicon-chevron-down"></i>
+      </button>
+      <nav>
+        <button id="save" title="Save file (Ctrl+S)" data-icon="save"></button>
+        <button id="build" data-icon="tools" title="Build (Ctrl+Shift+B)">Build</button>
+        <button id="debug" data-icon="debug-alt" title="Start debugging (F5)">Debug</button>
+        <button id="run" class="accent" data-icon="play" title="Run (Ctrl+F5)">Run</button>
+      </nav>
+    </header>
+    <main>
+      <div class="rail">
+        <button id="explore" data-icon="files" title="Explorer (Ctrl+B)" class="selected"></button>
+        <button id="search" data-icon="search" title="Search workspace (Ctrl+Shift+F)"></button>
+        <button id="panels" data-icon="layout-panel" title="Toggle panels"></button>
+        <button id="hardware" aria-label="Hardware" data-icon="circuit-board" title="Hardware"></button>
+        <button id="cpu" data-icon="debug-alt" title="Toggle debugger"></button>
+        <button id="ask" data-icon="sparkle" title="Ask about selection (Ctrl+I)"></button>
+        <button id="generated" data-icon="code" title="View generated EmberASM"></button>
+        <div class="space"></div>
+        <button id="commands" data-icon="terminal" title="Command palette (F1)"></button>
+        <button id="help" data-icon="question" title="Keyboard shortcuts"></button>
+      </div>
+      <button id="shade" aria-label="Close drawer" hidden></button>
+      <aside id="sidebar">
+        <div class="bar">
+          <h2>Explorer</h2>
+          <button id="new" data-icon="new-file" title="New file (Ctrl+N)"></button>
+          <button id="import" data-icon="cloud-upload" title="Import files"></button>
+          <button id="folder" data-icon="folder-opened" title="Open local folder"></button>
+          <button id="browser" data-icon="browser" title="Return to browser files" hidden></button>
+          <input type="file" multiple hidden id="upload" accept=".asm,.emberasm,.s,.ember,.mbr" />
         </div>
-        <div class="buttons storage-controls">
-          <label for="program-slot">Program slot</label>
-          <select id="program-slot" aria-label="Program slot"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
-          <button id="save-slot" type="button">Save to slot</button><button id="load-slot" type="button">Open slot</button>
+        <div id="workspace">
+          <i class="codicon codicon-chevron-down"></i><strong id="project">Workspace</strong>
         </div>
-        <p id="storage-status" role="status"></p>
-          <div class="notice" id="asm-status" role="status"></div>
+        <div id="files"></div>
+        <div class="bar mini">
+          <button id="rename" data-icon="edit" title="Rename active file"></button>
+          <button id="delete" data-icon="trash" title="Delete active file"></button>
+          <button id="download" data-icon="cloud-download" title="Download active file"></button>
+          <button id="recover" data-icon="history" title="Recover playground files" hidden></button>
+          <button id="refresh" data-icon="refresh" title="Update libraries"></button>
         </div>
-        <div id="runtime" hidden>
-          <div class="toolbar" id="run-tools">
-            <strong>EmberCPU</strong>
-            <button id="reset">Reset</button>
-            <button id="step" disabled>Step</button>
-            <button id="step-line" title="Step over calls on this line" disabled>Step line</button>
-            <button id="step-into" title="Follow calls to the next source line" disabled>Step into line</button>
-            <button id="step-out" title="Run until this call returns" disabled>Step out</button>
-            <button id="run" class="accent" disabled>▶ Run</button>
-            <button id="stop" disabled>Stop</button>
-          </div>
-          <div class="toolbar trace">
-            <button id="show-source">Ember</button>
-            <button id="show-asm">EmberASM</button>
-            <span id="trace-info"></span>
-          </div>
-          <div id="listing" tabindex="0" aria-label="Loaded program"></div>
-          <p id="status" role="status" aria-live="polite">Loading EmberCPU…</p>
-          <div class="tip">Click an executable row to toggle a breakpoint.</div>
-          <h3>I/O devices</h3>
-        <div id="devices">No I/O devices declared.</div>
+        <details open>
+          <summary>Outline</summary>
+          <div id="outline"></div>
+        </details>
+        <div class="resize" id="width"></div>
+      </aside>
+      <section id="center">
+        <div id="tabs"></div>
+        <div id="crumb">
+          <button id="undo" data-icon="discard" title="Undo"></button>
+          <button id="redo" data-icon="redo" title="Redo"></button>
+          <button id="breakpoint" data-icon="debug-breakpoint" title="Toggle breakpoint at cursor"></button>
+          <span id="path"></span><span class="space"></span
+          ><button id="split" data-icon="split-horizontal" title="Toggle live EmberASM split view">
+            Live ASM</button
+          ><button id="addresses" title="Toggle instruction addresses" hidden>Show addresses</button
+          ><button id="source-link" title="Jump to corresponding source or generated assembly">
+            EmberASM</button
+          ><button id="copyasm" hidden>Save as ASM</button
+          ><button id="target" title="Choose Ember entry file"></button>
         </div>
-      </section>
-      <div id="split" role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin="35" aria-valuemax="65" aria-valuenow="52" tabindex="0"></div>
-      <aside id="side-pane" aria-label="Tools">
-        <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
-          <div class="stage-tabs" aria-label="Compiler stage">
-            <button>Tokens</button><button aria-pressed="true">AST</button><button>Types</button><button>Mono</button><button>EmberASM</button><button>Machine</button><button>Value</button>
+        <div id="editors">
+          <div id="editor"><span id="loading">Starting Monaco…</span></div>
+          <section id="assembly" hidden>
+            <div class="bar">
+              <h2>Live EmberASM</h2>
+              <span id="mapping"></span
+              ><button id="ask-asm" data-icon="sparkle" title="Ask about selected assembly"></button
+              ><button id="close-asm" data-icon="close" title="Close live assembly"></button>
+            </div>
+            <div id="asm-editor"></div>
+          </section>
+        </div>
+        <div id="touchbar">
+          <button id="edit-undo" data-icon="discard" aria-label="Undo"></button>
+          <div id="symbols"></div>
+          <button id="edit-definition" data-icon="go-to-file" aria-label="Go to definition" title="Go to definition"></button>
+          <button id="edit-chat" data-icon="sparkle" aria-label="Ask about selection"></button>
+          <button id="done-edit">Done</button>
+        </div>
+        <section id="dock">
+          <div class="resize" id="height"></div>
+          <div class="bar scroll">
+            <button data-view="output" class="selected">Output</button>
+            <button data-view="problems">Problems <b id="count">0</b></button>
+            <button data-view="value">Value</button>
+            <button data-view="memory">Memory</button>
+            <button data-view="stack">Stack</button>
+            <button data-view="ast">AST</button>
+            <button data-view="tokens">Tokens</button>
+            <button data-view="machine">Machine</button>
+            <div class="space"></div>
+            <button id="collapse" data-icon="chevron-down" title="Hide panel (Ctrl+J)"></button>
           </div>
-          <div id="value-view" hidden>
+          <div id="output" class="pane"></div>
+          <div id="problems" class="pane" hidden></div>
+          <div id="value" class="pane" hidden>
             <form id="value-form">
-              <label for="value-expr">Inspect an Ember expression</label>
-              <div class="toolbar files">
-                <input id="value-expr" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder='String::new("abcd")' required>
-                <button class="accent" type="submit">Inspect</button>
-              </div>
+              <input
+                id="value-expr"
+                spellcheck="false"
+                aria-label="Ember expression"
+                autocomplete="off"
+                placeholder="Enter an Ember expression"
+                required
+              /><button class="accent">Inspect</button>
             </form>
-            <div class="tip">Runs on a separate CPU with your project declarations. Skips <code>main()</code> and leaves the debugger untouched.</div>
-            <div id="value-status" class="notice" role="status"></div>
+            <div id="value-status" role="status"></div>
             <div id="value-tree"></div>
-          </div>
-          <div id="stage"></div>
-        </div>
-        <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
-        <div class="reference-tabs" role="tablist" aria-label="EmberASM reference">
-          <button type="button" role="tab" id="tab-instructions" aria-selected="true" aria-controls="panel-instructions">Instructions</button>
-          <button type="button" role="tab" id="tab-directives" aria-selected="false" aria-controls="panel-directives" tabindex="-1">Directives</button>
-          <button type="button" role="tab" id="tab-terms" aria-selected="false" aria-controls="panel-terms" tabindex="-1">Terms</button>
-        </div>
-        <div class="table-wrap" role="tabpanel" id="panel-instructions" aria-labelledby="tab-instructions">
-          <table class="reference">
-            <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
-            <tbody>
-              <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
-              <tr><th scope="row"><code>HALT</code></th><td><code>HALT</code></td><td>Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, src</code></td><td>Copy a register or a 20-bit immediate into a register.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV A, byte [key]</code><br><code>MOV byte [B + 1], A</code></td><td>Load one byte with zero extension or store the low eight bits. Use byte access for all devices. Word transfers use four bytes, little-endian, at a multiple of four.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [addr]</code></td><td>Read a word at an absolute address. <code>MOV A, [item]</code> reads the value stored at item. <code>MOV A, item</code> copies its address.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV [addr], reg</code></td><td>Write a register to an absolute address. Examples include <code>MOV [item + 4], A</code> and <code>MOV [100], B</code>.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [base + offset]</code></td><td>Read a word from memory into a register. Example <code>MOV A, [SP + 12]</code>.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV [base + offset], reg</code></td><td>Write a register to memory. Example <code>MOV [B], A</code>.</td></tr>
-              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, src</code></td><td>Add to the first register, wrapping at 32 bits.</td></tr>
-              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, src</code></td><td>Subtract from the first register, wrapping at 32 bits.</td></tr>
-              <tr><th scope="row"><code>MUL</code></th><td><code>MUL reg, src</code></td><td>Multiply the first register by the second operand, keeping the low 32 bits.</td></tr>
-              <tr><th scope="row"><code>DIV</code></th><td><code>DIV reg, src</code></td><td>Unsigned integer division into the first register, discarding the remainder; division by zero faults without changing state.</td></tr>
-              <tr><th scope="row"><code>SHL</code></th><td><code>SHL reg, src</code></td><td>Logical left shift of the first register by the second; discarded bits are lost, counts of 32 or more yield 0.</td></tr>
-              <tr><th scope="row"><code>SHR</code></th><td><code>SHR reg, src</code></td><td>Logical right shift of the first register by the second, filling with zeros; counts of 32 or more yield 0.</td></tr>
-              <tr><th scope="row"><code>ROL</code></th><td><code>ROL reg, src</code></td><td>Rotate the first register left by the second modulo 32.</td></tr>
-              <tr><th scope="row"><code>ROR</code></th><td><code>ROR reg, src</code></td><td>Rotate the first register right by the second modulo 32.</td></tr>
-              <tr><th scope="row"><code>AND</code></th><td><code>AND reg, src</code></td><td>Bitwise AND the two operands, storing the result in the first.</td></tr>
-              <tr><th scope="row"><code>OR</code></th><td><code>OR reg, src</code></td><td>Bitwise OR the two operands, storing the result in the first.</td></tr>
-              <tr><th scope="row"><code>XOR</code></th><td><code>XOR reg, src</code></td><td>Bitwise XOR the two operands, storing the result in the first.</td></tr>
-              <tr><th scope="row"><code>CMP</code></th><td><code>CMP reg, src</code></td><td>Compare unsigned values. Set S bit 0 for equality and bit 3 for less than. Clear each when false and preserve other bits.</td></tr>
-              <tr><th scope="row"><code>PUSH</code></th><td><code>PUSH reg</code></td><td>Push the starting register value; <code>PUSH SP</code> pushes the old SP.</td></tr>
-              <tr><th scope="row"><code>POP</code></th><td><code>POP reg</code></td><td>Pop into the register; for <code>POP SP</code>, the popped value replaces the incremented SP.</td></tr>
-              <tr><th scope="row"><code>CALL</code></th><td><code>CALL addr</code></td><td>Push the next PC and jump to addr.</td></tr>
-              <tr><th scope="row"><code>RET</code></th><td><code>RET</code></td><td>Pop PC and jump directly; an out-of-memory address faults without popping.</td></tr>
-              <tr><th scope="row"><code>ENABLEINT</code> / <code>DISABLEINT</code></th><td><code>ENABLEINT</code> / <code>DISABLEINT</code></td><td>Set or clear S bit 2, enabling or disabling interrupts.</td></tr>
-              <tr><th scope="row"><code>INT</code></th><td><code>INT n</code></td><td>Invoke vector n (0 to 255) even if device interrupts are disabled. The word at 4 + 4 × n holds the handler address. Saves PC + 4 and S on the stack. A missing, zero or invalid target or nested INT faults. Start with <code>jmp start</code>, then <code>@asm:data handler</code> for INT 0. End the handler with IRET.</td></tr>
-              <tr><th scope="row"><code>IRET</code></th><td><code>IRET</code></td><td>Restore S and PC from the interrupt stack frame and leave the handler; faults outside a handler or on invalid frame.</td></tr>
-              <tr><th scope="row"><code>JMP</code></th><td><code>JMP addr</code></td><td>Jump unconditionally.</td></tr>
-              <tr><th scope="row"><code>JE</code></th><td><code>JE addr</code></td><td>Jump if S bit 0 is set.</td></tr>
-              <tr><th scope="row"><code>JNE</code></th><td><code>JNE addr</code></td><td>Jump if S bit 0 is clear.</td></tr>
-              <tr><th scope="row"><code>JLT</code></th><td><code>JLT addr</code></td><td>Jump if less than (S bit 3 set).</td></tr>
-              <tr><th scope="row"><code>JGT</code></th><td><code>JGT addr</code></td><td>Jump if greater than (S bits 0 and 3 clear).</td></tr>
-              <tr><th scope="row"><code>JLE</code></th><td><code>JLE addr</code></td><td>Jump if less than or equal (S bit 0 or 3 set).</td></tr>
-              <tr><th scope="row"><code>JGE</code></th><td><code>JGE addr</code></td><td>Jump if greater than or equal (S bit 3 clear).</td></tr>
-              <tr><th scope="row"><code>JO</code></th><td><code>JO addr</code></td><td>Jump if S bit 1 (overflow/underflow) is set.</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="table-wrap" role="tabpanel" id="panel-directives" aria-labelledby="tab-directives" hidden>
-          <table class="reference">
-            <thead><tr><th scope="col">Directive</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
-            <tbody>
-              <tr><th scope="row"><code>@pp:define</code></th><td><code>@pp:define name, text</code></td><td>Replace <code>%name</code> outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors.</td></tr>
-              <tr><th scope="row"><code>@conf:memory</code></th><td><code>@conf:memory bytes, stackBytes</code></td><td>Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default.</td></tr>
-              <tr><th scope="row"><code>@conf:noStack</code></th><td><code>@conf:noStack</code></td><td>Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions and INT fault, and device handlers are unavailable.</td></tr>
-              <tr><th scope="row"><code>@asm:push</code></th><td><code>@asm:push reg, ...</code></td><td>Emit a PUSH for each register from left to right. Requires at least one register.</td></tr>
-              <tr><th scope="row"><code>@asm:pop</code></th><td><code>@asm:pop reg, ...</code></td><td>Emit a POP for each register from left to right. To undo <code>@asm:push A, B</code>, use <code>@asm:pop B, A</code>. Each instruction steps separately.</td></tr>
-              <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address expr</code> or <code>#expr</code></td><td>Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words.</td></tr>
-              <tr><th scope="row"><code>@asm:byte</code></th><td><code>@asm:byte "hi", 0, 0</code></td><td>Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes.</td></tr>
-              <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
-              <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
-              <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr[, handler]</code></td><td>Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault.</td></tr>
-              <tr><th scope="row"><code>@io:textout</code></th><td><code>@io:textout name, device_addr, width</code></td><td>Write-only fixed display of <code>width</code> cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault.</td></tr>
-              <tr><th scope="row"><code>@io:textin</code></th><td><code>@io:textin name, device_addr[, handler]</code></td><td>Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault. Interrupt pending while unread if a handler is specified.</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="table-wrap" role="tabpanel" id="panel-terms" aria-labelledby="tab-terms" hidden>
-          <table class="reference">
-            <thead><tr><th scope="col">Term</th><th scope="col">Meaning</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">Statement</th><td>One instruction, directive, or comment per line. Outside quotes, <code>;</code> starts a comment. Directives start with <code>@</code>, except the <code>#</code> address shorthand. Operands are comma-separated; mnemonics and register names are case insensitive.</td></tr>
-              <tr><th scope="row"><code>reg</code></th><td><code>A</code>, <code>B</code>, <code>C</code>, <code>D</code>, <code>E</code>, <code>F</code>, <code>S</code>, <code>PC</code> or <code>SP</code>. All are readable and writable.</td></tr>
-              <tr><th scope="row"><code>number</code></th><td>Unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Prefixes and hex digits are case insensitive.</td></tr>
-              <tr><th scope="row"><code>expr</code></th><td>Chain numbers, labels and ASCII character literals with <code>+</code> or <code>-</code> from left to right. For example, <code>end - start + 1</code>. The assembler checks the final result against its field size.</td></tr>
-              <tr><th scope="row"><code>src</code></th><td>Register or unsigned 20-bit immediate expression (0 to 1,048,575). Each instruction occupies one word. Larger constants can be stored with <code>@asm:data</code> and read from memory.</td></tr>
-              <tr><th scope="row"><code>[base + offset]</code></th><td>One register plus an optional signed 16-bit offset in bytes (-32768 through 32767). Examples include <code>[A]</code>, <code>[SP - 8]</code> and <code>[B + %size]</code>. The CPU adds the offset at runtime and faults if the address falls outside memory.</td></tr>
-              <tr><th scope="row"><code>addr</code></th><td>An expression resolving to a byte address from 0 to 1048575.</td></tr>
-              <tr><th scope="row"><code>word32</code></th><td>Raw unsigned word from 0 to 4,294,967,295.</td></tr>
-              <tr><th scope="row"><code>value</code></th><td>An expression fitting a <code>word32</code>, or a string for <code>@asm:data</code> or <code>@asm:byte</code>.</td></tr>
-              <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
-              <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code> or <code>@asm:byte</code>. <code>\0</code> and <code>\n</code> represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors.</td></tr>
-              <tr><th scope="row"><code>device_addr</code></th><td>Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input.</td></tr>
-              <tr><th scope="row">Interrupts</th><td>Optional <code>handler</code> is an integer address or forward/backward label in loaded memory, outside device memory. Handlers require a stack. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. <code>IRET</code> restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically.</td></tr>
-              <tr><th scope="row">Program slots</th><td>The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared.</td></tr>
-              <tr><th scope="row">SP / stack</th><td>PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
-              <tr><th scope="row">Memory / PC</th><td>1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
-              <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again.</td></tr>
-              <tr><th scope="row">Arithmetic / S bit 1</th><td>ADD, SUB and MUL write the low 32 bits and continue. A wrap sets S bit 1 for JO. Otherwise they clear it, as does successful DIV. This flag update also applies when S is the destination. Division by zero faults without changing state.</td></tr>
-            </tbody>
-          </table>
-        </div>
-        </div>
-        <div id="panel-debugger" role="tabpanel" aria-labelledby="tab-debugger" hidden>
-          <dl class="cpu-state" aria-label="EmberCPU registers">
-            <div><dt>A</dt><dd id="a">0</dd></div>
-            <div><dt>B</dt><dd id="b">0</dd></div>
-            <div><dt>C</dt><dd id="c">0</dd></div>
-            <div><dt>D</dt><dd id="d">0</dd></div>
-            <div><dt>E</dt><dd id="e">0</dd></div>
-            <div><dt>F</dt><dd id="f">0</dd></div>
-            <div><dt>S</dt><dd id="s">0</dd></div>
-            <div><dt>PC</dt><dd id="pc">0</dd></div>
-            <div><dt>SP</dt><dd id="sp">0</dd></div>
-          </dl>
-          <div class="flags" aria-label="Status flags">
-            <span id="flag-equal">Equal</span>
-            <span id="flag-less">Less</span>
-            <span id="flag-overflow">Overflow</span>
-            <span id="flag-interrupt">Interrupts</span>
-          </div>
-          <div class="viewer-tabs" role="tablist" aria-label="EmberCPU debugger views">
-          <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory">Memory</button>
-          <button type="button" role="tab" id="tab-stack" aria-selected="false" aria-controls="panel-stack" tabindex="-1">Stack</button>
-          <button type="button" role="tab" id="tab-locals" aria-selected="false" aria-controls="panel-locals" tabindex="-1">Locals</button>
-        </div>
-          <div id="debug-empty" hidden>Load a program to inspect it.</div>
-          <div id="debug-content">
-          <div id="panel-memory" role="tabpanel" aria-labelledby="tab-memory">
-            <div class="viewer-tools">
-              <label>Unit <select id="memory-width" aria-label="Memory width"><option value="word">Word</option><option value="byte">Byte</option></select></label>
-              <label>Format <select id="memory-format" aria-label="Memory format"><option>DEC</option><option>HEX</option><option>ASCII</option><option value="ASM">EmberASM</option></select></label>
-              <label>Rows <select id="memory-rows" aria-label="Memory rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
-              <label class="follow"><input type="checkbox" id="memory-follow"> Follow PC</label>
+            <div class="hint">
+              Uses your Ember declarations on an isolated CPU. Skips main and leaves the debugger untouched.
             </div>
-            <form class="jump" id="memory-jump">
-              <input id="address" type="text" placeholder="Go to address or label" aria-label="Memory address or label" autocomplete="off" spellcheck="false">
-              <button type="submit">Go</button>
+          </div>
+          <div id="ram" class="pane" hidden>
+            <form id="jump">
+              <input aria-label="Address or label" placeholder="Address or label" id="address" /><button>
+                Go
+              </button>
+              <select id="format" aria-label="Format">
+                <option>DEC</option>
+                <option>HEX</option>
+                <option>ASCII</option>
+                <option>ASM</option>
+              </select>
+              <select id="unit" aria-label="Unit">
+                <option value="4">Words</option>
+                <option value="1">Bytes</option>
+              </select>
+              <button id="previous" type="button" data-icon="chevron-left" title="Previous page"></button>
+              <button id="next" type="button" data-icon="chevron-right" title="Next page"></button>
             </form>
-            <div role="status" class="jump-error" id="memory-error"></div>
-
-            <div id="memory-grid" class="word-grid" role="region" tabindex="0" aria-label="Memory cells">
-              <div class="word-row word-header" id="memory-header"></div>
-              <div class="word-space" id="memory-space"></div>
-            </div>
+            <table id="cells"></table>
           </div>
-          <div id="panel-stack" role="tabpanel" aria-labelledby="tab-stack" hidden>
-            <div class="viewer-tools">
-              <label>Format <select id="stack-format" aria-label="Stack format"><option>DEC</option><option>HEX</option><option>ASCII</option><option value="ASM">EmberASM</option></select></label>
-              <label>Rows <select id="stack-rows" aria-label="Stack rows"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option><option>20</option><option>24</option><option>32</option></select></label>
-              <label class="follow"><input type="checkbox" id="stack-follow" checked> Follow SP</label>
-            </div>
-            <form class="jump" id="stack-jump">
-              <input id="stack-address" type="text" placeholder="Stack address (983040 to 1048572)" aria-label="Stack address or label" autocomplete="off" spellcheck="false">
-              <button type="submit">Go</button>
-            </form>
-            <div role="status" class="jump-error" id="stack-error"></div>
-            <p id="stack-status"></p>
-            <div id="stack-grid" class="word-grid" role="region" tabindex="0" aria-label="Stack words">
-              <div class="word-row word-header" id="stack-header"></div>
-              <div class="word-space" id="stack-space"></div>
-            </div>
+          <div id="tree" class="pane" hidden></div>
+        </section>
+      </section>
+      <aside id="inspector">
+        <div class="bar">
+          <h2>Debugger</h2>
+          <span id="state">Idle</span
+          ><button data-icon="close" id="close-debug" title="Hide debugger"></button>
+        </div>
+        <div class="controls">
+          <button id="continue" data-icon="debug-continue" title="Continue (F5)"></button>
+          <button id="pause" data-icon="debug-pause" title="Pause (F6)"></button>
+          <button id="over" data-icon="debug-step-over" title="Step over (F10)"></button>
+          <button id="into" data-icon="debug-step-into" title="Step into (F11)"></button>
+          <button id="out" data-icon="debug-step-out" title="Step out (Shift+F11)"></button>
+          <button id="step" data-icon="debug-line-by-line" title="Step instruction"></button>
+          <button id="reset" data-icon="debug-restart" title="Restart"></button>
+          <button id="stop" data-icon="debug-stop" title="Stop (Shift+F5)"></button>
+        </div>
+        <details open>
+          <summary>I/O devices</summary>
+          <div id="devices"></div>
+        </details>
+        <details open>
+          <summary>Registers</summary>
+          <div id="registers"></div>
+        </details>
+        <details open>
+          <summary>Locals &amp; call stack</summary>
+          <pre id="locals"></pre>
+        </details>
+        <details open>
+          <summary>Breakpoints</summary>
+          <div id="points"></div>
+        </details>
+      </aside>
+      <aside id="chat" hidden aria-label="Ember assistant">
+        <div class="bar">
+          <h2>Ember chat<span id="model-name"></span></h2>
+          <button id="chat-done" class="chat-mobile">Done</button>
+          <button id="clear-chat" data-icon="add" title="New chat"></button
+          ><button id="config-chat" data-icon="settings-gear" title="Model and RelayPool settings"></button
+          ><button id="close-chat" data-icon="close" title="Close chat"></button>
+        </div>
+        <section id="connection">
+          <div id="chat-options" class="chat-mobile">
+            <label for="chat-model">Model</label>
+            <label for="effort">Reasoning effort</label>
           </div>
-            <div id="panel-locals" role="tabpanel" aria-labelledby="tab-locals" hidden></div>
-          <div class="word-legend"><span>PC</span><span>Stack</span><span>SP</span><span>I/O</span><span>Written</span></div>
-            <section class="inspector" aria-label="Selected word">
-              <div class="selected-title">Address <strong id="selected-address"></strong><span id="selected-info"></span></div>
-              <dl>
-                <div><dt>DEC</dt><dd id="selected-dec"></dd></div>
-                <div><dt>HEX</dt><dd id="selected-hex"></dd></div>
-                <div><dt>ASCII</dt><dd id="selected-ascii"></dd></div>
-                <div><dt>EmberASM</dt><dd id="selected-asm"></dd></div>
-              </dl>
-            </section>
+          <div id="signin">
+            <strong
+              ><i class="codicon codicon-sparkle chat-mobile" aria-hidden="true"></i>Ember assistant</strong
+            >
+            <p>
+              Ask about selected code, check a fix or explore the language. Sign in with Pocket ID to use
+              RelayPool.
+            </p>
+            <button id="login" class="accent">Sign in with Pocket ID</button>
+            <small>Only the context you choose and recent chat go to the model when you send.</small>
+            <button id="manual">Use your own RelayPool</button>
           </div>
+          <div id="custom-connection" hidden>
+            <strong>Custom RelayPool</strong>
+            <p>
+              Use a trusted endpoint that allows this site. Your token stays in this tab. Code is shared only
+              when you send a message.
+            </p>
+            <label
+              >RelayPool API base<input
+                type="url"
+                placeholder="https://your-relay.example/v1"
+                id="relay-url"
+                autocomplete="off"
+                spellcheck="false"
+            /></label>
+            <label
+              >Access token (if required)<input id="relay-key" type="password" autocomplete="off"
+            /></label>
+            <button class="accent" id="connect-chat">Load models</button>
+            <button id="use-login">Back to sign in</button>
+          </div>
+          <button id="disconnect-chat">Disconnect</button>
+          <p id="connect-status" role="status"></p>
+        </section>
+        <div id="messages" role="log" aria-label="Conversation"></div>
+        <div id="composer">
+          <div class="choices" id="model-row">
+            <select id="chat-mode" aria-label="Chat mode">
+              <option>Ask</option>
+              <option>Agent</option></select
+            ><select id="chat-model" aria-label="Model">
+              <option>auto</option></select
+            ><select id="effort" aria-label="Reasoning effort">
+              <option value="">Effort: auto</option>
+              <option value="none">None</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+          </div>
+          <input
+            id="custom-model"
+            aria-label="Custom model ID"
+            placeholder="Model or pool ID"
+            autocomplete="off"
+            hidden
+          />
+          <div class="choices" id="scope-row">
+            <select id="scope" aria-label="Code to share">
+              <option value="docs">Docs only</option>
+              <option value="selection">Selection</option>
+              <option value="file">Active file</option>
+              <option value="workspace">Workspace</option></select
+            ><button id="context-info" title="Preview shared code"><i class="codicon codicon-eye" aria-hidden="true"></i><span id="context-label"></span></button>
+          </div>
+          <textarea
+            rows="3"
+            id="question"
+            aria-label="Ask about Ember"
+            placeholder="Ask about Ember or EmberASM…"
+            spellcheck="false"
+          ></textarea>
+          <div class="choices" id="chat-actions">
+            <button id="explain">Explain</button><button id="fix">Fix</button><button id="retry">Retry</button
+            ><span class="space"></span
+            ><button id="cancel-chat" aria-label="Stop reply" data-icon="stop-circle" hidden>Stop</button
+            ><button class="accent" id="send" aria-label="Send message" data-icon="send">Send</button>
+          </div>
+          <small id="chat-status" role="status"></small>
         </div>
       </aside>
-    </div>
-  </main>
-  <script type="module" src="app.js"></script>
-</body>
+    </main>
+    <dialog id="preview">
+      <div class="bar">
+        <strong id="preview-title"></strong><span class="space"></span
+        ><button id="accept" class="accent">Apply</button><button id="dismiss">Close</button>
+      </div>
+      <div id="diff"></div>
+    </dialog>
+    <footer>
+      <button id="reveal" title="Toggle bottom panel (Ctrl+J)" data-icon="layout-panel"></button>
+      <button id="status" aria-live="polite">Loading compiler…</button>
+      <span class="space"></span>
+      <span id="saved"></span>
+      <span id="cursor"></span><span id="language"></span>
+    </footer>
+    <dialog id="picker">
+      <input aria-label="Find" id="query" autocomplete="off" />
+      <div id="results"></div>
+    </dialog>
+    <dialog id="shortcuts">
+      <form method="dialog">
+        <h2>Ember IDE</h2>
+        <p>
+          Run executes the active assembly file or the Ember entry shown above the editor. Click the gutter to
+          set a breakpoint. Debug starts paused.
+        </p>
+        <p>
+          Browser files autosave here. To copy an old draft or ASM slot, use Recover playground files in the
+          command palette. In a local folder, use Save to write changes to disk.
+        </p>
+        <div id="keys"></div>
+        <button class="accent">Close</button>
+      </form>
+    </dialog>
+    <div id="notice" role="alert" hidden></div>
+    <script src="vs/loader.js"></script>
+    <script type="module" src="ide.js"></script>
+  </body>
 </html>

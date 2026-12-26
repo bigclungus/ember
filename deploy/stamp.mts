@@ -11,6 +11,6 @@ const version = hash.digest('hex').slice(0, 16);
 for (const file of files) {
   if (!file.endsWith('.js') && !file.endsWith('.html')) continue;
   const source = readFileSync(file, 'utf8');
-  const assets = file.endsWith('.html') ? /(?:app\.js|style\.css|ide\.js|ide\.css|hardware\.css)(?=")/g : /(?<=['"])\.\/[^'"]+\.js(?=['"])/g;
+  const assets = file.endsWith('.html') ? /(?:ide\.js|ide\.css|hardware\.css)(?=")/g : /(?<=['"])\.\/[^'"]+\.js(?=['"])/g;
   writeFileSync(file, source.replace(assets, asset => `${asset}?v=${version}`));
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { browserProject, storageKey, saveLocal } from './ide-files.js';
+import { browserProject, storageKey, saveLocal, availablePath, playgroundFiles } from './ide-files.js';
 import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
 import { loadImage } from './runtime.js';
@@ -63,6 +63,25 @@ test('IDE snapshots are independent of playground drafts and preserve empty file
   assert.equal(s.getItem('ember.source'), 'original');
 });
 
+test('playground slots and drafts stay recoverable alongside an existing workspace', () => {
+  const s = storage();
+  const project = browserProject(s);
+  s.setItem(storageKey, JSON.stringify(project));
+  s.setItem('ember.source', 'old draft');
+  s.setItem('ember.program.1', '');
+  s.setItem('toy-cpu.program.4', 'halt');
+  s.setItem('ember.files', JSON.stringify([['/slot-4.asm', 'nop']]));
+  const recovered = playgroundFiles(s).files;
+  assert.equal(recovered.get('/slot-1.asm'), '');
+  assert.equal(recovered.get('/slot-4.asm'), 'nop');
+  assert.equal(recovered.get('/slot-4-1.asm'), 'halt');
+  assert.equal(recovered.get('/main.mbr'), 'old draft');
+  assert.equal(availablePath(new Map(project.files), '/main.mbr'), '/main-1.mbr');
+  assert.deepEqual(browserProject(s), project);
+  const fresh = browserProject({ ...s, getItem: k => k === storageKey ? null : s.getItem(k) });
+  assert.equal(new Map(fresh.files).get('/slot-4-1.asm'), 'halt');
+});
+
 test('IDE local save checks original content and refuses collisions and unsafe paths', async () => {
   let text = 'disk';
   const root = {
@@ -86,9 +105,9 @@ test('IDE local save checks original content and refuses collisions and unsafe p
 
 test('IDE page, editor assets and runtime are staged locally with matching release keys', async () => {
   const dir = new URL('../../dist/', import.meta.url);
-  const home = await readFile(new URL('index.html', dir), 'utf8');
-  assert.match(home, /href="\.\/ide"/);
-  const html = await readFile(new URL('ide.html', dir), 'utf8');
+  const html = await readFile(new URL('index.html', dir), 'utf8');
+  assert.match(html, /<title>Ember IDE<\/title>/);
+  assert.doesNotMatch(html, /Back to playground|src="app\.js/);
   const key = html.match(/ide\.js\?v=(\w+)/)?.[1];
   assert.ok(key);
   const src = await readFile(new URL('ide.js', dir), 'utf8');
@@ -101,4 +120,24 @@ test('IDE page, editor assets and runtime are staged locally with matching relea
     'codicon.ttf',
   ])
     assert.ok((await readFile(new URL(file, dir))).length > 0);
+});
+
+test('the deployed IDE, debugger and assembler load from the same release', async () => {
+  const dist = new URL('../../dist/', import.meta.url);
+  const html = await readFile(new URL('index.html', dist), 'utf8');
+  const entry = html.match(/src="(ide\.js\?v=[a-f0-9]+)"/)?.[1];
+  assert.ok(entry);
+  const url = new URL(entry, dist);
+  const imports = new Set([url.href]);
+  for (const file of imports) {
+    const js = await readFile(new URL(file), 'utf8');
+    for (const [, path] of js.matchAll(/(?:from |import )['"](\.\/[^'"]+\.js(?:\?[^'"]*)?)['"]/g)) {
+      const asset = new URL(path, file);
+      assert.equal(asset.search, url.search, asset.pathname);
+      imports.add(asset.href);
+    }
+  }
+  for (const name of ['assembler', 'debugger']) {
+    assert.ok(imports.has(new URL(name + '.js' + url.search, dist).href));
+  }
 });

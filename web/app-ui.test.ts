@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
@@ -74,29 +73,6 @@ async function page(entry = `./app.js?instance=${serial++}`) {
   assert.match(get('status').textContent, /^Loaded /);
   return { get, tabs };
 }
-
-test('the deployed debugger and assembler load from the same release', async () => {
-  const dist = new URL('../../dist/', import.meta.url);
-  const html = await readFile(new URL('index.html', dist), 'utf8');
-  const entry = html.match(/src="(app\.js\?v=[a-f0-9]+)"/)?.[1];
-  assert.ok(entry);
-  const url = new URL(entry, dist);
-  const imports: URL[] = [];
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      const result = next(specifier, context);
-      if (result.url.startsWith(dist.href)) imports.push(new URL(result.url));
-      return result;
-    },
-  });
-  try {
-    await page(url.href);
-  } finally {
-    hooks.deregister();
-  }
-  assert.ok(imports.some(item => item.pathname.endsWith('/assembler.js')));
-  for (const item of imports) assert.equal(item.search, url.search, item.pathname);
-});
 
 test('working draft and four slots persist through a page reload, with accessible reference tabs', async () => {
   values.clear();
