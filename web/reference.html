@@ -89,7 +89,10 @@ fn main() {
   display[0] = chars.0;
   display[1] = chars.1;
 }</pre>
-            <p>Switch on an enum variable. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
+            <p>Switch on a Uint, Byte, Int or Char variable using exact literals and a required final <code>_</code> arm. Use <code>if</code> for ranges.</p>
+            <pre>let c = switch key { 4 -&gt; 'a', 40 -&gt; '\n', _ -&gt; '?' };
+let isEnter = switch c { '\n' -&gt; true, _ -&gt; false };</pre>
+            <p>For an enum variable, switch on the variant. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
             <h3>Type aliases and specialized methods</h3>
             <pre>struct Vector&lt;T&gt; { first: T }
 struct Map&lt;K, V&gt; { key: K, value: V }

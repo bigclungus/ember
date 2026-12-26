@@ -250,6 +250,27 @@ This prints `b!`. Each `let` creates a new binding after evaluating the initiali
 - Fields start on word boundaries and consume whole words, except zero-sized values, which take no space. Arrays still pack narrow elements. Enum storage starts with a four-byte tag numbered from zero in declaration order, then enough space for the largest payload.
 - Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.
 
+### Switching on integers and characters
+
+Use a named `Uint`, `Int`, `Byte` or `Char` variable. The CPU compares its value once against each case in order until one matches. A final `_` arm is required for these types. Each arm that returns a value must produce the same type.
+
+```ember
+fn decode(key: Uint): Char {
+  switch key {
+    4 -> 'a',
+    40 -> '\n',
+    44 -> ' ',
+    _ -> '?',
+  }
+}
+
+fn isEnter(c: Char): Bool {
+  switch c { '\n' -> true, _ -> false }
+}
+```
+
+Integer cases accept decimal, hexadecimal and binary literals that fit the subject type. Only `Int` accepts negative cases. Use single-quoted characters for `Char`. Equivalent values such as `4` and `0x04` count as duplicates. Use `if` for ranges. Scalar arms refer to the original variable, so assigning to it updates the original.
+
 ### Generic functions
 
 ```ember

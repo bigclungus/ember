@@ -970,8 +970,10 @@ impl Parser<'_> {
             && prev.text == "}"
             && let Some(next) = self.tokens.get(self.i + 1)
         {
-            if matches!(next.text.as_str(), "::" | "<" | "." | "=" | ";" | "}")
-                || next.text == "(" && name.span.end == next.span.start
+            if matches!(
+                next.text.as_str(),
+                "::" | "<" | "." | "=" | ";" | "}" | "->"
+            ) || next.text == "(" && name.span.end == next.span.start
             {
                 return false;
             }
@@ -989,6 +991,15 @@ impl Parser<'_> {
                 break;
             }
             if self.newline() {
+                break;
+            }
+            // A block arm may omit its comma. In "{} -1 ->" the minus
+            // starts the next pattern rather than subtracting from the block.
+            if l.kind == "Block"
+                && self.text() == "-"
+                && self.tokens[self.i + 1].kind == "number"
+                && self.tokens.get(self.i + 2).is_some_and(|t| t.text == "->")
+            {
                 break;
             }
             let level = match self.text() {
@@ -1228,8 +1239,24 @@ impl Parser<'_> {
                 let loc = self.at();
                 let mut owner = String::new();
                 let mut open = false;
+                let mut literal = None;
                 let (id, key) = if self.eat("_") {
                     ("_".into(), "_".into())
+                } else if matches!(self.peek().kind, "number" | "character") || self.text() == "-" {
+                    // Parse only a literal, never an arbitrary expression or a range.
+                    let negative = self.eat("-");
+                    if negative && self.peek().kind != "number" {
+                        return Err(self.expected("an integer after -"));
+                    }
+                    let value = self.atom()?;
+                    let mut text = self.b.nodes[value].text.clone();
+                    literal = Some(if negative {
+                        text.insert(0, '-');
+                        self.node(loc, "Unary", "-", vec![value])
+                    } else {
+                        value
+                    });
+                    (text.clone(), text)
                 } else {
                     let mut id = self.global_name()?;
                     if self.text() == "<" && self.records.contains(&id) {
@@ -1250,10 +1277,15 @@ impl Parser<'_> {
                     let key = self.name()?;
                     (format!("{id}::{key}"), key)
                 };
-                let bind = self.node(loc, "Bind", &x.text, vec![]);
+                if self.text() == ".." {
+                    return Err(self.at().err(
+                        "Ranges are not supported in switch arms. Match a single value or use if",
+                    ));
+                }
+                let pattern = literal.unwrap_or_else(|| self.node(loc, "Bind", &x.text, vec![]));
                 self.need("->")?;
                 let body = self.expr(1)?;
-                let arm = self.node(loc, "Arm", id, vec![bind, body]);
+                let arm = self.node(loc, "Arm", id, vec![pattern, body]);
                 self.b.nodes[arm].value = key;
                 self.b.nodes[arm].owner = owner;
                 self.b.nodes[arm].open_owner = open;

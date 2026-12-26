@@ -492,6 +492,19 @@ impl Generator<'_> {
             format!("{done}:")
         )
     }
+    fn load_word(&mut self, id: Id, reg: &str, value: u32) {
+        if value <= 0xfffff {
+            self.emit(id, format!("mov {reg}, {value}"));
+        } else {
+            emit!(
+                self,
+                id,
+                format!("mov {reg}, {}", value >> 16),
+                format!("shl {reg}, 16"),
+                format!("or {reg}, {}", value & 65535)
+            )
+        }
+    }
     fn normalize(&mut self, id: Id, t: &Ty) {
         match t.kind {
             "bool" => self.boolean(id, "jne", "0"),
@@ -896,18 +909,7 @@ impl Generator<'_> {
                 }
             }
             "Sizeof" => out!(format!("mov a, {}", self.b.types[&n.declared].bytes)),
-            "Number" => {
-                let v = n.num();
-                if v <= 0xfffff {
-                    out!(format!("mov a, {v}"))
-                } else {
-                    out!(
-                        format!("mov a, {}", v >> 16),
-                        "shl a, 16",
-                        format!("or a, {}", v & 65535)
-                    )
-                }
-            }
+            "Number" => self.load_word(id, "a", n.num()),
             "Name" | "Lambda" => {
                 if self.a.bindings.contains_key(&id) || self.a.globals.contains_key(op) {
                     self.address(id)?;
@@ -970,23 +972,37 @@ impl Generator<'_> {
                 self.local(id, off, "a")
             }
             "Switch" => {
-                let off = self.a.temps[&id];
                 self.visit(x)?;
-                self.local(id, off, "c");
-                self.store(id, &self.ty(x));
-                self.local(id, off, "a");
-                out!("mov a, [a]");
+                let is_enum = self.ty(x).is("enum");
+                if is_enum {
+                    let off = self.a.temps[&id];
+                    self.local(id, off, "c");
+                    self.store(id, &self.ty(x));
+                    self.local(id, off, "a");
+                    out!("mov a, [a]");
+                }
                 let end = self.label();
                 for &aid in &n.children[1..] {
                     let next = self.label();
                     let arm = self.b.nodes[aid].clone();
                     if let Some(&tag) = self.a.tags.get(&aid) {
-                        emit!(self, aid, format!("cmp a, {tag}"), format!("jne {next}"))
+                        // CMP immediates have 20 bits. Preserve the subject in A across misses.
+                        if tag <= 0xfffff {
+                            self.emit(aid, format!("cmp a, {tag}"));
+                        } else {
+                            self.load_word(aid, "b", tag);
+                            self.emit(aid, "cmp a, b");
+                        }
+                        self.emit(aid, format!("jne {next}"));
                     }
-                    let bind = self.plan.binding(self.context, arm.x());
-                    self.a.variables[&bind].from = self.pc;
+                    let bind = is_enum.then(|| self.plan.binding(self.context, arm.x()));
+                    if let Some(bind) = bind {
+                        self.a.variables[&bind].from = self.pc;
+                    }
                     self.visit(arm.y())?;
-                    self.a.variables[&bind].until = self.pc;
+                    if let Some(bind) = bind {
+                        self.a.variables[&bind].until = self.pc;
+                    }
                     emit!(self, aid, format!("jmp {end}"), format!("{next}:"));
                 }
                 if self.b.nodes[n.last()].text != "_" {

@@ -1099,6 +1099,48 @@ test('tuple expressions, typed singletons, generics and arrays of records',()=>{
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)|0),[20,-3,8,42]);
 });
 const choiceDecl = 'enum Choice { none, a(Uint), b { b: Uint }, both { a: Uint, b: Uint }, }';
+test('scalar switches handle keyboard bytes, escaped chars and wide constants in the IDE', () => {
+  load(String.raw`
+    inline fn decode(code: Byte): Char {
+      switch code { 0x04 -> 'a', 40 -> '\n', 44 -> ' ', _ -> '?' }
+    }
+    fn classify(c: Char): Uint {
+      switch c { 'a' -> 1, '\n' -> 2, ' ' -> 3, _ -> 0 }
+    }
+    fn main() {
+      *(4000 as *Uint) = classify(decode(4))
+      *(4004 as *Uint) = classify(decode(40))
+      *(4008 as *Uint) = classify(decode(44))
+      *(4012 as *Uint) = classify(decode(0))
+      let someUint = 0xFFFFFFFF
+      *(4016 as *Uint) = switch someUint { 0x100000 -> 0, 4294967295 -> 4, _ -> 5 }
+      let signed: Int = -42
+      *(4020 as *Uint) = switch signed { 0 -> { 5 } -42 -> { 6 } _ -> { 0 } }
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012,4016,4020].map(n=>cpu.memory_read(n)),[1,2,3,0,4,6]);
+});
+
+test('scalar switch diagnostics reject invalid cases and require a final fallback', () => {
+  for (const [init, arms, reason] of [
+    ['Uint = 4', '4 -> 1, 0x04 -> 2, _ -> 3', /Duplicate switch case 0x04/],
+    ['Int = 1', '-0 -> 1, 0 -> 2, _ -> 3', /Duplicate switch case/],
+    ["Char = 'c'", "'c' -> 1, 'c' -> 2, _ -> 3", /Duplicate switch case/],
+    ['Uint = 4', '4 -> 1', /final _/],
+    ['Byte = 0', '_ -> 1, 2 -> 3', /Unreachable switch arm/],
+    ['Uint = 4', '-1 -> 1, _ -> 2', /Negative switch case/],
+    ['Byte = 0', '256 -> 1, _ -> 2', /out of range for Byte/],
+    ['Int = 0', '-2147483649 -> 1, _ -> 2', /out of range for Int/],
+    ['Uint = 0', '4294967296 -> 1, _ -> 2', /out of range for Uint/],
+    ['Uint = 4', "'a' -> 1, _ -> 2", /integer literal/],
+    ["Char = 'a'", '97 -> 1, _ -> 2', /character literal/],
+    ['Uint = 4', '1..5 -> 1, _ -> 2', /Ranges are not supported/],
+    ['Uint = 4', "4 -> 1, _ -> 'a'", /Expected Uint, got Char/],
+  ] as const) {
+    const b = compile(`fn main() { let value: ${init}; let result = switch value { ${arms} }; }`);
+    assert.match(b.error?.message ?? '', reason, arms + ' gave ' + b.error?.message);
+  }
+});
 test('switch narrows a snapshot, handles every enum payload and returns expressions',()=>{
   const b = load(`io button: Switch = switch(_);
     @!include(/choice)
@@ -1166,6 +1208,7 @@ test('invalid layouts, fields and switch arms fail before assembly',()=>{
     ['fn main(){ (1,2,3,4,5,6,7,8,9); }',/at most 8/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); c.0; }',/narrow/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.0 }; }',/Missing switch arms/],
+    [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { 0 -> 1, _ -> 2 }; }',/expects a variant/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> c.b, _ -> 0 }; }',/no field/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { Choice::a -> true, _ -> 0 }; }',/Expected Bool/],
     [choiceDecl+' fn main(){ let c = Choice::a(0); switch c { _ -> 0, Choice::a -> 1 }; }',/Unreachable/]

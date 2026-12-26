@@ -781,3 +781,40 @@ fn target_limits_and_layout() {
         (8192, 1024, 7167)
     );
 }
+
+#[test]
+fn scalar_switch_compares_full_words_and_preserves_mutable_bindings() {
+    let b = compile(
+        r#"fn classify(code: Uint): Uint {
+            switch code {
+                0xFFFFFFFF -> 1,
+                0x100000 -> 2,
+                0b100 -> 3,
+                _ -> 4,
+            }
+        }
+        fn signed(n: Int): Uint {
+            switch n { -2147483648 -> 5, -1 -> 6, 2147483647 -> 7, _ -> 0 }
+        }
+        fn main() {
+            *(4000 as *Uint) = classify(4294967295)
+            *(4004 as *Uint) = classify(1048576)
+            *(4008 as *Uint) = classify(4)
+            *(4012 as *Uint) = classify(0)
+            *(4016 as *Uint) = signed(-2147483648)
+            *(4020 as *Uint) = signed(-1)
+            *(4024 as *Uint) = signed(2147483647)
+            let key: Byte = 255
+            switch key { 255 -> { key = 8 } _ -> {} }
+            *(4028 as *Uint) = key as Uint
+            let c = '\n'
+            *(4032 as *Uint) = switch c { 'a' -> 0, '\n' -> 9, _ -> 1 }
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    for i in 0..9 {
+        assert_eq!(cpu.memory.read(4000 + 4 * i).unwrap(), i + 1);
+    }
+}

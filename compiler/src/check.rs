@@ -608,6 +608,33 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    fn switch_key(&mut self, arm: &Node, scope: Id, subject: &str) -> Result<u32> {
+        let t = &self.b.types[subject];
+        let pattern = self.b.nodes[arm.x()].clone();
+        if pattern.kind == "Bind" || t.is("char") != (pattern.kind == "Char") {
+            let need = if t.is("char") {
+                "a character literal"
+            } else {
+                "an integer literal"
+            };
+            return Err(arm.span.err(format!(
+                "Switch on {subject} expects {need} or _, got {}",
+                arm.text
+            )));
+        }
+        if pattern.kind == "Unary" && !t.is("int") {
+            return Err(pattern
+                .span
+                .err(format!("Negative switch case is not valid for {subject}")));
+        }
+        self.require(arm.x(), scope, subject)?;
+        let key = match pattern.kind {
+            "Char" => pattern.value.as_bytes()[0] as u32,
+            "Unary" => self.b.nodes[pattern.x()].num().wrapping_neg(),
+            _ => pattern.num(),
+        };
+        Ok(key)
+    }
     fn require(&mut self, id: Id, scope: Id, ty: &str) -> Result<()> {
         let t = self.expr(id, scope, ty)?;
         self.expect(id, &t, ty)
@@ -1331,8 +1358,11 @@ impl Checker<'_> {
             "Switch" => {
                 let subject = self.expr(x, scope, "")?;
                 let t = self.b.types[&subject].clone();
-                if !t.is("enum") {
-                    return Err(left.span.err(format!("Expected an enum, got {subject}")));
+                let is_enum = t.is("enum");
+                if !is_enum && !t.numeric() && !t.is("char") {
+                    return Err(left.span.err(format!(
+                        "Expected an enum, Uint, Int, Byte or Char, got {subject}"
+                    )));
                 }
                 let base = if t.base.is_empty() { &subject } else { &t.base };
                 let mut remaining: Map<_, _> = t
@@ -1340,8 +1370,13 @@ impl Checker<'_> {
                     .into_iter()
                     .map(|s| (format!("{base}::{}", s.name), s))
                     .collect();
-                let off = self.reserve(id, &subject)?;
-                self.a.temps.insert(id, off);
+                // Only enum arms need a narrowed, addressable snapshot.
+                if is_enum {
+                    let off = self.reserve(id, &subject)?;
+                    self.a.temps.insert(id, off);
+                }
+                let mut seen = Set::new();
+                let mut fallback = false;
                 result = "!".into();
                 for &aid in &n.children[1..] {
                     let arm = self.b.nodes[aid].clone();
@@ -1352,13 +1387,31 @@ impl Checker<'_> {
                             .span
                             .err(format!("Switch on {subject} cannot match {}", arm.owner)));
                     }
-                    if remaining.is_empty() {
+                    if fallback || is_enum && remaining.is_empty() {
                         return Err(arm.span.err(format!("Unreachable switch arm {}", arm.text)));
                     }
-                    let (ty, offset) = if arm.text == "_" {
+                    fallback = arm.text == "_";
+                    let binding = if !is_enum {
+                        if !fallback {
+                            let key = self.switch_key(&arm, scope, &subject)?;
+                            if !seen.insert(key) {
+                                return Err(self.b.nodes[arm.x()]
+                                    .span
+                                    .err(format!("Duplicate switch case {}", arm.text)));
+                            }
+                            self.a.tags.insert(aid, key);
+                        }
+                        None
+                    } else if fallback {
                         remaining.clear();
-                        (subject.clone(), off)
+                        Some((subject.clone(), self.a.temps[&id]))
                     } else {
+                        if self.b.nodes[arm.x()].kind != "Bind" {
+                            return Err(arm.span.err(format!(
+                                "Switch on {subject} expects a variant or _, got {}",
+                                arm.text
+                            )));
+                        }
                         let mut s = remaining.shift_remove(&arm.text).ok_or_else(|| {
                             arm.span.err(format!(
                                 "Unknown or duplicate variant {} for {subject}",
@@ -1372,10 +1425,12 @@ impl Checker<'_> {
                             self.b.types.0[&name].shapes.push(s);
                             self.b.types.layout(&name, arm.span)?;
                         }
-                        (name, off + 4)
+                        Some((name, self.a.temps[&id] + 4))
                     };
                     self.env.push(Map::new());
-                    self.declare(arm.x(), &ty, aid, Some(offset))?;
+                    if let Some((ty, offset)) = binding {
+                        self.declare(arm.x(), &ty, aid, Some(offset))?;
+                    }
                     let actual = self.expr(
                         arm.y(),
                         aid,
@@ -1392,6 +1447,11 @@ impl Checker<'_> {
                         self.expect(arm.y(), &actual, &result)?
                     }
                     self.env.pop();
+                }
+                if !is_enum && !fallback {
+                    return Err(n
+                        .span
+                        .err(format!("Switch on {subject} needs a final _ -> ... arm")));
                 }
                 if !remaining.is_empty() {
                     return Err(n.span.err(format!(
