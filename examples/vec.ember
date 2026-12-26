@@ -1,5 +1,3 @@
-io display: TextOut = textOut(2);
-
 struct Vec<T> { elements: &T, size: Uint }
 impl<T> Vec<T> {
   fn new(elements: &T): Self {
@@ -15,7 +13,7 @@ fn main() {
   let v = Vec::new(storage[..]);
   v.elements[0] = 'o' as Byte;
   v.elements[1] = 'k' as Byte;
-  display[0] = Vec::first(v) as Char;
-  display[1] = v.last() as Char;
+  *(4000 as *Char) = Vec::first(v) as Char;
+  *(4001 as *Char) = v.last() as Char;
   v.clear();
 }

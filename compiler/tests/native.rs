@@ -281,11 +281,7 @@ fn method_type_parameters_are_local_and_have_their_own_arity() {
 
 #[test]
 fn typed_methods_with_caller_storage() {
-    let program = include_str!("../../examples/vec.ember")
-        .replace("io display: TextOut = textOut(2);", "")
-        .replace("display[0]", "*(4000 as *Char)")
-        .replace("display[1]", "*(4001 as *Char)");
-    let build = compile(&program, |_| None);
+    let build = compile(include_str!("../../examples/vec.ember"), |_| None);
     assert!(build.error.is_none(), "{:?}", build.error);
     let p = build.program.unwrap();
     assert!(!p.symbols.contains_key("__HEAP"));
@@ -344,7 +340,7 @@ fn only_file_scope_can_request_an_include() {
 
 #[test]
 fn function_comments_preserve_addresses_and_map_to_declarations() {
-    let source = r#"io button: Switch = switch(_);
+    let source = r#"
 fn on_press() {}
 asm fn identity(n: Uint): Uint { ret }
 fn id<T>(x: T): T { x }
@@ -511,14 +507,14 @@ fn cli_module_and_library_roots() {
     let out = check("lib.mbr");
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("mod.ember:2:1: Libraries cannot declare IO")
+        String::from_utf8_lossy(&out.stderr).contains("mod.ember:2:1: The io declaration was removed")
     );
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn newline_program() {
-    let s = r#"io light: Lamp
+    let s = r#"
 mod math
 use math::answer
 typealias Word = Uint
@@ -636,7 +632,7 @@ fn newline_boundaries_preserve_locations() {
 
 #[test]
 fn newline_file_directives_between_complete_declarations() {
-    let src = r#"io light: Lamp
+    let src = r#"
 @!repo(ext, https://github.com/example/code.git)
 mod math
 @!include(/types)
@@ -860,13 +856,10 @@ fn target_limits_and_layout() {
             b.error
         );
     }
-    let p = compile_for("io light:Lamp; fn main(){}", |_| None, target)
+    let p = compile_for("fn main(){}", |_| None, target)
         .program
         .unwrap();
-    assert_eq!(
-        (p.memory_bytes, p.stack_bytes, p.devices[0].address),
-        (8192, 1024, 7167)
-    );
+    assert_eq!((p.memory_bytes, p.stack_bytes), (8192, 1024));
 }
 
 #[test]

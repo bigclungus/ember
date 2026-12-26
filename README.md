@@ -60,7 +60,7 @@ emberc --emit asm -o - ~/dev/main.ember
 emberc --emit json -o build.json ~/dev/main.ember
 ```
 
-For local development you can also run `cargo run --locked -p ember-compiler --bin emberc -- main.ember`. The compiler needs only Rust. The default output is a little-endian program image next to the source, such as `~/dev/main.bin`. This raw image contains code and data. Use JSON to retain device declarations, stack configuration, symbols, debug mappings and the compiler stages. Use `--check` to validate without writing a file. Compilation errors include the filename, line and column and return a nonzero exit status.
+For local development you can also run `cargo run --locked -p ember-compiler --bin emberc -- main.ember`. The compiler needs only Rust. The default output is a little-endian program image next to the source, such as `~/dev/main.bin`. This raw image contains code and data. Use JSON to retain stack configuration, symbols, debug mappings and the compiler stages. Use `--check` to validate without writing a file. Compilation errors include the filename, line and column and return a nonzero exit status.
 
 The entry file is the virtual `/main`. With the example above, `@!include(/lib/math)` reads `~/dev/lib/math`, even inside another included file. Include paths are exact and project-relative. Symlinks that resolve outside the project are rejected. See the [compiler architecture](docs/compiler-architecture.md).
 
@@ -89,9 +89,9 @@ The default machine has 1 MiB of memory and a 64 KiB stack. Change the emulator 
 @!stack(32 KiB)
 ```
 
-Specify bytes, KiB or MiB. Sizes must be multiples of four. The stack needs at least eight bytes and must leave room for code. Direct addresses use 20 bits, so 1 MiB is the maximum. For a smaller target use `emberc --target-memory 128KiB --target-stack 4KiB --check main.mbr`. These limits also supply the defaults when directives are absent. The compiler checks the static image, devices and individual frames. Recursion and heap exhaustion still depend on execution. Use the same layout when loading a raw binary. JSON and generated assembly preserve the configuration.
+Specify bytes, KiB or MiB. Sizes must be multiples of four. The stack needs at least eight bytes and must leave room for code. Direct addresses use 20 bits, so 1 MiB is the maximum. For a smaller target use `emberc --target-memory 128KiB --target-stack 4KiB --check main.mbr`. These limits also supply the defaults when directives are absent. The compiler checks the static image and individual frames. Recursion and heap exhaustion still depend on execution. Use the same layout when loading a raw binary. JSON and generated assembly preserve the configuration.
 
-One flat address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four and cannot overlap a device.
+One flat address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four. Board registers accept word transfers only.
 
 ```ember
 fn main() {
@@ -104,7 +104,7 @@ fn main() {
 }
 ```
 
-When updating old drafts, multiply word offsets by four, use byte transfers for devices and packed text, and check hardcoded addresses for collisions with code. Reassemble before running. For example, the keyboard driver reads with `mov a, byte [key]` and writes with `mov byte [b], a`. Its `buf_end` pointer still uses a word load and store.
+Use byte transfers for packed text in RAM. On the starter board, `mov a, [0xE0000]` pops one keyboard event and `mov [0xE1010], a` writes one display cell. Use the register reference in **Hardware** for other boards.
 
 ## Ember source workspace
 
@@ -147,7 +147,7 @@ fn add(a: SomeType, b: SomeType1): Uint { a.n + b.n }
 - Use `export` to expose a name to other modules. In `string`, `export ::mem::copySlice;` lets callers use `string::copySlice` and leaves the local scope unchanged. To use the function locally and expose it, write `use ::mem::copySlice;` followed by `export copySlice;`.
 - Both directives support nested groups, `as` aliases and `*`. For example, `export allocator::{alloc, free};` forwards two functions. Wildcards select the target module's declarations and explicit exports. Conflicting names in either set are errors.
 - Paths start in the current module. Use `self::` for the current module, `super::` for its parent and a leading `::` for the current application or library root. For example, `use ::mem::alloc;` and `::mem::alloc(4)` both start at that root.
-- Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point and cannot declare IO, including in submodules.
+- Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point.
 - Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, select the library file as the entry to check it on its own. Run and Debug are available when building an application.
 - In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. The CLI loads local files only.
 
@@ -166,7 +166,7 @@ Then put the following in `/main`.
 fn main() { let answer = double(21); }
 ```
 
-- File directives such as `@!include` belong on their own line at the top level, before or between complete declarations. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. Includes inside a function, type definition or `impl` block are errors, even for a path that has already been included. Different files still share one namespace. IO still precedes functions in the expanded program.
+- File directives such as `@!include` belong on their own line at the top level, before or between complete declarations. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. Includes inside a function, type definition or `impl` block are errors, even for a path that has already been included. Different files still share one namespace.
 - Local paths are absolute, case sensitive and saved in this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Local paths do not access the host filesystem or network.
 - The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
 - Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.
@@ -196,22 +196,22 @@ Expand fields to follow pointers or view array and slice elements. Addresses are
 ### Ember example
 
 ```ember
-io key: TextIn = textIn(_);
-io display: TextOut = textOut(32);
-io button: Switch = switch(_);
-io light: Lamp;
-
-fn pollKey() {
-    let c = *key;
-    if c as Uint >= 32 && c as Uint < 127 { display[0] = c; }
-}
-
 fn main() {
-    loop { pollKey(); *light = *button; }
+  let keyboard = 0xE0000 as *Uint
+  let display = 0xE1010 as *Uint
+  loop {
+    if (keyboard[1] & 1) != 0 {
+      let event = keyboard[0]
+      let key = event & 255
+      if (event & 256) == 0 && key >= 4 && key <= 29 {
+        display[0] = 65 + key - 4
+      }
+    }
+  }
 }
 ```
 
-- Declare IO first. Allocation proceeds down from the stack boundary (983040 by default) in bytes. A display reserves its width. Use `textIn(_)` and `switch(_)` to poll inputs. Configure a board in Hardware for IRQs. Reading text input consumes a character. The example filters control keys because the display accepts printable ASCII and zero.
+Run on the starter board and focus the keyboard. The loop checks the ready bit, pops a queued event and translates A through Z key presses into uppercase ASCII in the first display cell. It ignores releases.
 
 ### Functions and values
 
@@ -228,8 +228,6 @@ The unit type `()` has one value, also written `()`. It takes zero bytes and use
 `struct Ready` defines a distinct zero-byte type. Struct and enum constructors infer type arguments from their fields, payloads and expected result type. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
 
 ```ember
-io display: TextOut = textOut(2);
-
 struct Ready
 struct Pair<T> { first: T, second: T, state: Ready }
 enum Choice<T> { none, one(T), both { items: Pair<T> } }
@@ -244,12 +242,13 @@ fn main() {
     Choice::one -> (choice.0, '!'),
     Choice::both -> (choice.items.first, choice.items.second),
   };
-  display[0] = chars.0;
-  display[1] = chars.1;
+  let display = 0xE1010 as *Uint;
+  display[0] = chars.0 as Uint;
+  display[1] = chars.1 as Uint;
 }
 ```
 
-This prints `b!`. Each `let` creates a new binding after evaluating the initializer. Pointers to a previous local still point to its own slot. Inner blocks restore outer names on exit.
+On the starter board this prints `b!`. Each `let` creates a new binding after evaluating the initializer. Pointers to a previous local still point to its own slot. Inner blocks restore outer names on exit.
 
 Use `let` to unpack a tuple or fixed-size array. Match the exact shape, including skipped positions. Use `_` to skip a position and `(only,)` for a one-element tuple. A type annotation after the pattern applies to the whole initializer. Slices have a runtime length and cannot be unpacked this way.
 
@@ -389,7 +388,7 @@ The method name must start on the same logical line as the end of the receiver. 
 
 ### Lambdas
 
-Outside inline callbacks, a lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics, IO, and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
+Outside inline callbacks, a lambda compiles to an ordinary one-word function pointer. Its parameters, locals, loops and `return` belong to the lambda. It can use statics and named functions. It cannot capture the caller's locals. Pass data explicitly, for example as a pointer parameter.
 
 ```ember
 fn apply(n: Uint, f: (Uint) -> Uint): Uint { f(n) }
@@ -459,9 +458,9 @@ fn main(): () {
 - `Byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `Byte` takes the low eight bits.
 - `Uint` and `Int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
 - Comparisons and logical operators yield `Bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as Bool` for numeric conditions.
-- A `Char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `Char` keeps the low seven bits. Lamps and switches are `*Bool`. Text input is `*Char`. A `textOut(N)` is a write-only `&N Char`. Use `display[0] = c` to write one character. When a slice is expected, passing `display` supplies the address and width as `&Char` without reading any cells. For example, `copySlice("hello", display)` can write to the device. Reading a cell or copying the array by value faults on the CPU. Device rules still apply, including the display’s rejection of newline.
+- A `Char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `Char` keeps the low seven bits.
 - A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*&N T` points to a fixed array. A `&T` is an address and element count. Pass `&a` to a slice parameter or use `a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.size` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
-- A string literal normally produces a `&Char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 Char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. Declare IO first, then statics and functions.
+- A string literal normally produces a `&Char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 Char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler.
 - Use `&x` for an address, `*p` for dereferencing, `1000 as *Uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
 ### Array, slice and pointer syntax
@@ -584,7 +583,7 @@ fn main() {
 
 Inline inputs are single-word scalars or pointers. Ember evaluates them left to right, then loads the specified registers A through E. Use each input register once. The optional `-> reg` reads a register as a `Uint`. Use `as` to convert it. Without an output the block produces `()`. A, B, C and status flags can change. The compiler saves D and E when the block uses them as inputs or destinations.
 
-Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Declare I/O in Ember. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
+Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
 
 An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. A raw CALL can also name a standalone Ember function in the same module or at the root. Local labels take precedence. For interrupt entry preserve all registers your handler and callees may change and use `iret` to restore flags and PC. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
 
@@ -599,12 +598,12 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 ## Board hardware
 
-Open **Hardware** using the circuit board icon. Select **Board** to configure hardware or **Source devices** for programs with `io` or `@io` declarations. A board owns its devices and rejects those declarations. Importing a driver cannot change the board.
+Open **Hardware** using the circuit board icon. The IDE loads the saved board or starts with the starter board. Ember and EmberASM programs use the board’s register addresses. Importing a driver cannot add devices. To update older programs, replace source declarations with register accesses. Use GPIO pins for switches and lamps, read queued keyboard events and write display cells as words.
 
 - **Overview** shows CPU addresses, device memory ports and interrupt lines. Select a row or either end of a connection to edit it. On phones, the component picker above the editor replaces the sidebar.
 - **Add hardware** lists built-in devices, memory and workspace peripherals. Select a device to assign its register address and optional interrupt line. Connect each memory port to a bank by name. The CPU writes a mapped bank at its base address. The device sees the same bytes starting at offset zero.
 - **Register reference** shows the byte offset, CPU address, access mode and function of each register on the selected device. Expand rows for bit fields and reset values. The Text720 reference also shows the palette and both page addresses. The IDE reads literal TypeScript register declarations and their trailing comments without running the file.
-- **Apply** saves one board in this browser. **Clear board → Apply** starts over with an empty board and default CPU settings. **Cancel** discards the draft. Switching to **Source devices** and applying removes the saved board. Neither operation deletes source files. Use the **Board files** folder to import or export JSON.
+- **Apply** saves one board in this browser. **Clear board → Apply** starts over with an empty board and default CPU settings. **Cancel** discards the draft. Neither operation deletes source files. Use the **Board files** folder to import or export JSON.
 - **Examples** lets you inspect a preset or run it immediately. **Run keyboard demo** creates an assembly file and loads the starter board. Focus the keyboard and type letters. Esc releases focus.
 
 The default board reserves the area from `0xE0000` up to the stack (or the end of memory without a stack). The board compiler stops the Ember heap at the start of that region. For smaller memory layouts move the I/O start and devices below the stack. Device registers take aligned, 32-bit word accesses. Byte transfers, unconnected addresses in that region and writes to read-only registers fault. Inspecting a register in the debugger does not consume a queued key. Address offsets below count bytes.
@@ -749,7 +748,6 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 
 - Build a drag-and-drop physical board editor with basic physics and snap-in slots for components. Explore Bevy and WebAssembly.
 
-- Revisit `io` devices now that Ember has outgrown the original device model.
 - Explore automatic freeing of locals.
 - Explore additional Git hosts and offline library storage.
 - Prototype a language server and execution outside the browser.
@@ -763,7 +761,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
 | `HALT` | `HALT` | Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU. |
 | `MOV` | `MOV reg, src` | Copy a register or a 20-bit immediate into a register. |
-| `MOV` | `MOV A, byte [key]` or `MOV byte [B + 1], A` | Read a byte with zero extension or write the low eight bits. Works with direct and register-relative addresses. Use this form for devices. |
+| `MOV` | `MOV A, byte [buffer]` or `MOV byte [B + 1], A` | Read a byte with zero extension or write the low eight bits. Works with direct and register-relative addresses. Use word transfers for device registers. |
 | `MOV` | `MOV reg, [addr]` | Read a word at an absolute address. `MOV A, [item]` reads the value stored at item. `MOV A, item` copies its address. |
 | `MOV` | `MOV [addr], reg` | Write a register to an absolute address. Examples include `MOV [item + 4], A` and `MOV [100], B`. |
 | `MOV` | `MOV reg, [base + offset]` | Read a word from memory into a register. Example `MOV A, [SP + 12]`. |
@@ -800,18 +798,14 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 
 | Directive | Syntax | Effect |
 | --- | --- | --- |
-| `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
-| `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default. |
-| `@conf:noStack` | `@conf:noStack` | Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions, INT and board IRQ entry fault. |
+| `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
+| `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default. |
+| `@conf:noStack` | `@conf:noStack` | Disable the stack and make its bytes available for code or data. Use once before code, labels or data. SP starts at 0. Stack instructions, INT and board IRQ entry fault. |
 | `@asm:push` | `@asm:push reg, ...` | Emit a PUSH for each register from left to right. Requires at least one register. |
 | `@asm:pop` | `@asm:pop reg, ...` | Emit a POP for each register from left to right. To undo `@asm:push A, B`, use `@asm:pop B, A`. Each instruction steps separately. |
 | `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
 | `@asm:byte` | `@asm:byte "hi", 0, 0` | Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes. |
 | `@asm:data` | `@asm:data value, ...` | Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. `WORD` is not supported. |
-| `@io:lamp` | `@io:lamp name, device_addr` | Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC. |
-| `@io:switch` | `@io:switch name, device_addr` | Poll the read-only switch for 0 or 1. Writes fault. |
-| `@io:textout` | `@io:textout name, device_addr, width` | Write-only fixed display of `width` cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault. |
-| `@io:textin` | `@io:textin name, device_addr` | Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault. |
 
 ## Term definitions
 
@@ -826,10 +820,9 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | `addr` | An expression resolving to a byte address from 0 to 1048575. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
 | `value` | An expression fitting a `word32`, or a string for `@asm:data` or `@asm:byte`. |
-| Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
+| Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Register names are reserved. Jumps, immediate operands, and data accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
-| `device_addr` | Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
-| Interrupts | Source devices are polled. For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
+| Interrupts | For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
 | SP / stack | PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
@@ -840,10 +833,10 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 
 Load a program and open **Debugger** beside **EmberASM** to see the registers and flags while stepping or running.
 
-- **Memory** shows decimal row addresses. Add the column offset to get the byte address. Select **Word** for four-byte steps or **Byte** for single-byte steps. Jumping to an unaligned address switches to bytes. Enter a decimal address, label or device name to jump there. **Follow PC** tracks the next instruction.
+- **Memory** shows decimal row addresses. Add the column offset to get the byte address. Select **Word** for four-byte steps or **Byte** for single-byte steps. Jumping to an unaligned address switches to bytes. Enter a decimal address or label to jump there. **Follow PC** tracks the next instruction.
 - **Stack** shows the reserved words (983040 to 1048575 by default) unless `@conf:noStack` is present. The stack grows downward. **Follow SP** tracks the top occupied word. An empty stack has SP equal to the memory size.
 - Choose **DEC**, **HEX**, **ASCII** or **ASM** for the grid. Select a word to inspect all four formats together. Arrow keys move the selection within the grid. Selecting a word or jumping to an address turns off following.
-- Writes flash even when the value stays the same. Inspecting a text input leaves the character available to the program.
+- Writes flash even when the value stays the same. Inspecting a keyboard register leaves queued events available to the program.
 - Each view remembers its own **Rows** setting in this browser. **Auto** fits the available height.
 
 ## EmberCPU encoding

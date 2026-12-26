@@ -48,17 +48,11 @@ test('NUL and newline escapes work in data, immediates and jump targets', () => 
   assert.equal(parse(String.raw`@asm:data "\\n"`).length, 2); // literal backslash, then newline
 });
 
-test('device definitions, forward aliases, cycles, collisions and limits', () => {
-  const program = '@io:lamp Lamp_1, home\n@io:switch button, 0x7fff\nMOV a, lAMp_1\n@asm:address 50\nhome:';
-  const result = assemble(program);
-  assert.deepEqual(result.words, [2 | (50 << 12)]);
-  assert.deepEqual(result.devices, [{kind:'lamp', name:'Lamp_1', address:50}, {kind:'switch', name:'button', address:32767}]);
-  for (const s of [
-    '@io:lamp x, x', '@io:lamp x, y\n@io:switch y, x', '@io:lamp x, missing',
-    '@io:lamp x, 4\n@io:switch y, 4', '@io:lamp x, 0\nnop', '@io:lamp x, 2\n@asm:data "abc"',
-    '@io:lamp x, 3\nX: nop', 'nop\n@io:switch x, 5', '@io:lamp x, #5', '@io:lamp 1x, 5', '@io:lamp x, 1048576'
-  ]) assert.throws(() => assemble(s), /Line/);
-  assert.doesNotThrow(() => assemble('@io:lamp x, 3\n#4\nnop'));
+test('removed source device directives point users to Hardware', () => {
+  for (const src of ['@io:lamp x, 4', '@IO:SWITCH y, 4', '@io:textin key, 12', '@io:textout screen, 16, 8']) {
+    assert.throws(() => assemble(src), /Line 1.*removed.*Hardware/);
+  }
+  assert.ok(!('devices' in assemble('halt')));
 });
 
 test('multiword end of memory and address gutter', () => {
@@ -69,19 +63,16 @@ test('multiword end of memory and address gutter', () => {
 });
 
 test('stack placement, collisions and operand forms', () => {
-  const result = assemble('@io:lamp light, 983039\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072');
+  const result = assemble('PUSH SP\nPOP PC\nCALL end\nRET\nend: MOV SP, 131072');
   assert.equal(result.stackEnabled, true);
   assert.equal(result.words.length, 5);
-  assert.deepEqual(result.devices, [{kind:'lamp', name:'light', address:983039}]);
   assert.equal(assemble('nop').stackEnabled, true);
   assert.equal(assemble('@conf:noStack\nnop').stackEnabled, false);
-  assert.equal(assemble('@CONF:NOSTACK\n@io:lamp x, 983040\nnop').stackEnabled, false);
-  assert.equal(assemble('@io:lamp x, 983040\n@conf:noStack\nnop').stackEnabled, false);
   assert.throws(() => assemble('@conf:stack'), /remove @conf:stack.*enabled by default/);
   for (const source of [
     '@conf:noStack 1', '@conf:noStack\n@conf:noStack', 'x:\n@conf:noStack',
     '@asm:address 0\n@conf:noStack', 'nop\n@conf:noStack', '@asm:data 0\n@conf:noStack',
-    '@io:lamp x, 983040', '#983040\nnop', '#983036\n@asm:data 1,2', '#983040\nx:',
+    '#983040\nnop', '#983036\n@asm:data 1,2', '#983040\nx:',
     'push', 'pop a,b', 'ret a', 'call 1048576',
   ]) assert.throws(() => assemble(source), /Line/);
   assert.equal(assemble('#983036\nnop').words.length, 245760);
@@ -92,18 +83,16 @@ test('nested textual defines respect quotes, comments, bare labels, commas and u
   const src = `@pp:define port, %base + 1
 @pp:define base, 4000
 @pp:define pair, %port, %BASE
-@io:textout screen, %port, 1 + 2
 base: @asm:data %pair, base, "%port", '%', ';' ; %missing
 @pp:define regs, a, b
 @asm:push %regs
 @asm:pop b, a`;
   const addresses: LineAddresses = [];
   const result = assemble(src, addresses);
-  assert.deepEqual(result.devices, [{kind:'textout', name:'screen', address:4001, width:3}]);
   assert.deepEqual(result.words.slice(0, 10), [4001,4000,0,37,112,111,114,116,37,59]);
   assert.deepEqual(result.words.slice(10), parse('push a\npush b\npop b\npop a'));
-  assert.deepEqual(addresses[6], {start:40, end:44});
-  assert.deepEqual(addresses[7], {start:48, end:52});
+  assert.deepEqual(addresses[5], {start:40, end:44});
+  assert.deepEqual(addresses[6], {start:48, end:52});
   for (const bad of [
     '@pp:define size, %size', '@pp:define x, %y\n@pp:define y, %x',
     '@pp:define x, 1\n@pp:define X, 2', '@pp:define missing,',
@@ -111,22 +100,20 @@ base: @asm:data %pair, base, "%port", '%', ';' ; %missing
   ]) assert.throws(() => parse(bad), /Line/);
 });
 
-test('label arithmetic uses expanded widths and detects layout and device conflicts', () => {
-  const src = `@io:lamp lamp, after + 10
+test('label arithmetic uses expanded widths and detects layout conflicts', () => {
+  const src = `@pp:define offset, after + 10
 first: @asm:push a, d, f
 @asm:pop f, d, a
-@asm:data after - first + 1, lamp - after, '+' + 1, '-' - 1
+@asm:data after - first + 1, %offset - after, '+' + 1, '-' - 1
 after: jmp first + 12
 @asm:address after + 12
 @asm:data first + 0x10 - 0b10`;
   const p = assemble(src);
-  assert.equal(p.devices[0].address, 50);
   assert.deepEqual(p.words.slice(6), [41,10,44,44,9 | (12 << 8),0,0,14]);
   assert.deepEqual(parse('#4 + 8\nnop'), [0,0,0,1]);
   for (const bad of [
     '@asm:address future\nfuture: nop', '@asm:data 0 - 1', 'mov a, 2 +',
     'jmp 1048575 + 1', 'mov a, 1 2', 'mov a, 1 - -1', '@asm:data 2*2',
-    '@io:lamp x, y + 1\n@io:lamp y, x - 1', '@io:lamp x, 1\n@asm:push a,b',
     '#983036\n@asm:pop a,b', '@asm:push', '@asm:pop a, 1',
     'push a,b', 'pop a,b', 'movi a, 0', 'load a, b', 'store a, b', '@asm:stack',
     'addi a, 1', 'mov [a], [b]', 'mov [a], 1', 'mov a, [b+c]', 'mov a, b + 1',

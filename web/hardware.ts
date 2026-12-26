@@ -123,7 +123,7 @@ export function hardware(
   source?: (p: string) => string | undefined,
 ) {
   const badge = () => {
-    trigger.title = board ? 'Hardware · ' + count(board) + ' devices' : 'Hardware · Source devices';
+    trigger.title = board ? 'Hardware · ' + count(board) + ' devices' : 'Hardware';
     trigger.classList.toggle('hw-on', !!board);
   };
   badge();
@@ -154,8 +154,7 @@ export function hardware(
       dialog.remove();
     };
     status.setAttribute('role', 'status');
-    let active = !!board,
-      draft = board ? structuredClone(board) : emptyBoard(),
+    let draft = board ? structuredClone(board) : starter(),
       page: Page = 'overview';
     const counter = availablePath(new Set(paths()), '/counter.ts');
     const discovered = new Map<string, Map<string, number>>([['Text720', new Map([['vram', 14400]])]]);
@@ -184,7 +183,6 @@ export function hardware(
       status.classList.remove('invalid');
       status.textContent = '';
       apply.disabled = false;
-      if (!active) return;
       try {
         validate(draft);
         for (const n of nodes()) {
@@ -206,16 +204,15 @@ export function hardware(
     }
     function commit(demo?: { file: string; code: string }) {
       attempt(() => {
-        selectBoard(active ? draft : undefined);
+        selectBoard(draft);
         badge();
         dialog.close();
-        if (active && pendingCounter && nodes().includes(pendingCounter))
+        if (pendingCounter && nodes().includes(pendingCounter))
           create?.(counter, counterSource, counterDemo(pendingCounter.base));
         onApply(demo?.code, demo?.file);
       });
     }
     function replace(next: Board, demo?: string) {
-      active = true;
       draft = next;
       pendingCounter = undefined;
       if (demo) commit({ file: next.nodes?.length ? '/text720.mbr' : '/keyboard.asm', code: demo });
@@ -256,15 +253,10 @@ export function hardware(
       b.append(icon(id));
       return b;
     }
-    const mode = select('Hardware mode', ['Board', 'Source devices'], active ? 0 : 1, (i) => {
-      active = i === 0;
-      go('overview');
-    });
     const examples = button('Examples', () => go(page === 'examples' ? 'overview' : 'examples'));
     head.append(
       icon('circuit-board'),
       el('strong', 'Hardware'),
-      mode,
       el('span', '', 'space'),
       examples,
       tool('Board files', 'folder-opened', () => go(page === 'files' ? 'overview' : 'files')),
@@ -305,9 +297,6 @@ export function hardware(
     function navigation() {
       list.replaceChildren();
       mobile.replaceChildren();
-      list.hidden = mobile.hidden = !active;
-      body.classList.toggle('hw-single', !active);
-      if (!active) return;
       const pages: Page[] = ['overview', 'settings', ...all(), 'add', 'examples', 'files'];
       const titles = pages.map((p) =>
         typeof p === 'string'
@@ -502,7 +491,7 @@ export function hardware(
       choice('Import JSON', 'Load a board into the editor for review.', 'folder-opened', () =>
         upload.click(),
       );
-      if (active) choice('Export JSON', 'Download the current configuration.', 'save', save);
+      choice('Export JSON', 'Download the current configuration.', 'save', save);
       choice(
         'Download SDK types',
         'Save sdk.ts beside your peripheral for an external TypeScript editor.',
@@ -561,7 +550,6 @@ export function hardware(
         'Add a 10 Hz counter. Apply creates ' + counter + ' with a matching Ember program.',
         'file-code',
         () => {
-          active = true;
           const found = pendingCounter && nodes().includes(pendingCounter) ? pendingCounter : undefined;
           if (found) go(found);
           else addNode(counter);
@@ -581,22 +569,6 @@ export function hardware(
       host.append(row);
     }
     function overview() {
-      if (!active) {
-        heading(
-          'Source devices',
-          'Use io or @io declarations in your program, or choose a board below for a program without those declarations.',
-        );
-        section('Start a board');
-        choice('Empty board', 'Start with a CPU and no connections.', 'add', () => replace(emptyBoard()));
-        choice('Starter board', 'Keyboard, display, timer, GPIO, speaker and RTC.', 'circuit-board', () =>
-          replace(starter()),
-        );
-        choice('Text720 board', 'Inspect a display connected to video memory.', 'device-desktop', () =>
-          replace(textBoard()),
-        );
-        choice('Import JSON', 'Open a saved board configuration.', 'folder-opened', () => upload.click());
-        return;
-      }
       heading('Board overview', 'Select a component to edit its settings and connections.');
       const cpu = () => endpoint('CPU', draft.hz.toLocaleString() + ' Hz', () => go('settings'), 'chip');
       if (!all().length) {
@@ -1000,9 +972,7 @@ export function hardware(
     }
     function render() {
       panel.replaceChildren();
-      mode.selectedIndex = active ? 0 : 1;
-      clear.hidden = !active;
-      panel.classList.toggle('hw-component', active && page !== 'overview');
+      panel.classList.toggle('hw-component', page !== 'overview');
       examples.setAttribute('aria-pressed', String(page === 'examples'));
       navigation();
       if (page === 'examples') demos();

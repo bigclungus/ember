@@ -35,7 +35,7 @@ fn stack_lifo_aliases_and_snapshots() {
 }
 
 #[test]
-fn boundaries_and_device_collision() {
+fn stack_boundaries() {
     let c = Cpu::default();
     assert_eq!(Push { reg: Register::A }.execute(&c), Err(InstructionExecutionError::StackDisabled));
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::StackDisabled));
@@ -55,10 +55,8 @@ fn boundaries_and_device_collision() {
     assert_eq!(c.sp, STACK_TOP);
     c.sp = STACK_TOP + 1;
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::InvalidStackPointer(STACK_TOP + 1)));
-    assert!(!c.memory.map_device(STACK_BOTTOM, Device::Lamp(false)));
-    assert!(c.memory.map_device(STACK_BOTTOM - 1, Device::Lamp(false)));
     let mut c = Cpu::default();
-    assert!(c.memory.map_device(STACK_TOP - 4, Device::Switch(false)));
+    assert!(c.enable_stack());
     let before = c.clone();
     assert!(!c.enable_stack());
     assert_eq!(c, before);

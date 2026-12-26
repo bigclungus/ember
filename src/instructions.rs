@@ -191,7 +191,7 @@ fn aligned(address: Word) -> Result<(), InstructionExecutionError> {
 fn load_byte(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
     dst.check_writable()?;
     let mut next = cpu.clone();
-    let value = next.memory.read_byte_consuming(address).map_err(InstructionExecutionError::MemoryAccess)?;
+    let value = next.memory.load_byte(address).map_err(InstructionExecutionError::MemoryAccess)?;
     dst.write(&mut next, value);
     advance(&mut next);
     Ok(next)

@@ -12,7 +12,7 @@ fn add(x: Uint, y: Uint): Uint { x + y }
 fn double(x: Uint): Uint { x + x }</pre>
             <p>Use a full path like <code>math::ops::add</code> or import a name at module scope. Use <code>super::</code> for a parent and a leading <code>::</code> for the current application or library root, as in <code>use ::mem::alloc;</code> or <code>::mem::alloc(4)</code>.</p>
             <p>Declarations are public. <code>use ::mem::copySlice;</code> adds a local name only. Add <code>export copySlice;</code> to share it with callers, or use <code>export ::mem::copySlice;</code> alone to forward it without a local binding. Both directives accept groups, aliases and wildcards. A wildcard selects declarations and explicit exports.</p>
-            <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function and cannot declare IO. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
+            <p>A library starts in <code>/lib.mbr</code> or <code>/lib.ember</code>. It needs no main function. Use <code>use lib::name;</code> in your application. Leave the application entry empty to check the library alone.</p>
             <h3>Textual includes</h3>
             <p>To share a namespace, put <code>@!include(/lib/math)</code> on its own line at file scope, before or between declarations. Each path expands once per build at its first include. Files can share dependencies. Cycles are errors. Local paths are case sensitive and saved in this browser. Renaming a file leaves existing include directives for you to update.</p>
             <h3>Public GitHub libraries</h3>
@@ -22,21 +22,21 @@ use pkg::mem::alloc;</pre>
             <p>Omit the last argument for <code>master</code>. Use <code>HEAD</code> for the default branch, or specify a branch, tag or commit SHA. The <code>@!repo</code> spelling also works. Use separate aliases for different revisions.</p>
             <p>For a textual include, write <code>@!include(pkg/std/string)</code>. Within a library, <code>/</code> starts at that repository’s root. Open files in the picker to see their commits. Reload or choose <b>Update libraries</b> to refresh moving refs. The commit link and source files show the selected revision even if the build fails. A full commit SHA keeps the same version across reloads. Only run code you trust.</p>
             <p>The default machine has 1 MiB of memory and a 64 KiB stack. Set <code>@!memory(512 KiB)</code> and <code>@!stack(32 KiB)</code> on separate lines in the entry file to use a smaller machine.</p>
-            <p>Start with IO, then define functions including <code>fn main() {}</code>. Use Uint, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value. For a single expression, write `fn inc(n: Int): Int = n + 1;`. Newlines end complete statements. Continue after an operator or end a line with <code>\</code> to join it to the next one. You can omit the return type. <code>fn zero() = 0;</code> returns <code>Uint</code>, while <code>fn zero(): Byte = 0;</code> returns <code>Byte</code>. Ember infers results from the function body. Give recursive functions an explicit result if inference would depend on itself.</p>
-            <pre>io key: TextIn = textIn(_);
-io display: TextOut = textOut(32);
-io button: Switch = switch(_);
-io light: Lamp;
-
-fn pollKey() {
-  let c = *key;
-  if c as Uint &gt;= 32 &amp;&amp; c as Uint &lt; 127 { display[0] = c; }
-}
-
-fn main() {
-  loop { pollKey(); *light = *button; }
+            <p>Define functions including <code>fn main() {}</code>. Use Uint, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value. For a single expression, write `fn inc(n: Int): Int = n + 1;`. Newlines end complete statements. Continue after an operator or end a line with <code>\</code> to join it to the next one. You can omit the return type. <code>fn zero() = 0;</code> returns <code>Uint</code>, while <code>fn zero(): Byte = 0;</code> returns <code>Byte</code>. Ember infers results from the function body. Give recursive functions an explicit result if inference would depend on itself.</p>
+            <pre>fn main() {
+  let keyboard = 0xE0000 as *Uint
+  let display = 0xE1010 as *Uint
+  loop {
+    if (keyboard[1] &amp; 1) != 0 {
+      let event = keyboard[0]
+      let key = event &amp; 255
+      if (event &amp; 256) == 0 &amp;&amp; key &gt;= 4 &amp;&amp; key &lt;= 29 {
+        display[0] = 65 + key - 4
+      }
+    }
+  }
 }</pre>
-            <p>Source inputs require <code>_</code> for polling. Configure a board in Hardware for IRQs. Locals are mutable. Try <code>let p = 1000 as *Uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+            <p>Open Hardware to configure devices. On the starter board this example polls the keyboard, ignores releases and shows the latest A through Z key press in the first display cell. Escape releases keyboard focus.</p>
             <p>Unit <code>()</code> takes zero bytes. Use it as a generic argument, a parameter, or a local such as <code>let result = action()</code>. The action still runs. <code>(()) -&gt; ()</code> takes one unit argument and <code>() -&gt; ()</code> takes none.</p>
             <p>Ember infers generic arguments from inputs and the expected result. If a type is ambiguous, annotate the result or supply the type arguments explicitly. The compiler checks each requested version separately and reuses it for repeated calls. Open <b>Mono</b> to inspect the concrete functions.</p>
             <pre>fn max&lt;T&gt;(a: T, b: T): T {
@@ -68,13 +68,11 @@ fn main() {
   let positive: (Uint) -&gt; Bool = { it &gt; 0 };
   let n = apply(5) { x -&gt; x + 1 };
 }</pre>
-            <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and IO. Stored callbacks cannot capture locals.</p>
+            <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and named functions. Stored callbacks cannot capture locals.</p>
             <p>Direct calls to <code>inline fn</code> and <code>inline asm fn</code> expand in the caller. A lambda passed directly to an inline callback can capture and change locals. In <code>foreach { ... }</code>, use <code>return@foreach</code> to leave the callback or <code>return</code> to leave the enclosing function. Mark a parameter <code>noinline</code> to store or return an ordinary function pointer.</p>
             <h3>Structs, tuples and enums</h3>
             <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
-            <pre>io display: TextOut = textOut(2);
-
-struct Ready
+            <pre>struct Ready
 struct Pair&lt;T&gt; { first: T, second: T, state: Ready }
 enum Choice&lt;T&gt; { none, one(T), both { items: Pair&lt;T&gt; } }
 
@@ -88,8 +86,9 @@ fn main() {
     Choice::one -&gt; (choice.0, '!'),
     Choice::both -&gt; (choice.items.first, choice.items.second),
   };
-  display[0] = chars.0;
-  display[1] = chars.1;
+  let display = 0xE1010 as *Uint;
+  display[0] = chars.0 as Uint;
+  display[1] = chars.1 as Uint;
 }</pre>
             <p>Switch on a Uint, Byte, Int or Char variable using exact literals and a required final <code>_</code> arm. Use <code>if</code> for ranges.</p>
             <pre>let c = switch key { 4 -&gt; 'a', 40 -&gt; '\n', _ -&gt; '?' };
@@ -109,9 +108,7 @@ impl Uint { fn bump(self) { *self = *self + 1; } }</pre>
             <h3>Associated functions and cleanup</h3>
             <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec::first(v)</code> pass the original receiver by address.</p>
             <p>Give a method its own type parameters after its name. For example, <code>impl Something { fn bytes&lt;T&gt;(): Uint = sizeOf&lt;T&gt;() }</code> allows <code>Something::bytes&lt;Byte&gt;()</code>. In <code>fn Vec&lt;T&gt;.map&lt;U&gt;(self, f: (T) -&gt; U)</code>, the receiver supplies <code>T</code>. Pass <code>U</code> with <code>v.map&lt;Byte&gt; { it as Byte }</code> or let the compiler infer it from the callback.</p>
-            <pre>io display: TextOut = textOut(2);
-
-struct Vec&lt;T&gt; { elements: &amp;T, size: Uint }
+            <pre>struct Vec&lt;T&gt; { elements: &amp;T, size: Uint }
 impl&lt;T&gt; Vec&lt;T&gt; {
   fn new(elements: &amp;T): Self {
     Self { elements, size: elements.size }
@@ -126,8 +123,9 @@ fn main() {
   let v = Vec::new(storage[..]);
   v.elements[0] = 'o' as Byte;
   v.elements[1] = 'k' as Byte;
-  display[0] = Vec::first(v) as Char;
-  display[1] = v.last() as Char;
+  let display = 0xE1010 as *Uint;
+  display[0] = Vec::first(v) as Uint;
+  display[1] = v.last() as Uint;
   v.clear();
 }</pre>
             <p>The caller supplies the storage. <code>v.clear()</code> sets the element count to zero and leaves the buffer available for reuse.</p>
@@ -140,7 +138,7 @@ let tail = arr[1..];       // size 2
 let ptr = tail as *Char;   // &amp;arr[1]
 ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p><code>textOut(10)</code> is a write-only <code>&amp;10 Char</code>. Use <code>display[i] = c</code>. Pass <code>display</code> to a function expecting <code>&amp;Char</code> to share the display’s address and width. Reading a cell or copying the array by value faults at runtime.</p>
+            <p>Use aligned word accesses for board registers. On the starter board <code>*(0xE1010 as *Uint) = 'A' as Uint</code> writes A to the first display cell. Each following cell is four bytes farther on.</p>
             <p><code>sizeOf&lt;T&gt;()</code> counts bytes. A Byte, Bool or Char takes one, an Int, Uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
             <p>Import <code>alloc</code> and <code>free</code> from your library or define them in your program. Give the raw byte allocator a separate name such as <code>allocBytes</code>. For a generic allocator returning <code>&amp;T</code>, write <code>let words: &amp;Uint = alloc(4);</code> or <code>let words = alloc&lt;Uint&gt;(4);</code>.</p>
             <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
@@ -185,7 +183,7 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
               <tr><th scope="row"><code>HALT</code></th><td><code>HALT</code></td><td>Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, src</code></td><td>Copy a register or a 20-bit immediate into a register.</td></tr>
-              <tr><th scope="row"><code>MOV</code></th><td><code>MOV A, byte [key]</code><br><code>MOV byte [B + 1], A</code></td><td>Load one byte with zero extension or store the low eight bits. Use byte access for all devices. Word transfers use four bytes, little-endian, at a multiple of four.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV A, byte [buffer]</code><br><code>MOV byte [B + 1], A</code></td><td>Load one byte with zero extension or store the low eight bits. Board registers require word access. Word transfers use four bytes, little-endian, at a multiple of four.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [addr]</code></td><td>Read a word at an absolute address. <code>MOV A, [item]</code> reads the value stored at item. <code>MOV A, item</code> copies its address.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV [addr], reg</code></td><td>Write a register to an absolute address. Examples include <code>MOV [item + 4], A</code> and <code>MOV [100], B</code>.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, [base + offset]</code></td><td>Read a word from memory into a register. Example <code>MOV A, [SP + 12]</code>.</td></tr>
@@ -224,18 +222,14 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
           <table class="reference">
             <thead><tr><th scope="col">Directive</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
             <tbody>
-              <tr><th scope="row"><code>@pp:define</code></th><td><code>@pp:define name, text</code></td><td>Replace <code>%name</code> outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors.</td></tr>
-              <tr><th scope="row"><code>@conf:memory</code></th><td><code>@conf:memory bytes, stackBytes</code></td><td>Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default.</td></tr>
-              <tr><th scope="row"><code>@conf:noStack</code></th><td><code>@conf:noStack</code></td><td>Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions, INT and board IRQ entry fault.</td></tr>
+              <tr><th scope="row"><code>@pp:define</code></th><td><code>@pp:define name, text</code></td><td>Replace <code>%name</code> outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors.</td></tr>
+              <tr><th scope="row"><code>@conf:memory</code></th><td><code>@conf:memory bytes, stackBytes</code></td><td>Set memory and stack sizes in bytes before code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default.</td></tr>
+              <tr><th scope="row"><code>@conf:noStack</code></th><td><code>@conf:noStack</code></td><td>Disable the stack and make its bytes available for code or data. Use once before code, labels or data. SP starts at 0. Stack instructions, INT and board IRQ entry fault.</td></tr>
               <tr><th scope="row"><code>@asm:push</code></th><td><code>@asm:push reg, ...</code></td><td>Emit a PUSH for each register from left to right. Requires at least one register.</td></tr>
               <tr><th scope="row"><code>@asm:pop</code></th><td><code>@asm:pop reg, ...</code></td><td>Emit a POP for each register from left to right. To undo <code>@asm:push A, B</code>, use <code>@asm:pop B, A</code>. Each instruction steps separately.</td></tr>
               <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address expr</code> or <code>#expr</code></td><td>Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words.</td></tr>
               <tr><th scope="row"><code>@asm:byte</code></th><td><code>@asm:byte "hi", 0, 0</code></td><td>Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes.</td></tr>
               <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
-              <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
-              <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr</code></td><td>Poll the read-only switch for 0 or 1. Writes fault.</td></tr>
-              <tr><th scope="row"><code>@io:textout</code></th><td><code>@io:textout name, device_addr, width</code></td><td>Write-only fixed display of <code>width</code> cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault.</td></tr>
-              <tr><th scope="row"><code>@io:textin</code></th><td><code>@io:textin name, device_addr</code></td><td>Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault.</td></tr>
             </tbody>
           </table>
         </div>
@@ -253,10 +247,9 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
               <tr><th scope="row"><code>addr</code></th><td>An expression resolving to a byte address from 0 to 1048575.</td></tr>
               <tr><th scope="row"><code>word32</code></th><td>Raw unsigned word from 0 to 4,294,967,295.</td></tr>
               <tr><th scope="row"><code>value</code></th><td>An expression fitting a <code>word32</code>, or a string for <code>@asm:data</code> or <code>@asm:byte</code>.</td></tr>
-              <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
+              <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Register names are reserved. Jumps, immediate operands, and data accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
               <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code> or <code>@asm:byte</code>. <code>\0</code> and <code>\n</code> represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors.</td></tr>
-              <tr><th scope="row"><code>device_addr</code></th><td>Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input.</td></tr>
-              <tr><th scope="row">Interrupts</th><td>Source devices are polled. For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. <code>IRET</code> restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically.</td></tr>
+              <tr><th scope="row">Interrupts</th><td>For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. <code>IRET</code> restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically.</td></tr>
               <tr><th scope="row">Program slots</th><td>The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared.</td></tr>
               <tr><th scope="row">SP / stack</th><td>PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
               <tr><th scope="row">Memory / PC</th><td>1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>

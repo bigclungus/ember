@@ -1,14 +1,13 @@
 //! WebAssembly execution session around the EmberCPU library.
 mod toolchain;
 use std::cell::RefCell;
-use ember_cpu::{encode_instruction, Cpu, Device, EncodedInstruction, Instruction, InstructionExecutionError, Word};
+use ember_cpu::{encode_instruction, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Word};
 #[cfg(test)] use ember_cpu::MEMORY_BYTES;
 
 #[derive(Default)]
 struct Session {
     cpu: Cpu,
     length: usize,
-    input_staging: Option<u8>,
     writes: Vec<Word>,
     retired: bool,
     // Stack position before each committed call or interrupt. Local pushes
@@ -194,7 +193,6 @@ pub extern "C" fn memory_byte(address: Word) -> Word {
         mem.read_byte(address).unwrap_or(0)
     })
 }
-// Devices are added only after the complete program (including gaps) has been loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn board_init(start:u32,hz:u32,epoch:u32)->u32{
     SESSION.with_borrow_mut(|s|{
@@ -217,53 +215,6 @@ pub extern "C" fn board_input(base:u32,value:u32){
 pub extern "C" fn board_clock(seconds:u32){
     SESSION.with_borrow_mut(|s|if let Some(b)=s.cpu.memory.board.as_mut(){b.wall_clock(seconds as u64)})
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
-    let device = match kind { 1 => Device::Lamp(false), 2 => Device::Switch(false), 3 => Device::TextOut, 4 => Device::TextIn, _ => return 0 };
-    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.map_device(address, device)))
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn device_set_switch(address: Word, value: u32) -> u32 {
-    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_switch(address, value != 0)))
-}
-// 0/1 = state, 2 = not a device.
-#[unsafe(no_mangle)]
-pub extern "C" fn device_state(address: Word) -> u32 {
-    SESSION.with(|s| match s.borrow().cpu.memory.device(address) {
-        Some(Device::Lamp(value) | Device::Switch(value)) => u32::from(value),
-        _ => 2,
-    })
-}
-
-// Stage exactly one character for the device submission.
-#[unsafe(no_mangle)]
-pub extern "C" fn text_stage_clear() { SESSION.with(|s| s.borrow_mut().input_staging = None); }
-#[unsafe(no_mangle)]
-pub extern "C" fn text_stage_push(byte: u32) -> u32 {
-    SESSION.with(|s| {
-        let mut s = s.borrow_mut();
-        if !(1..=127).contains(&byte) || s.input_staging.is_some() { return 0; }
-        s.input_staging = Some(byte as u8);
-        1
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn text_submit(address: Word) -> u32 {
-    SESSION.with(|s| {
-        let mut s = s.borrow_mut();
-        let character = s.input_staging.take();
-        u32::from(character.is_some_and(|c| s.cpu.memory.submit_text(address, &[c])))
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn text_length(address: Word) -> u32 {
-    SESSION.with(|s| u32::from(s.borrow().cpu.memory.text_cell(address).is_some()))
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn text_byte(address: Word, index: u32) -> u32 {
-    SESSION.with(|s| if index == 0 { s.borrow().cpu.memory.text_cell(address).unwrap_or(0) as u32 } else { 0 })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,66 +239,15 @@ mod tests {
     fn debugger_records_interrupt_frame_but_skips_faulted_stores() {
         let mut s = Session::default();
         assert!(s.cpu.enable_stack());
-        assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
-        let program = ember_asm::assemble("jmp start\n@asm:data handler\nstart: int 0\nhandler: mov [100], a").unwrap();
+        let program = ember_asm::assemble("jmp start\n@asm:data handler\nstart: int 0\nhandler: mov [101], a").unwrap();
         for word in program.words { assert!(s.append(word)); }
         assert_eq!(s.step(), 1);
         assert!(s.writes.is_empty());
         assert_eq!(s.step(), 1);
         assert_eq!(s.writes, [1048572, 1048573, 1048574, 1048575, 1048568, 1048569, 1048570, 1048571]);
-        assert_eq!(s.step(), 3);
+        assert_eq!(s.step(), 13); // unaligned word store
         assert_eq!(s.writes, [1048572, 1048573, 1048574, 1048575, 1048568, 1048569, 1048570, 1048571]);
     }
-    #[test]
-    fn devices_route_reads_writes_faults_and_reset() {
-        let mut s = Session::default();
-        // mov a, 100; mov b, 7; mov byte [a], b; mov a, 101; mov c, byte [a]
-        for (op, dst, arg) in [(2,0,100), (2,1,7), (39,0,1), (2,0,101), (38,2,0)] {
-            assert!(s.append(encode_instruction(op, dst, arg, 0)));
-        }
-        assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
-        assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
-        assert!(!s.cpu.memory.map_device(100, Device::Switch(false)));
-        assert!(!s.cpu.memory.map_device(MEMORY_BYTES as u32, Device::Lamp(false)));
-        assert!(s.cpu.memory.set_switch(101, true));
-        for _ in 0..5 { assert_eq!(s.step(), 1); }
-        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(true)));
-        assert_eq!((s.cpu.c, s.cpu.pc), (1, 20));
-        assert_eq!(s.cpu.memory.read(100), Err(ember_cpu::MemoryAccessError { address: 100 }));
-        assert!(s.cpu.memory.write_byte(100, 0).is_ok());
-        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
-        s.cpu.pc = 16;
-        s.cpu.a = 100;
-        let before = s.cpu.clone();
-        assert_eq!(s.step(), 3);
-        assert_eq!(s.cpu, before);
-        s.cpu.pc = 8;
-        s.cpu.a = 101;
-        let before = s.cpu.clone();
-        assert_eq!(s.step(), 3);
-        assert_eq!(s.cpu, before);
-        assert!(!s.cpu.memory.set_switch(100, true));
-        s = Session::default();
-        assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
-        assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
-        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
-        assert_eq!(s.cpu.memory.device(101), Some(Device::Switch(false)));
-    }
-
-    #[test]
-    fn instruction_fetch_obeys_device_read_rules() {
-        let mut s = Session::default();
-        assert!(s.append(encode_instruction(9, 0, 4, 0)));
-        assert!(s.append(0)); // A loader-created gap inside the loaded image.
-        assert!(s.append(encode_instruction(1, 0, 0, 0)));
-        assert!(s.cpu.memory.map_device(5, Device::Lamp(false)));
-        assert_eq!(s.step(), 1);
-        assert_eq!(s.cpu.pc, 4);
-        let before = s.cpu.clone();
-        assert_eq!(s.step(), 3);
-        assert_eq!(s.cpu, before);
-    }
-
     #[test]
     fn wrapping_arithmetic_continues_and_can_branch_on_overflow() {
         let mut s = Session::default();

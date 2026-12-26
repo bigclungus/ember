@@ -631,47 +631,6 @@ impl Parser<'_> {
     fn program(&mut self, expression: Option<&str>) -> Result<Id> {
         let start = self.b.tokens[0].span;
         let mut decls = vec![];
-        while self.text() == "io" {
-            let at = self.next().span;
-            let name = self.global_name()?;
-            self.need(":")?;
-            let device_at = self.at();
-            let (device, constructor) = match self.name()?.as_str() {
-                "TextIn" => ("textin", "textIn"),
-                "TextOut" => ("textout", "textOut"),
-                "Switch" => ("switch", "switch"),
-                "Lamp" => ("lamp", "lamp"),
-                name => {
-                    return Err(device_at.err(format!(
-                        "Unknown device {name}. Expected TextIn, TextOut, Switch or Lamp"
-                    )));
-                }
-            };
-            let mut args = vec![];
-            if device != "lamp" {
-                self.need("=")?;
-                self.need(constructor)?;
-                self.need("(")?;
-                let loc = self.at();
-                if device == "textout" {
-                    if self.peek().kind != "number" {
-                        return Err(self.expected("a display width"));
-                    }
-                    let width = self.next().text;
-                    args.push(self.node(loc, "Number", width, vec![]));
-                } else {
-                    if !self.eat("_") {
-                        return Err(loc.err(format!("Source devices are polling only. Use {constructor}(_) or configure a board IRQ in Hardware")));
-                    }
-                    args.push(self.node(loc, "Name", "_", vec![]));
-                }
-                self.need(")")?;
-            }
-            self.terminator()?;
-            let n = self.node(at, "IO", name, args);
-            self.b.nodes[n].annotation = device.into();
-            decls.push(n);
-        }
         while self.peek().kind != "end" && !self.b.full() {
             let start = self.i;
             if let Err(e) = self.item(&mut decls) {

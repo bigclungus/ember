@@ -41,8 +41,8 @@ test('IRQ wrappers dispatch board input, debug peeks preserve events, resets cle
   loadImage(cpu, result.program, result);
   assert.equal(cpu.memory_read(0xe1010), 0);
   assert.equal(cpu.memory_read(b.base + 8), 0);
-  assert.throws(() => loadImage(cpu, assemble('@io:lamp x, 100\nhalt')), /Board active/);
-  assert.match(compile('io x: Lamp; fn main(){}').error!.message, /board/);
+  assert.throws(() => assemble('@io:lamp x, 100\nhalt'), /removed.*Hardware/);
+  assert.match(compile('io x: Lamp; fn main(){}').error!.message, /removed.*Hardware/);
   assert.throws(() => loadImage(cpu, assemble('@conf:memory 2048, 256\nhalt')), /stack/);
   selectBoard();
 });
@@ -67,7 +67,7 @@ test('a remote textual include cannot install a legacy device', () => {
     '@!repo(x, ' + url + ')\n@!include(x/driver)\nfn main(){}',
     new Map([[url + '#/driver', 'io x: Lamp;']]),
   );
-  assert.match(b.error!.message, /cannot declare IO/);
+  assert.match(b.error!.message, /removed.*Hardware/);
 });
 
 test('one Ember handler distinguishes INT 1 and keyboard IRQ 1 through CAUSE', () => {

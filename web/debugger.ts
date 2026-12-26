@@ -1,5 +1,5 @@
 import { readSetting, writeSetting } from './program-storage.js';
-import { disassemble, type Device, type Program } from './assembler.js';
+import { disassemble, type Program } from './assembler.js';
 import { MEMORY_BYTES as TOP, STACK_BOTTOM as BOTTOM, type Cpu } from './cpu.js';
 import type { Build } from './compiler.js';
 
@@ -59,50 +59,23 @@ function text(node: HTMLElement, value: string) {
 export function createDebugger(cpu: Cpu) {
   let program: Program | undefined;
   let memoryTop = TOP, bottom = BOTTOM;
-  const devices = new Map<number, Device>();
   const names = new Map<number, string[]>();
   const flashUntil = new Float64Array(TOP);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  // Device state accessors also expose write-only outputs. memory_byte peeks
-  // at text input without acknowledging it or affecting pending interrupts.
-  function readByte(address: number): number {
-    switch (devices.get(address)?.kind) {
-      case 'lamp': return cpu.device_state(address);
-      case 'textout': return cpu.text_byte(address, 0);
-      default: return cpu.memory_byte(address) >>> 0;
-    }
-  }
-
-  function isDevice(address: number, width: number) {
-    for (let i=0;i<width;i++) if (devices.has(address+i)) return true;
-    return false;
-  }
-
   function read(address: number, width: number) {
-    if (width === 1) return readByte(address);
-    if (!isDevice(address,width)) return cpu.memory_read(address) >>> 0;
-    // A synthetic preview of four lanes. CPU word access across I/O faults.
-    return (readByte(address) | readByte(address+1)<<8 | readByte(address+2)<<16 | readByte(address+3)<<24) >>> 0;
+    return (width === 1 ? cpu.memory_byte(address) : cpu.memory_read(address)) >>> 0;
   }
 
   function inspect(address: number, width: number) {
     const word = read(address,width);
     text(element('selected-address'), String(address));
-    const device = devices.get(address);
     let info = names.get(address)?.join(', ') ?? '';
-    if (device) {
-      const offset = address - device.address;
-      const label = offset ? `${device.name} + ${offset}` : info;
-      const direction = device.kind === 'lamp' || device.kind === 'textout' ? 'write only' : 'read only';
-      info = `${label} · ${device.kind} · ${direction}`;
-    }
-    if (width === 4 && isDevice(address,width)) info = 'I/O preview · use byte access';
     if (address === (cpu.pc() >>> 0)) info = info ? 'PC · ' + info : 'PC';
     if (program?.stackEnabled && address === (cpu.register_sp() >>> 0)) info = info ? 'SP · ' + info : 'SP';
     text(element('selected-info'), info);
     for (const mode of formats) {
-      text(element('selected-' + mode.toLowerCase()), mode === 'ASM' && (width === 1 || isDevice(address,width)) ? '·' : formatWord(word, mode, cpu,width));
+      text(element('selected-' + mode.toLowerCase()), mode === 'ASM' && width === 1 ? '·' : formatWord(word, mode, cpu,width));
     }
   }
 
@@ -231,7 +204,6 @@ export function createDebugger(cpu: Cpu) {
         const reserved = !!program?.stackEnabled && a >= bottom;
         const occupied = reserved && sp >= bottom && a >= sp;
         const classes = ['word'];
-        if (isDevice(a,stride)) classes.push('io');
         if (reserved) classes.push(occupied ? 'occupied' : 'reserved');
         if (a === pc) classes.push('pc');
         if (reserved && a === sp) classes.push('sp');
@@ -367,15 +339,11 @@ export function createDebugger(cpu: Cpu) {
       program = next;
       memoryTop = next?.memoryBytes ?? TOP;
       bottom = next ? memoryTop - next.stackBytes : BOTTOM;
-      devices.clear();
       names.clear();
       flashUntil.fill(0);
       memory.reset();
       stack.reset();
       if (!next) return;
-      for (const device of next.devices) {
-        for (let i = 0; i < (device.width ?? 1); i++) devices.set(device.address + i, device);
-      }
       for (const [name, address] of next.symbols) {
         const list = names.get(address) ?? [];
         list.push(name);

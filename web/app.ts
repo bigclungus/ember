@@ -2,10 +2,10 @@ import {board} from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
 import { studio } from './studio.js';
-import { mountDevices, loadImage, instructionStatus } from './runtime.js';
+import { loadImage, instructionStatus } from './runtime.js';
 import { type Build } from './compiler.js';
 import { createDebugger, stepDestination, type StepMode } from './debugger.js';
-import { assemble, type Device, type LineAddresses } from './assembler.js';
+import { assemble, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
 import { instance } from './toolchain.js';
 import { cpuExports, type Cpu } from './cpu.js';
@@ -42,7 +42,6 @@ let ready = false;
 let running = false;
 let loaded = false;
 let lineAddresses: LineAddresses = [];
-let devices: Device[] = [];
 let refreshDevices: Array<() => void> = [];
 const editorShell = document.querySelector<HTMLElement>('.editor-shell');
 if (!editorShell) throw new Error('Missing editor shell');
@@ -121,7 +120,7 @@ function render(message: string) {
 function buildDevices() {
   silence();
   $('devices').classList.toggle('hw-widgets',!!board);
-  refreshDevices = board?mountBoard($('devices'),cpu,board,()=>render(status.textContent),()=>running):mountDevices($('devices'),cpu,devices,()=>render(status.textContent));
+  refreshDevices = board ? mountBoard($('devices'),cpu,board,()=>render(status.textContent),()=>running) : [];
 }
 
 function loadProgram(text = editor.value, build?: Build, autoRun = false, show = true, reset = false) {
@@ -135,7 +134,6 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
     const { words } = assembled;
     loadImage(cpu,assembled,build);
     inspector?.load(assembled);
-    devices = assembled.devices;
     buildDevices();
     length = words.length * 4;
     ready = true;
@@ -153,7 +151,6 @@ function loadProgram(text = editor.value, build?: Build, autoRun = false, show =
     ready = false;
     loaded = false;
     inspector?.load();
-    devices = [];
     refreshDevices=[];
     silence();
     $('devices').replaceChildren();

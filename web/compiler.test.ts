@@ -15,9 +15,6 @@ function load(source: string, files?: Map<string,string>) {
   assert.equal(cpu.configure(p.memoryBytes,p.stackBytes),1);
   assert.equal(cpu.enable_stack(), 1);
   for (const word of p.words) assert.equal(cpu.append(word), 1);
-  for (const d of p.devices) {
-    for (let i = 0; i < (d.width || 1); i++) assert.equal(cpu.device_add(d.address+i, {lamp:1,switch:2,textout:3,textin:4}[d.kind]), 1);
-  }
   return result;
 }
 function run(top = 1048576) {
@@ -70,25 +67,16 @@ test('explicit returns, mutable variables, pointer arithmetic, large constants a
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)>>>0),[35,4294967295,2,6]);
 });
-test('source inputs stay polled even with interrupts enabled', () => {
-  const b = load(`io key: TextIn = textIn(_);
-io button: Switch = switch(_);
-io display: TextOut = textOut(32);
-fn main() {
-  asm { enableint }
-  loop { if *button { let c = *key; if c as Uint != 0 { display[0] = c; } } }
-}`);
-  const [key,button,display] = b.program!.devices;
-  assert.equal(display.address,983006);
-  cpu.text_stage_clear();
-  cpu.text_stage_push(75);
-  assert.equal(cpu.text_submit(key.address),1);
-  assert.equal(cpu.device_set_switch(button.address,1),1);
-  for (let i=0;i<150;i++) {
-    assert.equal(cpu.step(),1);
-    assert.equal(cpu.register_cause(),0);
+test('removed device declarations point to the board and io is usable as a name', () => {
+  for (const decl of ['key: TextIn = textIn(_)', 'lamp1: Lamp', 'out: TextOut = textOut(32)', 'button: Switch = switch(_)']) {
+    const b = compile('io ' + decl + '\nfn main() {}');
+    assert.equal(b.program, undefined);
+    assert.match(b.error!.message, /removed.*Hardware/);
   }
-  assert.equal(cpu.text_byte(display.address,0),75);
+  const b = load('fn main() { let io = 3; *(4000 as *Uint) = io; }');
+  assert.doesNotMatch(b.assembly!, /@io:/i);
+  run();
+  assert.equal(cpu.memory_read(4000), 3);
 });
 test('multiple type errors keep source locations without cascading through failed lets or calls',()=>{
   const main=`mod util;
@@ -164,16 +152,10 @@ test('all library diagnostics map to the chosen root, including static initializ
 
 test('errors retain earlier stages and never return runnable output', () => {
   for (const [source,pattern] of [
-    ['io key: TextIn; fn main() {}', /Expected =/],
-    ['io key: Switch = switch(_); fn main(){ *key = 1; }', /read only/],
-    ['io lamp1: Lamp; fn main(){ let n = *lamp1; }', /write only/],
     ['fn main() { let n = if true { 1 } else { () }; }', /Expected Uint/],
     ['fn main(){ return 42; }', /Expected \(\)/],
     ['fn main(){ foo(); }', /Unknown function/],
     ['fn main(){ let x = 0; { let y = x; } x = y; }', /Unknown variable/],
-    ['io key: Switch = switch(bad); fn bad(x:Uint) {} fn main(){}', /polling only.*board IRQ/],
-    ['io key: TextIn = textIn(driver::onKey); mod driver { fn onKey(){} } fn main(){}', /textIn\(_\).*board IRQ/],
-    ['io out: TextOut = textOut(983040); fn main(){}', /exceeds available memory/i],
   ] as const) {
     const build = compile(source);
     assert.equal(build.program,undefined);
@@ -337,11 +319,11 @@ test('arrays crossing all argument registers are contiguous, passed by value, an
 });
 
 test('polling function shares a static buffer and heap with a diverging main', () => {
-  const b=load(String.raw`io key: TextIn = textIn(_);
+  const b=load(String.raw`static key: Char = 'A';
     static buf: &16 Char = ['\0'; 16];
     fn onKey(): () {
       let p = heap().ptr as *Char;
-      p[0] = *key; if p[0] as Uint != 0 { buf[1] = p[0]; }
+      p[0] = key; buf[1] = p[0];
     }
     fn main(): ! {
       loop {
@@ -351,13 +333,8 @@ test('polling function shares a static buffer and heap with a diverging main', (
       }
     }`);
   const addr=b.program!.symbols.get('__VAR_BUF')!;
-  for(let i=0;i<6;i++) {
-    for(let j=0;j<13;j++) assert.equal(cpu.step(),1);
-    cpu.text_stage_clear(); cpu.text_stage_push(65+i);
-    assert.equal(cpu.text_submit(983039),1);
-    for(let j=0;j<500;j++) assert.equal(cpu.step(),1);
-    assert.equal(cpu.memory_byte(addr+1),65+i);
-  }
+  for(let j=0;j<500;j++) assert.equal(cpu.step(),1);
+  assert.equal(cpu.memory_byte(addr+1),65);
 });
 
 test('sizeOf accepts one type argument and no value arguments',()=>{
@@ -716,96 +693,6 @@ test('raw indexing scales by the pointee size and skips slice bounds checks',()=
   run();
   assert.deepEqual([4000,4004,4008,4012,4016].map(a=>cpu.memory_read(a)),[1,4,25,8,42]);
   assert.match(compile('fn main(){ let p = 4000 as *Uint; let s = p[..]; }').error!.message,/raw pointer/);
-});
-
-test('textout is a fixed write-only array that can be passed as a slice or raw address',()=>{
-  const b=load(`io display: TextOut = textOut(10);
-    fn memcp(src: *Byte, dest: *Byte, size: Uint) {
-      let idx = 0;
-      while idx < size {
-        dest[idx] = src[idx];
-        idx = idx + 1;
-      }
-    }
-    fn mark(s: &Char) { s[s.size - 1] = '!'; }
-    fn main() {
-      let src = "abc";
-      memcp(src.ptr as *Byte, display.ptr as *Byte, sizeOf<Char>() * src.size);
-      display[3] = 'd';
-      display.ptr[4] = 'e';
-      mark(&display);
-      *(4000 as *Uint) = display.size;
-    }`);
-  const port=b.analysis!.ports.get('display')!;
-  assert.equal(b.analysis!.types.get(port.node)!.name,'&10 Char');
-  run();
-  assert.equal(cpu.memory_read(4000),10);
-  assert.equal(String.fromCharCode(...[0,1,2,3,4,9].map(i=>cpu.text_byte(port.address+i,0))),'abcde!');
-  const prefix='io display: TextOut = textOut(10); fn main(){ ';
-  assert.match(compile(prefix+"display[10] = 'a'; }").error!.message,/bounds/);
-  assert.match(compile(prefix+'let c = display[10]; }').error!.message,/bounds/);
-  assert.match(compile(prefix+'let wrong: &Byte = display; }').error!.message,/Expected &Byte, got &Char/);
-  assert.match(compile(prefix+'let wrong: *&Char = &display; }').error!.message,/Expected \*&Char, got \*&10 Char/);
-  assert.match(compile('io d:TextOut=textOut(3); static copy:&3 Char=d; fn main(){}').error!.message,/static initializer/);
-});
-
-test('TextOut reads and value copies fault only when the load executes',()=>{
-  for(const stmt of [
-    'let c = display[0];',
-    'let copy = display;',
-    'let p = display.ptr; let c = p[0];',
-    'let s: &Char = display; let c = s[0];',
-    'read(display);',
-    'copy(display);',
-  ]) {
-    const b=load(`io display: TextOut = textOut(10);
-      fn read(s:&Char) { let c = s[1]; }
-      fn copy(a:&10 Char) {}
-      fn main(){
-        if false { let c = display[0]; }
-        display[0]='A';
-        ${stmt}
-        display[0]='B';
-      }`);
-    let status=1;
-    for(let i=0;i<500 && status===1;i++) status=cpu.step();
-    assert.equal(status,3,stmt);
-    assert.equal(cpu.text_byte(b.analysis!.ports.get('display')!.address,0),65);
-    const pc=cpu.pc();
-    assert.equal(cpu.step(),3);
-    assert.equal(cpu.pc(),pc);
-  }
-});
-
-test('TextOut supplies a bounded Char slice for generic inference without reading a cell',()=>{
-  const b=load(`io display: TextOut = textOut(16);
-    io toggle: Switch = switch(_);
-    static view: &Char = display;
-    struct String { chars: &Char }
-    fn size<T>(s:&T):Uint { s.size }
-    fn copySlice<T>(src:&T, dest:&T) {
-      let i=0;
-      while i<src.size { dest[i]=src[i]; i=i+1; }
-    }
-    fn main(){
-      let str = String {chars:"Hello Clungus"};
-      copySlice(str.chars, display);
-      *(4000 as *Uint)=size(display);
-      view[view.size-1]='!';
-      while !*toggle {}
-      copySlice("Goodbye Clungus", display);
-    }`);
-  const port=b.analysis!.ports.get('display')!;
-  const output=(n:number)=>String.fromCharCode(...Array.from({length:n},(_,i)=>cpu.text_byte(port.address+i,0)));
-  for(let i=0;i<3000;i++)assert.equal(cpu.step(),1);
-  assert.equal(output(13),'Hello Clungus');
-  assert.equal(cpu.memory_read(4000),16);
-  assert.equal(cpu.text_byte(port.address+15,0),33);
-  assert.equal(cpu.device_set_switch(b.analysis!.ports.get('toggle')!.address,1),1);
-  run();
-  assert.equal(output(15),'Goodbye Clungus');
-  assert.ok(b.analysis!.functions.has('copySlice<Char>'));
-  assert.ok(b.analysis!.functions.has('size<Char>'));
 });
 
 test('field names parse generically and diagnostic spans point at the missing member',()=>{
@@ -1227,7 +1114,7 @@ test('scalar switch diagnostics reject invalid cases and require a final fallbac
   }
 });
 test('switch narrows a snapshot, handles every enum payload and returns expressions',()=>{
-  const b = load(`io button: Switch = switch(_);
+  const b = load(`
     @!include(/choice)
     static zero: Choice = Choice::none;
     fn value(choice: Choice): Uint {
@@ -2287,7 +2174,7 @@ test('external libraries have their own root and cannot declare IO',()=>{
     const error=compile(root,files).error!;
     assert.equal(error.at.file,'/mem/mod.mbr');
     assert.equal(error.at.line,2);
-    assert.match(error.reason,/Libraries cannot declare IO/);
+    assert.match(error.reason,/removed.*Hardware/);
   }
 });
 
@@ -2331,7 +2218,7 @@ test('qualified enum arms and imports work in the expression inspector',()=>{
 
 test('heap() is a function returning all aligned storage after the program image',()=>{
   const lib='fn alloc(n:Uint):&Byte {heap()[..n]}';
-  const build=load(`io display:TextOut=textOut(3);
+  const build=load(`
     use lib::alloc;
     static n:Uint=23;
     static getHeap: () -> &Byte = heap;
@@ -2340,14 +2227,12 @@ test('heap() is a function returning all aligned storage after the program image
       b[0]=n as Byte;
       let all=getHeap();
       all[heap().size-1]=42;
-      display[0]='A';
     }`,new Map([['/lib.mbr',lib]]));
   const base=build.program!.words.length*4;
   assert.doesNotMatch(build.assembly!,/^__(alloc|free):/m);
   run();
   assert.equal(cpu.memory_byte(base),23);
-  assert.equal(cpu.memory_byte(983035),42);
-  assert.equal(cpu.text_byte(983037,0),65);
+  assert.equal(cpu.memory_byte(983039),42);
 });
 
 test('heap() takes no arguments and can be shadowed',()=>{
@@ -2365,8 +2250,6 @@ test('built-in types are PascalCase and user identifiers retain their spelling',
   for(const legacy of ['UInt','uint','int','char','byte','bool']) {
     assert.ok(compile('fn f(x:'+legacy+'){} fn main(){}').error,legacy);
   }
-  assert.match(compile('io display: textout = textOut(8); fn main(){}').error!.message,/TextOut/);
-  assert.match(compile('io display: TextOut = textout(8); fn main(){}').error!.message,/textOut/);
   load('fn main(){let byte:Byte=1; let uint:Uint=sizeOf<Byte>(); if byte as Uint != uint {panic();}}');
   run();
 });

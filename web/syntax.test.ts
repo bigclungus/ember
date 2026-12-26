@@ -17,8 +17,8 @@ test('source syntax keeps coloring after invalid input without changing compiler
     ['return','keyword'],['*','operator'],['fact','symbol'],['0xA','number'],['// <script>','comment'],
   ]);
   assert.throws(()=>lex(line), /Unexpected character/);
-  assert.deepEqual(colors('io key: TextIn = textIn(_);','source'),[
-    ['io','keyword'],['TextIn','type'],['=','operator'],['textIn','symbol'],['_','keyword'],
+  assert.deepEqual(colors('let io = 1;', 'source'), [
+    ['let','keyword'],['=','operator'],['1','number'],
   ]);
 });
 

@@ -405,13 +405,10 @@ impl Modules {
                         i += 1;
                         continue;
                     }
-                    "io" if b.library
-                        || !root.is_empty()
-                        || matches!(b.source_file(at), Some("/lib.mbr" | "/lib.ember")) =>
-                    {
-                        return Err(at.err("Libraries cannot declare IO devices"));
+                    "io" if ts.get(i + 2).is_some_and(|t| t.text == ":") => {
+                        return Err(at.err("The io declaration was removed. Configure devices in Hardware and use their register addresses"));
                     }
-                    "struct" | "enum" | "typealias" | "fn" | "static" | "io" => {
+                    "struct" | "enum" | "typealias" | "fn" | "static" => {
                         if let Some(name) = ts.get(i + 1).filter(|t| t.kind == "identifier") {
                             // fn Type<T>.method belongs to Type, not this module.
                             let mut j = i + 2;
@@ -724,28 +721,15 @@ impl Modules {
         Ok((t, i))
     }
     pub(crate) fn tokens(&mut self, b: &mut Build) -> Result<Vec<Token>> {
-        let mut ports = vec![];
         let mut items = vec![];
         for i in 0..self.scopes.len() {
             let (scope, s) = self.scopes.get_index_mut(i).unwrap();
             let ts = std::mem::take(&mut s.body);
             let name = scope.clone();
-            let mut ts = self.qualify(&name, &ts, b);
-            let mut start = 0;
-            while ts.get(start).is_some_and(|t| t.text == "io") {
-                while start < ts.len() && ts[start].text != ";" {
-                    start += 1;
-                }
-                if start < ts.len() {
-                    start += 1;
-                }
-            }
-            ports.extend(ts.drain(..start));
-            items.extend(ts);
+            items.extend(self.qualify(&name, &ts, b));
         }
         b.checkpoint()?;
-        ports.extend(items);
-        ports.push(b.tokens.last().unwrap().clone());
-        Ok(ports)
+        items.push(b.tokens.last().unwrap().clone());
+        Ok(items)
     }
 }

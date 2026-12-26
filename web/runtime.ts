@@ -2,147 +2,12 @@ import type { Binding, FunctionInfo } from './analysis.js';
 import { location, stopReason, type Build } from './compiler.js';
 import { displayWord, type Ty } from './types.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
-import type { Program, Device } from './assembler.js';
-
-export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[], changed: () => void) {
-  const refreshDevices: Array<() => void> = [];
-  container.replaceChildren();
-  if (!devices.length) {
-    container.textContent = 'No I/O devices declared.';
-    return refreshDevices;
-  }
-  for (const device of devices) {
-    const row = document.createElement('div');
-    row.className = `device device-${device.kind}`;
-    const label = document.createElement('div');
-    label.className = 'device-label';
-    label.textContent = `${device.name} · ${device.kind} · ${device.address}`;
-    row.append(label);
-    if (device.kind === 'lamp') {
-      const control = document.createElement('output');
-      control.className = 'indicator';
-      row.append(control);
-      refreshDevices.push(() => {
-        const on = cpu.device_state(device.address) === 1;
-        control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
-        control.classList.toggle('on', on);
-      });
-    } else if (device.kind === 'switch') {
-      const housing = document.createElement('label');
-      housing.className = 'toggle-housing';
-      const control = document.createElement('input');
-      control.type = 'checkbox';
-      control.setAttribute('aria-label', `${device.name} switch`);
-      const lever = document.createElement('span');
-      lever.className = 'toggle-lever';
-      lever.setAttribute('aria-hidden', 'true');
-      control.addEventListener('change', () => {
-        cpu.device_set_switch(device.address, Number(control.checked));
-        changed();
-      });
-      housing.append(control, lever);
-      row.append(housing);
-      refreshDevices.push(() => {
-        control.checked = cpu.device_state(device.address) === 1;
-      });
-    } else if (device.kind === 'textout') {
-      const display = document.createElement('pre');
-      display.className = 'crt-screen crt-output';
-      display.setAttribute('aria-label', `${device.name} text output`);
-      const notice = document.createElement('div');
-      notice.className = 'device-notice';
-      row.append(display, notice);
-      refreshDevices.push(() => {
-        let text = '';
-        for (let i = 0; i < device.width; i++)
-          text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
-        if (display.textContent !== text) display.textContent = text;
-      });
-    } else {
-      const pad = document.createElement('div');
-      pad.className = 'crt-input crt-screen';
-      // Native editing surface for software keyboards. Never retain an input history.
-      const control = document.createElement('textarea');
-      control.autocomplete = 'off';
-      control.autocapitalize = 'off';
-      control.spellcheck = false;
-      control.setAttribute('autocorrect', 'off');
-      control.setAttribute('aria-label', device.name + ' keyboard. Press Escape to release.');
-      const hint = document.createElement('span');
-      hint.textContent = 'Tap to use keyboard';
-      const display = document.createElement('div');
-      display.className = 'device-notice';
-      const notice = document.createElement('div');
-      notice.className = 'device-notice';
-      notice.setAttribute('role', 'status');
-      function key(byte: number) {
-        if (byte < 1 || byte > 127) {
-          notice.textContent = 'Only ASCII keys are supported.';
-          return;
-        }
-        notice.textContent = '';
-        cpu.text_stage_clear();
-        cpu.text_stage_push(byte);
-        cpu.text_submit(device.address);
-        changed();
-      }
-      const codes: Record<string, number> = {
-        Enter: 10, Tab: 9, Backspace: 8, Delete: 127,
-        ArrowLeft: 28, ArrowRight: 29, ArrowUp: 30, ArrowDown: 31,
-      };
-      control.addEventListener('focus', () => { hint.textContent = 'Keyboard active · Esc to release'; });
-      control.addEventListener('blur', () => {
-        hint.textContent = 'Tap to use keyboard';
-        control.value = '';
-      });
-      control.addEventListener('keydown', e => {
-        e.stopPropagation();
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          control.blur();
-          return;
-        }
-        if (e.metaKey || e.altKey) return;
-        const code = e.ctrlKey
-          ? (/^[a-z]$/i.test(e.key) ? e.key.toUpperCase().charCodeAt(0) - 64 : undefined)
-          : e.key.length === 1 ? e.key.charCodeAt(0) : codes[e.key];
-        if (code === undefined) return;
-        e.preventDefault();
-        key(code);
-      });
-      control.addEventListener('beforeinput', e => {
-        if (e.isComposing) return;
-        const code = e.inputType === 'deleteContentBackward' ? 8 :
-          e.inputType === 'deleteContentForward' ? 127 :
-          e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph' ? 10 : undefined;
-        if (code !== undefined && e.cancelable) {
-          e.preventDefault();
-          key(code);
-        }
-      });
-      control.addEventListener('input', e => {
-        if ((e as InputEvent).isComposing) return;
-        const value = control.value;
-        control.value = '';
-        if (value) key(value.charCodeAt(value.length - 1));
-      });
-      pad.append(control, hint);
-      row.append(pad, display, notice);
-      refreshDevices.push(() => {
-        display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
-      });
-    }
-    container.append(row);
-  }
-  return refreshDevices;
-}
-
+import type { Program } from './assembler.js';
 import {board,kinds,checkLayout} from './board.js';
 export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConfig = board) {
   const board = boardConfig;
   const { words } = assembled;
-  if(board)checkLayout(board,assembled.memoryBytes,assembled.stackEnabled?assembled.stackBytes:0,words.length*4,!!assembled.devices.length);
+  if(board)checkLayout(board,assembled.memoryBytes,assembled.stackEnabled?assembled.stackBytes:0,words.length*4);
   if (!cpu.configure(assembled.memoryBytes, assembled.stackBytes)) throw Error("Invalid target memory layout.");
   if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
   for (const word of words) {
@@ -154,16 +19,9 @@ export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConf
       if(!cpu.board_attach(kinds.indexOf(p.kind)+1,p.base,p.irq,p.x,p.y))throw Error('Cannot connect '+p.kind);
     }
   }
-  for (const device of assembled.devices) {
-    for (let i = 0; i < (device.width || 1); i++) {
-      if (!cpu.device_add(device.address + i, { lamp: 1, switch: 2, textout: 3, textin: 4 }[device.kind]))
-        throw new Error('Could not map I/O device.');
-    }
-  }
   if (build?.analysis) {
     const symbols = new Map(assembled.symbols);
     for (const [name, fn] of build.analysis.functions) symbols.set(name.toUpperCase(), fn.entry);
-    for (const [name, port] of build.analysis.ports) symbols.set(name.toUpperCase(), port.address);
     for (const name of build.analysis.globals.keys()) {
       const address = symbols.get(build.analysis.globalLabels.get(name)!.toUpperCase());
       if (address !== undefined) symbols.set(name.toUpperCase(), address);

@@ -42,8 +42,7 @@ test('custom layouts reserve the default stack until noStack releases it', () =>
   assert.equal(cpu.step(), 1);
   assert.equal(cpu.register_sp(), 252);
   assert.throws(() => assemble(config + '#224\nnop'), /stack/);
-  assert.throws(() => assemble(config + '@io:lamp light, 224\nnop'), /stack/);
-  load(config + '@conf:noStack\n@io:lamp light, 224\n#252\nnop');
+  load(config + '@conf:noStack\n#252\nnop');
   assert.equal(cpu.register_sp(), 0);
   assert.equal(cpu.memory_read(252), 1);
   load('@conf:noStack\njmp start\n@asm:data handler\nstart: int 0\nhandler: iret');
@@ -73,14 +72,10 @@ test('stack faults, invalid return and writable PC and SP through assembler', ()
   assert.equal(cpu.step(), 1); assert.equal(cpu.register_b(), 7);
 });
 
-test('loader enforces stack device collisions before and after setup', () => {
-  cpu.reset();
-  assert.equal(cpu.device_add(983040, 1), 1);
-  assert.equal(cpu.enable_stack(), 0);
+test('stack setup cannot run twice and reset clears it', () => {
   cpu.reset();
   assert.equal(cpu.enable_stack(), 1);
-  assert.equal(cpu.device_add(1048572, 1), 0);
-  assert.equal(cpu.device_add(983039, 1), 1);
+  assert.equal(cpu.enable_stack(), 0);
   cpu.reset();
   assert.equal(cpu.register_sp(), 0);
 });

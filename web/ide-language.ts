@@ -27,10 +27,6 @@ const directives = [
   '@asm:data',
   '@asm:byte',
   '@asm:address',
-  '@io:lamp',
-  '@io:switch',
-  '@io:textin',
-  '@io:textout',
 ];
 const instructions = Object.keys(ops).map((x) => x.toLowerCase());
 const words = [
@@ -40,12 +36,6 @@ const words = [
   'switch',
   'Self',
   'self',
-  'Lamp',
-  'Switch',
-  'TextIn',
-  'TextOut',
-  'textIn',
-  'textOut',
   'heap',
   'panic',
 ];
@@ -82,7 +72,7 @@ export function symbols(model: Model): SymbolInfo[] {
         kind = t.text;
       if (
         t.kind !== 'keyword' ||
-        !['fn', 'struct', 'enum', 'typealias', 'static', 'mod', 'io', 'let'].includes(kind)
+        !['fn', 'struct', 'enum', 'typealias', 'static', 'mod', 'let'].includes(kind)
       )
         continue;
       let j = i + 1;

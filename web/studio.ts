@@ -220,7 +220,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
     const title = create('summary',n.kind + ' ' + text);
     const span = sourceSpan(current,n);
     if (span.file) title.title = span.file + ' · Line ' + span.line;
-    if (span.file && ['IO','Static','Function'].includes(n.kind)) {
+    if (span.file && ['Static','Function'].includes(n.kind)) {
       const jump = create('button',span.file,'file-link');
       jump.onclick = e => { e.preventDefault(); select(span); };
       title.append(' ',jump);
@@ -265,9 +265,6 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
         if (t.params.length) row(stage,decl,t.kind,t.name+'<'+t.params.join(', ')+'> · see Mono for layouts');
         else showLayout(decl,t);
       }
-      for (const [name,port] of b.analysis.ports) {
-        row(stage,port.node,'IO',name + ': ' + b.analysis.types.get(port.node) + ' · ' + port.address + (port.width > 1 ? ' .. ' + (port.address+port.width-1) : ''));
-      }
       for (const [name,g] of b.analysis.globals) {
         row(stage,g,'static',name + ': ' + g.declared + (b.program ? ' · ' + b.program.symbols.get(b.analysis.globalLabels.get(name)!.toUpperCase()) : ''));
       }
@@ -277,7 +274,7 @@ export function studio(cpu: Cpu, load: (text: string, build?: Build, run?: boole
       }
       stage.append(create('h3','Expressions'));
       for (const [expr,t] of b.analysis.types) {
-        if (['Block','TypeAlias','Function','Let','Parameter','IO','Discard','Struct','Enum','Init','Bind'].includes(expr.kind)) continue;
+        if (['Block','TypeAlias','Function','Let','Parameter','Discard','Struct','Enum','Init','Bind'].includes(expr.kind)) continue;
         row(stage,expr,t.name,b.source.slice(expr.start,expr.end).split('\n')[0]);
       }
     } else if (activeStage === 'Mono' && b.analysis) {

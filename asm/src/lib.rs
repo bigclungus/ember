@@ -5,7 +5,6 @@ use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
 type R<T> = Result<T, String>;
-const MAX: i64 = MEMORY_BYTES as i64 - 1;
 pub const OPS: [&str; 43] = [
     "",
     "NOP",
@@ -121,7 +120,6 @@ pub struct Program {
     pub memory_bytes: u32,
     pub stack_bytes: u32,
     pub words: Vec<u32>,
-    pub devices: Vec<Device>,
     pub stack_enabled: bool,
     pub symbols: IndexMap<String, u32>,
     pub addresses: Vec<Option<Range>>,
@@ -130,14 +128,6 @@ pub struct Program {
 pub struct Range {
     pub start: u32,
     pub end: u32,
-}
-#[derive(Debug, Serialize)]
-pub struct Device {
-    pub name: String,
-    pub kind: String,
-    pub address: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub width: Option<u32>,
 }
 fn at<T>(i: usize, r: R<T>) -> R<T> {
     r.map_err(|e| format!("Line {}: {e}.", i + 1))
@@ -259,35 +249,20 @@ impl Definitions {
 #[derive(Default)]
 struct Symbols {
     values: IndexMap<String, u32>,
-    aliases: IndexMap<String, String>,
 }
 impl Symbols {
-    fn define(&mut self, name: &str, value: Option<u32>, alias: &str) -> R<()> {
+    fn define(&mut self, name: &str, value: u32) -> R<()> {
         if !ident(name) || reg(name).is_ok() {
             return Err(format!("invalid or reserved label {name}"));
         }
         let k = name.to_ascii_uppercase();
-        if self.values.contains_key(&k) || self.aliases.contains_key(&k) {
+        if self.values.contains_key(&k) {
             return Err(format!("duplicate label {name}"));
         }
-        if let Some(v) = value {
-            self.values.insert(k, v);
-        } else {
-            self.aliases.insert(k, alias.into());
-        }
+        self.values.insert(k, value);
         Ok(())
     }
-    fn eval(&mut self, s: &str, min: i64, max: i64, chars: bool) -> R<u32> {
-        self.resolve(s, min, max, chars, &mut vec![])
-    }
-    fn resolve(
-        &mut self,
-        s: &str,
-        min: i64,
-        max: i64,
-        chars: bool,
-        path: &mut Vec<String>,
-    ) -> R<u32> {
+    fn eval(&self, s: &str, min: i64, max: i64, chars: bool) -> R<u32> {
         static RE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^\s*([+-]?)\s*('[^']*'|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|[a-zA-Z_][a-zA-Z0-9_]*)").unwrap()
         });
@@ -304,23 +279,7 @@ impl Symbols {
             let token = &m[2];
             let n = if ident(token) {
                 let key = token.to_ascii_uppercase();
-                if let Some(&v) = self.values.get(&key) {
-                    v
-                } else {
-                    if path.contains(&key) || path.len() >= 128 {
-                        return Err(format!("cyclic device address involving {key}"));
-                    }
-                    let expr = self
-                        .aliases
-                        .get(&key)
-                        .ok_or_else(|| format!("unknown label {token}"))?
-                        .clone();
-                    path.push(key.clone());
-                    let v = self.resolve(&expr, 0, MAX, false, path)?;
-                    path.pop();
-                    self.values.insert(key, v);
-                    v
-                }
+                *self.values.get(&key).ok_or_else(|| format!("unknown label {token}"))?
             } else if chars && token.starts_with('\'') {
                 literal(token)?[0] as u32
             } else {
@@ -441,9 +400,7 @@ pub fn assemble(source: &str) -> R<Program> {
     let mut configured = false;
     let mut labels = Symbols::default();
     let mut defs = Definitions::default();
-    let mut decls = vec![];
     let mut stmts = vec![];
-    let mut occupied = vec![0usize; MEMORY_BYTES];
     let mut cursor = 0usize;
     let mut started = false;
     for (i, raw) in source.split('\n').enumerate() {
@@ -485,7 +442,7 @@ pub fn assemble(source: &str) -> R<Program> {
                     if cursor >= limit {
                         return Err("label is outside available memory".into());
                     }
-                    labels.define(name, Some(cursor as u32), "")?;
+                    labels.define(name, cursor as u32)?;
                     line = rest.trim();
                 }
                 if line.is_empty() {
@@ -494,28 +451,13 @@ pub fn assemble(source: &str) -> R<Program> {
                 let (head, tail) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
                 let op = head.to_ascii_uppercase();
                 let mut args = arguments(tail.trim())?;
-                if matches!(
-                    op.as_str(),
-                    "@IO:LAMP" | "@IO:SWITCH" | "@IO:TEXTIN" | "@IO:TEXTOUT"
-                ) {
-                    if started {
-                        return Err("I/O declarations must appear before code, labels and assembler directives".into());
-                    }
-                    let kind = op[4..].to_ascii_lowercase();
-                    if matches!(kind.as_str(), "switch" | "textin") && args.len() == 3 {
-                        return Err("Source devices are polling only. Remove the handler argument or configure a board IRQ in Hardware".into());
-                    }
-                    if args.len() != if kind == "textout" { 3 } else { 2 } {
-                        return Err("invalid I/O declaration arguments".into());
-                    }
-                    labels.define(&args[0], None, &args[1])?;
-                    decls.push((i, kind, args));
-                    return Ok(());
+                if op.starts_with("@IO:") {
+                    return Err("The @io directive was removed. Configure devices in Hardware and use their register addresses".into());
                 }
                 if op == "@CONF:MEMORY" {
-                    if configured || started || !decls.is_empty() || args.len() != 2 {
+                    if configured || started || args.len() != 2 {
                         return Err(
-                            "use @conf:memory bytes, stackBytes once before devices and code"
+                            "use @conf:memory bytes, stackBytes once before code"
                                 .into(),
                         );
                     }
@@ -592,7 +534,6 @@ pub fn assemble(source: &str) -> R<Program> {
                 if after > limit {
                     return Err("program exceeds available memory or overlaps the stack".into());
                 }
-                occupied[cursor..after].fill(i + 1);
                 p.addresses[i] = Some(Range {
                     start: cursor as u32,
                     end: (after - width) as u32,
@@ -611,43 +552,6 @@ pub fn assemble(source: &str) -> R<Program> {
     }
     for (k, (line, _)) in defs.defs.clone() {
         at(line, defs.expand(&format!("%{k}"), &mut vec![]))?;
-    }
-    for (line, kind, args) in &decls {
-        p.devices.push(at(
-            *line,
-            (|| {
-                let address = labels.eval(&args[0], 0, MAX, true)?;
-                let width = args
-                    .get(2)
-                    .map(|w| labels.eval(w, 0, MAX + 1, true))
-                    .transpose()?;
-                let n = width.unwrap_or(1);
-                if n == 0 || address + n > p.memory_bytes {
-                    return Err("device range outside memory".into());
-                }
-                for cell in address..address + n {
-                    if p.stack_enabled && cell >= p.memory_bytes - p.stack_bytes {
-                        return Err(format!("device address {cell} overlaps the stack"));
-                    }
-                    let v = &mut occupied[cell as usize];
-                    if *v == usize::MAX {
-                        return Err(format!("duplicate device address {cell}"));
-                    }
-                    if *v != 0 {
-                        return Err(format!(
-                            "device address {cell} overlaps code or data on line {v}"
-                        ));
-                    }
-                    *v = usize::MAX;
-                }
-                Ok(Device {
-                    name: args[0].clone(),
-                    kind: kind.clone(),
-                    address,
-                    width,
-                })
-            })(),
-        )?);
     }
     for Statement {
         line,
@@ -708,12 +612,8 @@ mod tests {
     use super::*;
     #[test]
     fn default_stack_and_opt_out() {
-        assert!(assemble("@io:switch key, 100\nhalt").unwrap().stack_enabled);
-        assert!(
-            assemble("@io:switch key, 100, handler\nhandler: iret")
-                .unwrap_err()
-                .contains("board IRQ")
-        );
+        assert!(assemble("halt").unwrap().stack_enabled);
+        assert!(assemble("@io:switch key, 100\nhalt").unwrap_err().contains("Hardware"));
         let p = assemble("@conf:noStack\nstart: halt").unwrap();
         assert!(!p.stack_enabled);
         assert_eq!(p.words, [31]);

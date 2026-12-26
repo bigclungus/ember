@@ -6,6 +6,7 @@ import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
 import { loadImage } from './runtime.js';
 import { cpuExports } from './cpu.js';
+import { selectBoard, starter } from './board.js';
 import { instance } from './toolchain.js';
 
 function storage() {
@@ -18,7 +19,10 @@ function storage() {
   };
 }
 
-test('IDE seeds both runnable starter programs, with devices and different stack settings', () => {
+test('IDE starter runs factorial, GPIO and display on the starter board', t => {
+  Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{setItem(){}, removeItem(){}}});
+  selectBoard(starter());
+  t.after(() => { selectBoard(); Reflect.deleteProperty(globalThis, 'localStorage'); });
   const files = new Map(browserProject(storage()).files);
   const build = compile(files.get('/main.mbr')!);
   const cpu = cpuExports(instance);
@@ -30,10 +34,13 @@ test('IDE seeds both runnable starter programs, with devices and different stack
     }
     assert.fail('did not halt');
   }
-  loadImage(cpu, build.program!, build);
+  assert.ok(build.program, build.error?.message);
+  loadImage(cpu, build.program, build);
   run();
-  assert.equal(cpu.memory_read(1000), 120);
-  assert.equal(cpu.device_state(build.analysis!.ports.get('success')!.address), 1);
+  assert.equal(cpu.memory_read(0xe2008), 1);
+  assert.equal(cpu.memory_read(0xe2004), 1);
+  const message = 'Hello, Ember!';
+  for (let i=0; i<message.length; i++) assert.equal(cpu.memory_read(0xe1010+4*i), message.charCodeAt(i));
   loadImage(cpu, assemble(files.get('/sum.asm')!));
   run();
   assert.equal(cpu.memory_read(100), 15);

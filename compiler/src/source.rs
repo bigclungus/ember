@@ -2,7 +2,7 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"(?:@!(?:memory|stack|include)|(?:@!|!@)repo)\b[^\n]*|@|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "mod use export typealias impl inline noinline infix asm fn struct enum let mut return if else loop while break continue io static as sizeOf Byte Uint Bool Int Char true false _";
+pub const KEYWORDS: &str = "mod use export typealias impl inline noinline infix asm fn struct enum let mut return if else loop while break continue static as sizeOf Byte Uint Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     lex_with_origins(source, tokens, tolerant, &[])
 }
@@ -204,7 +204,6 @@ enum Declaration {
     Alias,
     Module,
     Import,
-    Device,
     UntilBrace,
     StructName,
     StructParams,
@@ -237,7 +236,6 @@ impl FileScope {
             (Expression, "asm") => {}
             (_, "static") => self.item = UntilValue,
             (_, "typealias") => self.item = Alias,
-            (_, "io") => self.item = Device,
             (_, "use" | "export") => self.item = Import,
             (_, "mod") => self.item = Module,
             (_, "inline" | "infix" | "fn" | "enum" | "impl" | "asm") => self.item = UntilBrace,
@@ -252,7 +250,6 @@ impl FileScope {
         self.complete = match self.item {
             Module => token.kind == "identifier",
             Import => token.kind == "identifier" || matches!(text, "}" | "*"),
-            Device => matches!(text, "Lamp" | ")"),
             Alias => {
                 token.kind == "identifier"
                     || matches!(
@@ -290,7 +287,6 @@ impl FileScope {
                             | "infix"
                             | "asm"
                             | "impl"
-                            | "io"
                             | "struct"
                             | "enum"
                             | "static"
@@ -306,7 +302,7 @@ impl FileScope {
     }
 }
 
-// Module collection removes imports, moves IO and flattens nested modules.
+// Module collection removes imports and flattens nested modules.
 // Preserve declaration boundaries before that reordering. Only the parser
 // stream receives virtual terminators, leaving source and editor spans intact.
 pub(crate) fn declaration_tokens(tokens: Vec<Token>) -> Vec<Token> {

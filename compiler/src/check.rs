@@ -12,7 +12,6 @@ pub struct Analysis {
     pub(crate) returns: Map<Id, Id>,
     pub templates: Map<String, Id>,
     pub records: Map<String, Id>,
-    pub ports: Map<String, Port>,
     pub globals: Map<String, Id>,
     pub global_labels: Map<String, String>,
     pub types: Map<Id, String>,
@@ -65,12 +64,6 @@ pub struct Binding {
     pub until: u32,
     pub previous: Option<Id>,
 }
-#[derive(Serialize, Debug)]
-pub struct Port {
-    pub node: Id,
-    pub address: u32,
-    pub width: u32,
-}
 struct Checker<'a> {
     b: &'a mut Build,
     a: Analysis,
@@ -119,13 +112,6 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
     c.b.checkpoint()?;
     Ok(c.a)
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Access {
-    Read,
-    Write,
-    Address,
-}
-use Access::*;
 impl Checker<'_> {
     fn err(&self, id: Id, text: impl Into<String>) -> Diagnostic {
         self.b.nodes[id].span.err(text)
@@ -199,44 +185,7 @@ impl Checker<'_> {
                     self.a.globals.insert(name, id);
                     self.a.types.insert(id, n.declared);
                 }
-                _ => {
-                    if self.b.io_base.is_some() {
-                        return Err(self.err(id,"This board supplies its own devices. Remove io declarations or switch off the board in Hardware"));
-                    }
-                    if self
-                        .b
-                        .source_file(n.span)
-                        .is_some_and(|p| p.starts_with("https://"))
-                    {
-                        return Err(self.err(id, "Remote includes cannot declare IO devices"));
-                    }
-                    let kind = n.annotation.as_str();
-                    let width = if kind == "textout" {
-                        self.b.nodes[n.x()].num()
-                    } else {
-                        1
-                    };
-                    if width == 0 || width > addr {
-                        return Err(n.span.err("Invalid device width or too little memory"));
-                    }
-                    addr -= width;
-                    let ty = match kind {
-                        "textout" => self.b.types.array("Char", width),
-                        "textin" => self.b.types.ptr("Char"),
-                        "switch" | "lamp" => self.b.types.ptr("Bool"),
-                        _ => return Err(n.span.err(format!("Unknown device {kind}"))),
-                    };
-                    self.b.types.layout(&ty, n.span)?;
-                    self.a.types.insert(id, ty);
-                    self.a.ports.insert(
-                        name,
-                        Port {
-                            node: id,
-                            address: addr,
-                            width,
-                        },
-                    );
-                }
+                _ => return Err(self.err(id, "Expected a top-level declaration")),
             }
         }
         self.a.limit = addr & !3;
@@ -609,49 +558,9 @@ impl Checker<'_> {
             "Index" => true,
             "Field" => self.a.fields.contains_key(&id),
             "Unary" => op == "*",
-            "Name" => {
-                !n.absolute && self.find(op).is_some()
-                    || self.a.globals.contains_key(op)
-                    || self
-                        .a
-                        .ports
-                        .get(op)
-                        .is_some_and(|p| self.b.nodes[p.node].annotation == "textout")
-            }
+            "Name" => !n.absolute && self.find(op).is_some() || self.a.globals.contains_key(op),
             _ => false,
         }
-    }
-    fn device(&self, mut base: Id, id: Id, access: Access) -> Result<()> {
-        if access == Address {
-            return Ok(());
-        }
-        while matches!(self.b.nodes[base].kind, "Binary" | "Cast") {
-            base = self.b.nodes[base].x()
-        }
-        let n = &self.b.nodes[base];
-        if n.kind == "Name"
-            && !self.a.bindings.contains_key(&base)
-            && let Some(p) = self.a.ports.get(&n.text)
-        {
-            let kind = self.b.nodes[p.node].annotation.as_str();
-            // A display is addressable like any Char buffer. The CPU faults
-            // on loads from it, including loads through an alias.
-            if kind == "textout" {
-                return Ok(());
-            }
-            let input = matches!(kind, "switch" | "textin");
-            if input == (access == Write) {
-                return Err(self.err(
-                    id,
-                    format!(
-                        "{} is {}",
-                        n.text,
-                        if input { "read only" } else { "write only" }
-                    ),
-                ));
-            }
-        }
-        Ok(())
     }
     fn expect(&self, id: Id, actual: &str, expected: &str) -> Result<()> {
         if actual != "!" && actual != expected {
@@ -691,14 +600,11 @@ impl Checker<'_> {
         self.expect(id, &t, ty)
     }
     fn expr(&mut self, id: Id, scope: Id, hint: &str) -> Result<String> {
-        self.check(id, scope, hint, Read)
-    }
-    fn check(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
         if self.depth > 200 {
             return Err(self.err(id, "Expression too deep"));
         }
         self.depth += 1;
-        let r = self.inner(id, scope, hint, access);
+        let r = self.inner(id, scope, hint);
         self.depth -= 1;
         r
     }
@@ -867,7 +773,7 @@ impl Checker<'_> {
         }
     }
 
-    fn inner(&mut self, id: Id, scope: Id, hint: &str, access: Access) -> Result<String> {
+    fn inner(&mut self, id: Id, scope: Id, hint: &str) -> Result<String> {
         self.resolve_value(id);
         self.resolve_associated(id)?;
         if matches!(self.b.nodes[id].kind, "Call" | "Assign" | "Unary") {
@@ -1025,22 +931,6 @@ impl Checker<'_> {
                     }
                     self.a.bindings.insert(id, var);
                     self.a.variables[&var].ty.clone()
-                } else if let Some(p) = self.a.ports.get(op) {
-                    let t = self.a.types[&p.node].clone();
-                    if access == Read
-                        && self.b.nodes[p.node].annotation == "textout"
-                        && hint_ty.is("slice")
-                    {
-                        // Pass only the device address and width. This also
-                        // supplies Char for an unconstrained &T parameter.
-                        self.a.decay.insert(id, p.width);
-                        self.b.types.slice("Char")
-                    } else {
-                        if self.static_init && access == Read && self.b.types[&t].is("array") {
-                            return Err(n.span.err("A static initializer cannot copy a device"));
-                        }
-                        t
-                    }
                 } else if let Some(&g) = self.a.globals.get(op) {
                     if self.static_init {
                         return Err(n.span.err("A static cannot read another variable"));
@@ -1138,7 +1028,6 @@ impl Checker<'_> {
                     && !self.a.functions.contains_key(name)
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
-                    && !self.a.ports.contains_key(name)
                     && name != "heap";
                 if unknown && name == "panic" && left.type_args.is_empty() {
                     if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
@@ -1274,7 +1163,7 @@ impl Checker<'_> {
                 if left.kind != "Field" && !self.lvalue(x) {
                     return Err(left.span.err("Expected a variable, index or dereference"));
                 }
-                let ty = self.check(x, scope, "", Write)?;
+                let ty = self.expr(x, scope, "")?;
                 if left.kind == "Field" && !self.a.fields.contains_key(&x) {
                     return Err(left.span.err(format!("Field {} is read only", left.text)));
                 }
@@ -1283,12 +1172,7 @@ impl Checker<'_> {
             "Cast" => {
                 result = n.declared.clone();
                 let target = self.b.types[&result].clone();
-                let from = self.check(
-                    x,
-                    scope,
-                    "",
-                    if target.is("pointer") { Address } else { Read },
-                )?;
+                let from = self.expr(x, scope, "")?;
                 let t = &self.b.types[&from];
                 if !t.cast(&target) {
                     let advice=match (t.kind,target.kind){
@@ -1319,7 +1203,7 @@ impl Checker<'_> {
                     self.a.types.insert(x, "Uint".into());
                     result = "Int".into()
                 } else {
-                    let t = self.check(
+                    let t = self.expr(
                         x,
                         scope,
                         match op {
@@ -1327,7 +1211,6 @@ impl Checker<'_> {
                             "&" if hint_ty.is("pointer") => &hint_ty.element,
                             _ => "",
                         },
-                        if op == "&" { Address } else { Read },
                     )?;
                     result = match op {
                         "*" => {
@@ -1335,7 +1218,6 @@ impl Checker<'_> {
                                 return Err(left.span.err("Expected a pointer"));
                             }
                             self.b.types[&t].require_pointee(n.span, "dereference")?;
-                            self.device(x, id, access)?;
                             self.b.types[&t].element.clone()
                         }
                         "&" => {
@@ -1537,7 +1419,7 @@ impl Checker<'_> {
                 }
                 let name = match self.a.types.get(&x) {
                     Some(ty) => ty.clone(),
-                    None => self.check(x, scope, "", Address)?,
+                    None => self.expr(x, scope, "")?,
                 };
                 let t = &self.b.types[&name];
                 let t = if t.is("pointer") && self.b.types[&t.element].record() {
@@ -1585,11 +1467,10 @@ impl Checker<'_> {
                 }
             }
             "Index" | "Range" => {
-                let name = self.check(x, scope, "", Address)?;
+                let name = self.expr(x, scope, "")?;
                 let t = self.b.types[&name].clone();
                 if n.kind == "Index" {
                     t.require_pointee(n.span, "index")?;
-                    self.device(x, id, access)?
                 } else if t.is("pointer") {
                     return Err(left.span.err("Cannot slice a raw pointer without a size"));
                 }

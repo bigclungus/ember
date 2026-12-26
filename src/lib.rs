@@ -1,7 +1,6 @@
 //! EmberCPU, a byte-addressed 32-bit processor for EmberASM programs.
 
 use std::sync::Arc;
-use std::collections::BTreeMap;
 
 mod board;
 pub use board::Board;
@@ -46,13 +45,8 @@ pub struct Memory {
     chunks: Pages,
     pub board: Option<Board>,
     layout: Layout,
-    devices: BTreeMap<Word, Device>,
-    text: BTreeMap<Word, Option<u8>>,
     stack_enabled: bool,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Device { Lamp(bool), Switch(bool), TextIn, TextOut }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryAccessError {
@@ -83,42 +77,9 @@ impl Memory {
         Ok((index / WORDS_PER_CHUNK, index % WORDS_PER_CHUNK))
     }
 
-    /// Map a new zero-initialized device. Loading code must check collisions first.
-    pub fn map_device(&mut self, address: Word, device: Device) -> bool {
-        if self.location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= self.stack_bottom()) { return false; }
-        if matches!(device, Device::TextIn | Device::TextOut) {
-            self.text.insert(address, None);
-        }
-        self.devices.insert(address, device);
-        true
-    }
-
-    pub fn device(&self, address: Word) -> Option<Device> { self.devices.get(&address).copied() }
-
-    pub fn set_switch(&mut self, address: Word, value: bool) -> bool {
-        if let Some(Device::Switch(state)) = self.devices.get_mut(&address) {
-            *state = value; true
-        } else { false }
-    }
-
-    /// Keep only the latest key until the program consumes it.
-    pub fn submit_text(&mut self, address: Word, line: &[u8]) -> bool {
-        if self.device(address) != Some(Device::TextIn) || line.len() != 1 || !(1..=127).contains(&line[0]) { return false; }
-        let cell = self.text.get_mut(&address).unwrap();
-        *cell = Some(line[0]);
-        true
-    }
-
-    /// Inspect a text device's cell without consuming it.
-    pub fn text_cell(&self, address: Word) -> Option<u8> {
-        self.text.get(&address).copied().flatten()
-    }
-
-    // Devices occupy one byte each. A word touching any mapped lane faults
-    // before any effects, even if the first byte is ordinary RAM.
     fn aligned_ram(&self, address: Word) -> Result<(usize, usize), MemoryAccessError> {
         let location = self.location(address)?;
-        if address & 3 != 0 || self.devices.range(address..address+4).next().is_some() {
+        if address & 3 != 0 {
             return Err(MemoryAccessError { address });
         }
         Ok(location)
@@ -145,40 +106,20 @@ impl Memory {
     /// Inspect one byte without consuming input.
     pub fn read_byte(&self, address: Word) -> Result<Word, MemoryAccessError> {
         let (chunk, offset) = self.location(address)?;
-        match self.devices.get(&address) {
-            Some(Device::Lamp(_) | Device::TextOut) => return Err(MemoryAccessError { address }),
-            Some(Device::Switch(value)) => return Ok(Word::from(*value)),
-            Some(Device::TextIn) => return Ok(self.text[&address].unwrap_or(0) as Word),
-            None => {}
-        }
         let word = self.chunks[chunk].as_ref().map_or(0, |words| words[offset]);
         Ok((word >> (8 * (address & 3))) & 255)
     }
 
-    /// Read as an instruction, consuming text input in this memory state only.
-    pub fn read_byte_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
+    /// Instruction loads from shared memory go through the board bus.
+    pub fn load_byte(&self, address: Word) -> Result<Word, MemoryAccessError> {
         if self.shared(address) { return Board::external(address, 2, 0); }
-        let value = self.read_byte(address)?;
-        if value != 0 && self.device(address) == Some(Device::TextIn) {
-            *self.text.get_mut(&address).unwrap() = None;
-        }
-        Ok(value)
+        self.read_byte(address)
     }
 
     pub fn write_byte(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let value = value & 255;
         if self.shared(address) { return Board::external(address, 3, value).map(|_| ()); }
         let (chunk, offset) = self.location(address)?;
-        match self.devices.get_mut(&address) {
-            Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
-            Some(Device::Switch(_) | Device::TextIn) => return Err(MemoryAccessError { address }),
-            Some(Device::TextOut) => {
-                if value != 0 && !(32..=126).contains(&value) { return Err(MemoryAccessError { address }); }
-                *self.text.get_mut(&address).unwrap() = if value == 0 { None } else { Some(value as u8) };
-                return Ok(());
-            }
-            None => {}
-        }
         let shift = 8 * (address & 3);
         let old = self.chunks[chunk].as_ref().map_or(0, |words| words[offset]);
         self.set_word(chunk, offset, (old & !(255 << shift)) | (value << shift));
@@ -220,9 +161,9 @@ impl Cpu {
         cpu.memory.layout = Layout { top: memory, bottom: memory - stack };
         Some(cpu)
     }
-    /// Enable an empty stack only if no devices occupy its reserved addresses.
+    /// Enable an empty stack once.
     pub fn enable_stack(&mut self) -> bool {
-        if self.memory.stack_enabled || self.memory.devices.range(self.memory.stack_bottom()..).next().is_some() { return false; }
+        if self.memory.stack_enabled { return false; }
         self.memory.stack_enabled = true;
         self.sp = self.memory.top();
         true

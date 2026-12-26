@@ -165,22 +165,24 @@ export function validate(b: Board) {
   }
   return b;
 }
-function restore() {
+function restore(): Board | undefined {
+  // Only the IDE owns the default board. Workers and headless callers supply their own.
+  if (typeof window === 'undefined') return undefined;
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? validate(JSON.parse(raw)) : undefined;
+    const raw = window.localStorage.getItem(key);
+    if (raw) return validate(JSON.parse(raw));
   } catch {
-    return undefined;
+    // Storage can be unavailable in private browsing.
   }
+  return starter();
 }
-export let board: Board | undefined = restore();
+export let board = restore();
 export function selectBoard(next?: Board) {
   if (next) localStorage.setItem(key, JSON.stringify(validate(next)));
   else localStorage.removeItem(key);
   board = next;
 }
-export function checkLayout(b: Board, top: number, stack: number, bytes: number, legacy: boolean) {
-  if (legacy) throw Error('Board active. Remove @io declarations or choose Source devices in Hardware.');
+export function checkLayout(b: Board, top: number, stack: number, bytes: number) {
   if (bytes > b.base) throw Error('The program overlaps board I/O at ' + hex(b.base) + '.');
   if (
     b.base >= top - stack ||

@@ -18,11 +18,6 @@ export function evaluate(main:string, files:Map<string,string>, expression:strin
   cpu.configure(build.program!.memoryBytes,build.program!.stackBytes);
   cpu.enable_stack();
   for (const w of build.program!.words) if (!cpu.append(w)) throw Error('Cannot load expression');
-  for (const d of build.program!.devices) {
-    for (let i=0;i<(d.width || 1);i++) {
-      if (!cpu.device_add(d.address+i,{lamp:1,switch:2,textout:3,textin:4}[d.kind])) throw Error('Cannot map IO');
-    }
-  }
   for (let steps=0;steps<100000;steps++) {
     // Pause immediately after storing the result, while its frame is live.
     if (cpu.pc()===result.from) return {cpu,build,type:result.type,address:cpu.register_f()+result.offset,steps};

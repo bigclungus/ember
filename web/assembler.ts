@@ -2,15 +2,10 @@ import { request, Op, metadata } from './toolchain.js';
 
 
 export type LineAddresses = ({ start: number; end: number } | undefined)[];
-export type Device = { name: string; address: number } & (
-  | { kind: 'lamp' | 'switch' | 'textin'; width?: never }
-  | { kind: 'textout'; width: number }
-);
 export interface Program {
   memoryBytes: number;
   stackBytes: number;
   words: number[];
-  devices: Device[];
   stackEnabled: boolean;
   symbols: ReadonlyMap<string, number>;
 }

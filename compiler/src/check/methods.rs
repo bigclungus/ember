@@ -169,7 +169,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         let receiver = n.x();
-        let name = self.check(receiver, scope, "", Address)?;
+        let name = self.expr(receiver, scope, "")?;
         let mut selected = self.select_method(&name, &n.text, n.span)?;
         let indirect = selected.is_none() && self.b.types[&name].is("pointer");
         if indirect {

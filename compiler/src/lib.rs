@@ -310,7 +310,7 @@ fn pipeline(
     for n in &mut b.nodes {
         if matches!(
             n.kind,
-            "IO" | "Function" | "Struct" | "Enum" | "TypeAlias" | "Static" | "Variant" | "Member"
+            "Function" | "Struct" | "Enum" | "TypeAlias" | "Static" | "Variant" | "Member"
         ) && let Some(text) = docs.get(&n.span.start)
         {
             n.docs.clone_from(text);

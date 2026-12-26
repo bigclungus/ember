@@ -677,31 +677,6 @@ details[open] > summary:before {
   display: grid;
   gap: 9px;
 }
-.device-label {
-  color: #acb8ce;
-  font-size: 11px;
-}
-.device-lamp,
-.device-switch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.indicator {
-  width: 11px;
-  height: 11px;
-  margin-right: 5px;
-  border-radius: 50%;
-  background: #343a46;
-  box-shadow: 0 0 0 3px #252b35;
-}
-.indicator.on {
-  background: #76edba;
-  box-shadow: 0 0 10px #54d99599;
-}
-.toggle-housing input {
-  accent-color: var(--accent);
-}
 .crt-screen {
   color: #94edbd;
   background: #0e1519;
@@ -834,7 +809,7 @@ dialog::backdrop {
   display: flex;
   padding: 3px;
 }
-:is(dialog, #jump, .device) :is(input, select) {
+:is(dialog, #jump) :is(input, select) {
   color: var(--fg);
   background: #12151c;
   border: 1px solid #40495c;

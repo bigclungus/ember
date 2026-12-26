@@ -27,7 +27,7 @@ import { Libraries, libraryName } from './github.js';
 import {board} from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
-import { mountDevices, loadImage, instructionStatus } from './runtime.js';
+import { loadImage, instructionStatus } from './runtime.js';
 import { frameInspector } from './ide-frames.js';
 import type { Tree } from './language.js';
 
@@ -1377,7 +1377,7 @@ function refresh() {
     el.textContent = value;
   }
   renderFrames(cpu, session?.build, !!session, running, finished);
-  $('devices').closest('details')!.hidden = !!session && !board && !session.program.devices.length;
+  $('devices').closest('details')!.hidden = !!session && !board?.parts.length && !board?.nodes?.length && !board?.banks?.length;
   memory();
   controls();
 }
@@ -1479,7 +1479,7 @@ function start(run: boolean, reset = false) {
     if (range) for (let pc = range.start; pc <= range.end; pc += 4) asmLines.set(pc, line + 1);
   });
   $('devices').classList.toggle('hw-widgets',!!board);
-  refreshDevices = board?mountBoard($('devices'),cpu,board,refresh,()=>running):mountDevices($('devices'), cpu, s.program.devices, refresh);
+  refreshDevices = board ? mountBoard($('devices'),cpu,board,refresh,()=>running) : [];
   updateStops();
   closeDrawers();
   closeChat();
@@ -1490,7 +1490,7 @@ function start(run: boolean, reset = false) {
     resume(undefined, true);
     if (
       compact.matches &&
-      (s.program.devices.length || board?.parts.length || board?.nodes?.length) &&
+      (board?.parts.length || board?.nodes?.length) &&
       (running || (finished && !$('status').classList.contains('bad')))
     ) {
       $('inspector').hidden = false;

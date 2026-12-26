@@ -21,7 +21,7 @@ class Element {
   listeners: Record<string, ((event: PageEvent) => void)[]> = {};
   children: Element[] = [];
   style = { setProperty() {} };
-  classList = { toggle() {} };
+  classList = { toggle() {}, add() {} };
   hidden = false;
   focused = false;
   checked = false;
@@ -40,7 +40,9 @@ class Element {
 
 const values = new Map<string, string>();
 const localStorage: Pick<Storage, 'getItem' | 'setItem'> = {
-  getItem: key => values.get(key) ?? null,
+  getItem: key => key === 'ember.hardware.v1'
+    ? JSON.stringify({version:1, base:0xe0000, hz:50000, parts:[]})
+    : values.get(key) ?? null,
   setItem: (key, value) => values.set(key, String(value)),
 };
 let serial = 0;
@@ -129,39 +131,6 @@ test('HALT is shown in the inspector and stops Step and Run until reset', async 
   assert.equal(get('run').disabled, true);
 });
 
-test('device controls update from the running WASM session', async () => {
-  values.clear();
-  const { get } = await page();
-  get('program').value = `@io:switch toggle, 100
-@io:lamp light, 101
-@io:textin keys, 102
-@io:textout screen, 103, 2
-MOV A, toggle
-MOV B, byte [A]
-MOV C, light
-MOV byte [C], B
-MOV A, keys
-MOV B, byte [A]
-MOV C, screen
-MOV byte [C], B`;
-  get('program').dispatchEvent(new Event('input'));
-  get('load').click();
-  const [toggle, light, keys, screen] = get('devices').children;
-  const checkbox = toggle.children[1].children[0];
-  checkbox.checked = true;
-  checkbox.dispatchEvent(new Event('change'));
-  const pad = keys.children[1].children[0];
-  pad.focus();
-  for (const key of ['X','Enter','Z','Escape']) pad.dispatchEvent(Object.assign(new Event('keydown'), {key}));
-  assert.equal(pad.focused,false);
-  assert.equal(keys.children[2].textContent, 'One character waiting');
-  for (let i = 0; i < 8; i++) get('step').click();
-  assert.equal(light.children[1].getAttribute('aria-label'), 'light: on');
-  assert.equal(keys.children[2].textContent, 'Ready');
-  assert.equal(screen.children[1].textContent, 'Z ');
-  assert.equal(get('status').textContent, 'Program finished.');
-});
-
 test('stepping each expanded word keeps the correct gutter row and inspector', async () => {
   values.clear();
   const { get } = await page();
@@ -244,14 +213,16 @@ test('stack tab follows noStack and restoring the default on reload', async () =
 test('memory navigation, formats, write flashes and stack tracking share a live session', async () => {
   values.clear();
   const { get } = await page();
-  get('program').value = `@io:textin keys, 4000
+  get('program').value = `; Inspect a packed byte in RAM
 mov a, 72
 push a
 mov [buf], a
 mov b, byte [keys]
 halt
 #2048
-buf: @asm:data 72, 10, 0`;
+buf: @asm:data 72, 10, 0
+#4000
+keys: @asm:byte 89`;
   get('program').dispatchEvent(new Event('input'));
   get('load').click();
   get('tab-debugger').click();
@@ -288,14 +259,10 @@ buf: @asm:data 72, 10, 0`;
   get('step').click();
   assert.match(cell(2048).className, /written/);
   jump('keys');
-  assert.match(cell(4000).className, /io/);
-  const pad = get('devices').children[0].children[1].children[0];
-  pad.value = 'Y';
-  pad.dispatchEvent(new Event('input'));
   assert.equal(get('selected-ascii').textContent, 'Y');
   get('step').click();
   assert.equal(get('b').textContent, '89');
-  assert.equal(get('selected-dec').textContent, '0');
+  assert.equal(get('selected-dec').textContent, '89');
   get('memory-width').value = 'word';
   get('memory-width').dispatchEvent(new Event('change'));
   get('memory-follow').checked = true;

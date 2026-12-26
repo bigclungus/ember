@@ -13,7 +13,6 @@ struct Generator<'a> {
     exit: String,
     loops: Vec<(String, String, i32)>,
     output: Vec<String>,
-    ports: Map<String, String>,
     div: bool,
     indirect: bool,
     variables: Vec<Id>,
@@ -32,7 +31,6 @@ pub fn generate(b: &mut Build) -> Result<String> {
         exit: String::new(),
         loops: vec![],
         output: vec![],
-        ports: Map::new(),
         div: false,
         indirect: false,
         variables: vec![],
@@ -79,10 +77,7 @@ impl Generator<'_> {
         {
             return f.label.clone();
         }
-        self.ports
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| format!("__{name}"))
+        format!("__{name}")
     }
     fn function_header(&mut self, id: Id) {
         let node = &self.b.nodes[id];
@@ -114,26 +109,6 @@ impl Generator<'_> {
                     self.b.memory_bytes, self.b.stack_bytes
                 ),
             );
-        }
-        for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
-            let p = &self.a.ports[&name];
-            let (node, addr, width) = (p.node, p.address, p.width);
-            let upper = name.to_ascii_uppercase();
-            let symbol = if name.contains("::") {
-                format!("__port_{node}")
-            } else if reg(&name).is_ok() || upper.starts_with("FN_") || name.starts_with("__") {
-                format!("__io_{name}")
-            } else {
-                name.clone()
-            };
-            let kind = self.b.nodes[node].annotation.clone();
-            let extra = if kind == "textout" {
-                format!(", {width}")
-            } else {
-                String::new()
-            };
-            self.emit(node, format!("@io:{kind} {symbol}, {addr}{extra}"));
-            self.ports.insert(name, symbol);
         }
         let entry = self.a.entry_name();
         let main = self.a.functions[entry].node;
@@ -562,11 +537,7 @@ impl Generator<'_> {
                     }
                     self.frame_address(id, self.a.variables[&var].offset, "a")
                 } else {
-                    let name = self
-                        .ports
-                        .get(&n.text)
-                        .cloned()
-                        .unwrap_or_else(|| self.a.global_labels[&n.text].clone());
+                    let name = &self.a.global_labels[&n.text];
                     self.emit(id, format!("mov a, {name}"))
                 }
             }
