@@ -526,6 +526,8 @@ Words support `&`, `|`, `^`, `<<`, logical `>>`, `==`, `!=` and exact `switch` c
 
 Casting a `Byte` to `Word` fills the upper 24 bits with zeros. A `Bool` becomes `0` for `false` or `1` for `true`.
 
+For a `Word` named `w`, `w as Byte` keeps the low eight bits. `w as Bool` tests all 32 bits and returns `false` only for zero. For example, `0x100 as Word as Byte` yields `0`, while `0x100 as Word as Bool` yields `true`.
+
 ### Explicit casts
 
 Ember checks each `as` independently. Only the following direct conversions are available.
@@ -537,7 +539,7 @@ Ember checks each `as` independently. Only the following direct conversions are 
 | `Char` | `Byte`, `Uint`, `Int` |
 | `Int` | `Uint`, `Word`, `Byte`, `Char`, `Bool` |
 | `Uint` | `Int`, `Word`, `Byte`, `Char`, `Bool`, `*T` |
-| `Word` | `Uint`, `Int` |
+| `Word` | `Uint`, `Int`, `Byte`, `Bool` |
 | `*T` | `Uint`, `*U` |
 | `&N T`, `&T` | `*T` |
 

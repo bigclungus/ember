@@ -1110,12 +1110,43 @@ fn byte_and_bool_widen_to_word() {
 }
 
 #[test]
+fn word_casts_take_the_low_byte_or_test_all_bits() {
+    let b = compile(
+        r#"
+        static low: Byte = 0xABCD1234 as Word as Byte
+        static high: Bool = 0x80000000 as Word as Bool
+        fn main() {
+            let out = 4000 as *Word
+            out[0] = low as Word
+            out[1] = high as Word
+            let bits: Word = 0x80000100
+            out[2] = bits as Byte as Word
+            out[3] = bits as Bool as Word
+            out[4] = (bits & 255) as Bool as Word
+            out[5] = (bits | 255) as Byte as Word
+        }
+    "#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 0x34);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4008).unwrap(), 0);
+    assert_eq!(cpu.memory.read(4012).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4016).unwrap(), 0);
+    assert_eq!(cpu.memory.read(4020).unwrap(), 255);
+}
+
+#[test]
 fn word_is_not_numeric() {
     for stmt in [
         "let x: Word = n",
         "let x: Word = true",
         "let x: Word = 255 as Byte",
         "let x: Uint = w",
+        "let x: Byte = w",
+        "let x: Bool = w",
         "let x: Int = w",
         "let x = w + 1",
         "let x = 1 - w",

@@ -757,7 +757,7 @@ test('as checks each direct conversion against the directional cast matrix',()=>
     Char: ['Byte','Uint','Int'],
     Int: ['Uint','Word','Byte','Char','Bool'],
     Uint: ['Int','Word','Byte','Char','Bool','*Uint','*Char'],
-    Word: ['Uint','Int'],
+    Word: ['Uint','Int','Byte','Bool'],
     '*Uint': ['Uint','*Uint','*Char'],
     '*Char': ['Uint','*Uint','*Char'],
     '&2 Char': ['*Char'],

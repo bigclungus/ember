@@ -158,11 +158,12 @@ Byte     → Uint, Int, Char, Bool, Word
 Char     → Byte, Uint, Int
 Int      → Uint, Word, Byte, Char, Bool
 Uint     → Int, Word, Byte, Char, Bool, *T
-Word     → Uint, Int
+Word     → Uint, Int, Byte, Bool
 *T       → Uint, *U
 &amp;N T     → *T
 &amp;T       → *T</pre>
             <p>When casting to <code>Word</code>, a Byte fills the low eight bits and clears the rest. A Bool becomes 0 for false or 1 for true.</p>
+            <p>For a Word <code>w</code>, <code>w as Byte</code> keeps the low eight bits. <code>w as Bool</code> is true if any of the 32 bits is set.</p>
             <p>Each step must be explicit. Numeric addresses go through <code>Uint</code>. A pointer cast preserves the address, including any misalignment.</p>
             <p>For a character slice, use <code>src[i] as Byte</code> to convert one element or <code>src.ptr as *Byte</code> to get a raw byte pointer. Casting a whole slice to a different slice type is an error.</p>
             <h3>Embedded EmberASM</h3>
