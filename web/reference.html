@@ -22,16 +22,16 @@ use pkg::mem::alloc;</pre>
             <p>Omit the last argument for <code>master</code>. Use <code>HEAD</code> for the default branch, or specify a branch, tag or commit SHA. The <code>@!repo</code> spelling also works. Use separate aliases for different revisions.</p>
             <p>For a textual include, write <code>@!include(pkg/std/string)</code>. Within a library, <code>/</code> starts at that repository’s root. Open files in the picker to see their commits. Reload or choose <b>Update libraries</b> to refresh moving refs. The commit link and source files show the selected revision even if the build fails. A full commit SHA keeps the same version across reloads. Only run code you trust.</p>
             <p>The default machine has 1 MiB of memory and a 64 KiB stack. Set <code>@!memory(512 KiB)</code> and <code>@!stack(32 KiB)</code> on separate lines in the entry file to use a smaller machine.</p>
-            <p>Define functions including <code>fn main() {}</code>. Use Uint, Int, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value. For a single expression, write `fn inc(n: Int): Int = n + 1;`. Newlines end complete statements. Continue after an operator or end a line with <code>\</code> to join it to the next one. You can omit the return type. <code>fn zero() = 0;</code> returns <code>Uint</code>, while <code>fn zero(): Byte = 0;</code> returns <code>Byte</code>. Ember infers results from the function body. Give recursive functions an explicit result if inference would depend on itself.</p>
+            <p>Define functions including <code>fn main() {}</code>. Use Uint, Int, Word, Byte, Bool, ASCII Char and pointers. Function declarations use <code>fn inc(n: Int): Int { n + 1 }</code> and function types use <code>(Int) -&gt; Int</code>. A final expression without a semicolon is the block’s value. For a single expression, write `fn inc(n: Int): Int = n + 1;`. Newlines end complete statements. Continue after an operator or end a line with <code>\</code> to join it to the next one. You can omit the return type. <code>fn zero() = 0;</code> returns <code>Uint</code>, while <code>fn zero(): Byte = 0;</code> returns <code>Byte</code>. Ember infers results from the function body. Give recursive functions an explicit result if inference would depend on itself.</p>
             <pre>fn main() {
-  let keyboard = 0xE0000 as *Uint
-  let display = 0xE1010 as *Uint
+  let keyboard = 0xE0000 as *Word
+  let display = 0xE1010 as *Word
   loop {
     if (keyboard[1] &amp; 1) != 0 {
       let event = keyboard[0]
-      let key = event &amp; 255
+      let key = (event &amp; 255) as Uint
       if (event &amp; 256) == 0 &amp;&amp; key &gt;= 4 &amp;&amp; key &lt;= 29 {
-        display[0] = 65 + key - 4
+        display[0] = (65 + key - 4) as Word
       }
     }
   }
@@ -92,11 +92,11 @@ fn main() {
     Choice::one -&gt; (choice.0, '!'),
     Choice::both -&gt; (choice.items.first, choice.items.second),
   };
-  let display = 0xE1010 as *Uint;
-  display[0] = chars.0 as Uint;
-  display[1] = chars.1 as Uint;
+  let display = 0xE1010 as *Word;
+  display[0] = chars.0 as Uint as Word;
+  display[1] = chars.1 as Uint as Word;
 }</pre>
-            <p>Switch on a Uint, Byte, Int or Char variable using exact literals and a required final <code>_</code> arm. Use <code>if</code> for ranges.</p>
+            <p>Switch on a Uint, Word, Byte, Int or Char variable using exact literals and a required final <code>_</code> arm. Use <code>if</code> for ranges.</p>
             <pre>let c = switch key { 4 -&gt; 'a', 40 -&gt; '\n', _ -&gt; '?' };
 let isEnter = switch c { '\n' -&gt; true, _ -&gt; false };</pre>
             <p>Unpack tuples with <code>let (x, y) = pair</code> and fixed-size arrays with <code>let [a, _, c] = items</code>. Match the exact length and use <code>_</code> to skip positions. Nest bindings as in <code>let (id, [a, b]) = result</code>. The initializer runs once before the names enter scope. Slices cannot be unpacked.</p>
@@ -129,9 +129,9 @@ fn main() {
   let v = Vec::new(storage[..]);
   v.elements[0] = 'o' as Byte;
   v.elements[1] = 'k' as Byte;
-  let display = 0xE1010 as *Uint;
-  display[0] = Vec::first(v) as Uint;
-  display[1] = v.last() as Uint;
+  let display = 0xE1010 as *Word;
+  display[0] = Vec::first(v) as Uint as Word;
+  display[1] = v.last() as Uint as Word;
   v.clear();
 }</pre>
             <p>The caller supplies the storage. <code>v.clear()</code> sets the element count to zero and leaves the buffer available for reuse.</p>
@@ -144,8 +144,9 @@ let tail = arr[1..];       // size 2
 let ptr = tail as *Char;   // &amp;arr[1]
 ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Use <code>arr[..]</code> for a whole slice. Arrays and slices share <code>.size</code> (element count) and <code>.ptr</code> (first element address). Indexing checks bounds on arrays and slices. Raw pointer indexing uses unchecked pointer arithmetic.</p>
-            <p>Use aligned word accesses for board registers. On the starter board <code>*(0xE1010 as *Uint) = 'A' as Uint</code> writes A to the first display cell. Each following cell is four bytes farther on.</p>
-            <p><code>sizeOf&lt;T&gt;()</code> counts bytes. A Byte, Bool or Char takes one, an Int, Uint or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
+            <p><code>Word</code> holds 32 raw bits. Use <code>&amp; | ^</code>, logical shifts with Uint counts, equality or exact switch cases. Literals can take the expected Word type. For arithmetic or ordering, cast explicitly to Uint or Int. These casts preserve the bits and emit no instructions.</p>
+            <p>Use aligned word accesses for board registers. On the starter board <code>*(0xE1010 as *Word) = 'A' as Uint as Word</code> writes A to the first display cell. Each following cell is four bytes farther on.</p>
+            <p><code>sizeOf&lt;T&gt;()</code> counts bytes. A Byte, Bool or Char takes one, an Int, Uint, Word or pointer takes four, and a slice takes eight. Arrays pack elements together. Slices exclude the end index. Arithmetic on <code>Byte</code> wraps from 255 to 0.</p>
             <p>Import <code>alloc</code> and <code>free</code> from your library or define them in your program. Give the raw byte allocator a separate name such as <code>allocBytes</code>. For a generic allocator returning <code>&amp;T</code>, write <code>let words: &amp;Uint = alloc(4);</code> or <code>let words = alloc&lt;Uint&gt;(4);</code>.</p>
             <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
             <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal.</p>
@@ -155,8 +156,9 @@ ptr[0] = 'B';              // changes arr[1]</pre>
             <pre>Bool     → Uint, Int, Byte
 Byte     → Uint, Int, Char, Bool
 Char     → Byte, Uint, Int
-Int      → Uint, Byte, Char, Bool
-Uint     → Int, Byte, Char, Bool, *T
+Int      → Uint, Word, Byte, Char, Bool
+Uint     → Int, Word, Byte, Char, Bool, *T
+Word     → Uint, Int
 *T       → Uint, *U
 &amp;N T     → *T
 &amp;T       → *T</pre>

@@ -197,14 +197,14 @@ Expand fields to follow pointers or view array and slice elements. Addresses are
 
 ```ember
 fn main() {
-  let keyboard = 0xE0000 as *Uint
-  let display = 0xE1010 as *Uint
+  let keyboard = 0xE0000 as *Word
+  let display = 0xE1010 as *Word
   loop {
     if (keyboard[1] & 1) != 0 {
       let event = keyboard[0]
-      let key = event & 255
+      let key = (event & 255) as Uint
       if (event & 256) == 0 && key >= 4 && key <= 29 {
-        display[0] = 65 + key - 4
+        display[0] = (65 + key - 4) as Word
       }
     }
   }
@@ -242,9 +242,9 @@ fn main() {
     Choice::one -> (choice.0, '!'),
     Choice::both -> (choice.items.first, choice.items.second),
   };
-  let display = 0xE1010 as *Uint;
-  display[0] = chars.0 as Uint;
-  display[1] = chars.1 as Uint;
+  let display = 0xE1010 as *Word;
+  display[0] = chars.0 as Uint as Word;
+  display[1] = chars.1 as Uint as Word;
 }
 ```
 
@@ -269,7 +269,7 @@ The initializer runs once, before the new locals enter scope. They follow ordina
 
 ### Switching on integers and characters
 
-Use a named `Uint`, `Int`, `Byte` or `Char` variable. The CPU compares its value once against each case in order until one matches. A final `_` arm is required for these types. Each arm that returns a value must produce the same type.
+Use a named `Uint`, `Int`, `Word`, `Byte` or `Char` variable. The CPU compares its value once against each case in order until one matches. A final `_` arm is required for these types. Each arm that returns a value must produce the same type.
 
 ```ember
 fn decode(key: Uint): Char {
@@ -454,7 +454,7 @@ fn main(): () {
 }
 ```
 
-- `sizeOf<T>()` returns a byte count as a `Uint`. A `Byte`, `Bool` or ASCII `Char` takes one byte. A `Uint`, `Int`, pointer or function pointer takes four. A slice takes eight. Arrays pack elements at their actual size. A pointer advances by the size of its element.
+- `sizeOf<T>()` returns a byte count as a `Uint`. A `Byte`, `Bool` or ASCII `Char` takes one byte. A `Uint`, `Int`, `Word`, pointer or function pointer takes four. A slice takes eight. Arrays pack elements at their actual size. A pointer advances by the size of its element.
 - `Byte` is unsigned. Literals must fit 0 through 255. Arithmetic wraps modulo 256 and a cast to `Byte` takes the low eight bits.
 - `Uint` and `Int` wrap at 32 bits. Literals support decimal, hexadecimal and binary. Positive literals default to unsigned unless the context calls for signed. Signed division truncates toward zero and remainder takes the dividend’s sign. Right shifts sign-extend signed values. Use `as` for explicit conversions between signed and unsigned.
 - Comparisons and logical operators yield `Bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as Bool` for numeric conditions.
@@ -511,6 +511,19 @@ fn main() {
 
 `(*()) -> ()` is a function taking one opaque pointer and returning unit. `*() -> ()` remains a pointer to a zero-argument function pointer.
 
+### Raw words
+
+A `Word` holds 32 bits in four aligned bytes. Use `*Word` for a hardware register or `&Word` for a slice of display cells. Generated `hardware.mbr` bindings use `Word` for register values and `Uint` for addresses.
+
+```ember
+let display = 0xE1010 as *Word
+display[0] = 'A' as Uint as Word
+let cell = display[0]
+let code = (cell & 255) as Uint
+```
+
+Words support `&`, `|`, `^`, `<<`, logical `>>`, `==`, `!=` and exact `switch` cases. Shift counts are `Uint`. Literals like `255` can take the expected `Word` type. Typed values require explicit casts. Cast to `Uint` or `Int` for arithmetic or ordering. Casts between these types and `Word` preserve every bit and emit no instructions.
+
 ### Explicit casts
 
 Ember checks each `as` independently. Only the following direct conversions are available.
@@ -520,8 +533,9 @@ Ember checks each `as` independently. Only the following direct conversions are 
 | `Bool` | `Uint`, `Int`, `Byte` |
 | `Byte` | `Uint`, `Int`, `Char`, `Bool` |
 | `Char` | `Byte`, `Uint`, `Int` |
-| `Int` | `Uint`, `Byte`, `Char`, `Bool` |
-| `Uint` | `Int`, `Byte`, `Char`, `Bool`, `*T` |
+| `Int` | `Uint`, `Word`, `Byte`, `Char`, `Bool` |
+| `Uint` | `Int`, `Word`, `Byte`, `Char`, `Bool`, `*T` |
+| `Word` | `Uint`, `Int` |
 | `*T` | `Uint`, `*U` |
 | `&N T`, `&T` | `*T` |
 
@@ -688,16 +702,16 @@ asm fn keyIRQ() {
 }
 
 fn onKey() {
-    let event = *(0xE0000 as *Uint)
-    let key = event & 255
+    let event = *(0xE0000 as *Word)
+    let key = (event & 255) as Uint
     if (event & 256) == 0 && key >= 4 && key <= 29 {
-        *(0xE1010 as *Uint) = 65 + key - 4
+        *(0xE1010 as *Word) = (65 + key - 4) as Word
     }
 }
 
 fn main() {
     *(8 as *() -> ()) = keyIRQ
-    *(0xE0008 as *Uint) = 1
+    *(0xE0008 as *Word) = 1
     asm { enableint }
     loop {}
 }

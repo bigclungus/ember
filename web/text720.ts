@@ -136,8 +136,8 @@ export function demo720() {
 // Each 16-bit cell holds an ASCII character and a foreground palette index.
 static frames: Uint = 0;
 
-fn cell(ch: Char, color: Uint): Uint {
-    (color << 8) | (ch as Uint)
+fn cell(ch: Char, color: Uint): Word {
+    ((color << 8) | (ch as Uint)) as Word
 }
 
 /// Write to page 1 while the display is still showing page 0.
@@ -152,7 +152,7 @@ fn print(row: Uint, column: Uint, text: &Char, color: Uint) {
         if i + 1 < text.size {
             right = cell(text[i + 1], color);
         }
-        *(address as *Uint) = left | (right << 16);
+        *(address as *Word) = left | (right << 16);
         address = address + 4;
         i = i + 2;
     }
@@ -160,7 +160,7 @@ fn print(row: Uint, column: Uint, text: &Char, color: Uint) {
 
 /// Acknowledge the display interrupt by writing a one to its pending bit.
 fn onVblank() {
-    *(0xE0014 as *Uint) = 1;
+    *(0xE0014 as *Word) = 1;
     frames = frames + 1;
 }
 
@@ -179,12 +179,12 @@ fn main() {
     print(26, 28, "READY >", 14);
 
     *(0xE0008 as *Uint) = 26 * 80 + 36;  // Cursor cell
-    *(0xE0000 as *Uint) = 3;             // Enable display and cursor
+    *(0xE0000 as *Word) = 3;             // Enable display and cursor
 
     // IRQ 1 uses vector address 4 + 4 * 1. Switch pages at the next vblank.
     *(8 as *() -> ()) = vblankIRQ;
-    *(0xE0010 as *Uint) = 1;
-    *(0xE000C as *Uint) = 1;
+    *(0xE0010 as *Word) = 1;
+    *(0xE000C as *Word) = 1;
     asm { enableint }
 
     // The CPU can keep working while the display fetches the page.

@@ -68,3 +68,11 @@ test('opaque pointers show the address without trying to expand a unit value', (
   assert.equal(p.text,'opaque @4000');
   assert.equal(p.target,undefined);
 });
+
+test('inspect raw words as eight hex digits', () => {
+  for (const expected of ['0x00000041', '0xF0AB0001']) {
+    const v = evaluate('', new Map(), expected + ' as Word');
+    assert.equal(v.type.bytes, 4);
+    assert.equal(describe(v, v.type, v.address).text, expected);
+  }
+});

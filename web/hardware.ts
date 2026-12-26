@@ -53,16 +53,16 @@ export const example = `asm fn keyIRQ() {
 }
 
 fn onKey() {
-    let event = *(0xE0000 as *Uint)
-    let key = event & 255
+    let event = *(0xE0000 as *Word)
+    let key = (event & 255) as Uint
     if (event & 256) == 0 && key >= 4 && key <= 29 {
-        *(0xE1010 as *Uint) = 65 + key - 4
+        *(0xE1010 as *Word) = (65 + key - 4) as Word
     }
 }
 
 fn main() {
     *(8 as *() -> ()) = keyIRQ
-    *(0xE0008 as *Uint) = 1
+    *(0xE0008 as *Word) = 1
     asm { enableint }
     loop {}
 }`;

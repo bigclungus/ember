@@ -2,7 +2,7 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 pub const TOKEN_PATTERN: &str = r#"(?:@!(?:memory|stack|include)|(?:@!|!@)repo)\b[^\n]*|@|\\|\s+|//[^\n]*|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|\.\.|[.\[\]]|[a-zA-Z_][a-zA-Z_0-9]*|0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+|::|->|==|!=|>=|<=|&&|\|\||<<|>>|[{}(),;:+*%/=&|^!<>-]"#;
-pub const KEYWORDS: &str = "mod use export typealias impl inline noinline infix asm fn struct enum let mut return if else loop while break continue static as sizeOf Byte Uint Bool Int Char true false _";
+pub const KEYWORDS: &str = "mod use export typealias impl inline noinline infix asm fn struct enum let mut return if else loop while break continue static as sizeOf Byte Uint Word Bool Int Char true false _";
 pub fn lex(source: &str, tokens: &mut Vec<Token>, tolerant: bool) -> Result<()> {
     lex_with_origins(source, tokens, tolerant, &[])
 }
@@ -252,26 +252,13 @@ impl FileScope {
             Import => token.kind == "identifier" || matches!(text, "}" | "*"),
             Alias => {
                 token.kind == "identifier"
-                    || matches!(
-                        text,
-                        "Uint" | "Int" | "Bool" | "Byte" | "Char" | ")" | ">" | ">>" | "!"
-                    )
+                    || primitive(text)
+                    || matches!(text, ")" | ">" | ">>" | "!")
             }
             Expression => {
                 matches!(token.kind, "identifier" | "number" | "string" | "character")
-                    || matches!(
-                        text,
-                        "true"
-                            | "false"
-                            | ")"
-                            | "]"
-                            | "}"
-                            | "Uint"
-                            | "Int"
-                            | "Bool"
-                            | "Byte"
-                            | "Char"
-                    )
+                    || primitive(text)
+                    || matches!(text, "true" | "false" | ")" | "]" | "}")
             }
             _ => false,
         };

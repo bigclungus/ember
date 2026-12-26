@@ -64,12 +64,7 @@ fn root_prefix(ts: &[Token], i: usize) -> bool {
     if ts[i].starts_line_after(prev) {
         return true;
     }
-    if prev.kind == "identifier"
-        || matches!(
-            prev.text.as_str(),
-            "Uint" | "Int" | "Bool" | "Byte" | "Char"
-        )
-    {
+    if prev.kind == "identifier" || primitive(&prev.text) {
         return false;
     }
     if !matches!(prev.text.as_str(), ">" | ">>") {

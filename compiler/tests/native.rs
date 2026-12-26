@@ -517,14 +517,14 @@ fn newline_program() {
     let s = r#"
 mod math
 use math::answer
-typealias Word = Uint
-static base: Word = 30
+typealias Count = Uint
+static base: Count = 30
 impl Uint {
     infix fn plus(self, n: Uint) = *self + n
 }
 fn visit(f: (Uint)->()) { f(1) }
-fn write(n: Word) {
-    let p = 4000 as *Word
+fn write(n: Count) {
+    let p = 4000 as *Count
     *p = n
 }
 fn main() {
@@ -640,7 +640,7 @@ use math::{
     answer,
 }
 @!include(/functions)
-fn result(): Word = answer() +
+fn result(): Count = answer() +
     offset()
 @!include(/write)
 fn main() {
@@ -652,9 +652,9 @@ fn main() {
         Some(
             match path {
                 "/math.mbr" => "mod inner { fn answer() = 40 }\nexport inner::answer",
-                "/types" => "typealias Word =\n  Uint",
+                "/types" => "typealias Count =\n  Uint",
                 "/functions" => "fn offset() = 2",
-                "/write" => "fn write(n:Word) { *(4000 as *Word) = n }",
+                "/write" => "fn write(n:Count) { *(4000 as *Count) = n }",
                 _ => return None,
             }
             .into(),
@@ -1038,4 +1038,74 @@ fn main() { *(4000 as *Uint) = data::value() + a::get() }"#;
     });
     assert!(b.error.is_none(), "{:?}", b.error);
     assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn word_bits_and_layout() {
+    let b = compile(
+        r#"
+        typealias Flags = Word
+        static bits: Word = 0x80000001
+        fn id<T>(x: T): T = x
+        impl Word {
+            fn masked(self): Word = *self & 255
+        }
+        fn main() {
+            let arr: &2 Word = [bits, 0xFFFFFFFF]
+            let slice: &Word = arr[..]
+            let out = 4000 as *Word
+            out[0] = (id<Word>(slice[0]) >> 1) | (1 << 4)
+            out[1] = (slice[1] as Int) as Word
+            let flags: Flags = slice[0] ^ 1
+            out[2] = switch flags { 0x80000000 -> flags >> 31, _ -> 0 }
+            if flags != bits && 1 == bits.masked() {
+                out[3] = sizeOf<Word>() as Word
+            }
+        }
+    "#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 0x40000010);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 0xffffffff);
+    assert_eq!(cpu.memory.read(4008).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4012).unwrap(), 4);
+}
+
+#[test]
+fn word_casts_emit_no_instructions() {
+    let image = |expr: &str| {
+        let src = format!(
+            "fn f(x: Uint): Uint {{ {expr} }} fn main() {{ *(4000 as *Uint) = f(0x80000001); }}"
+        );
+        compile(&src, |_| None).program.unwrap().words
+    };
+    assert_eq!(image("x"), image("x as Word as Int as Word as Uint"));
+}
+
+#[test]
+fn word_is_not_numeric() {
+    for stmt in [
+        "let x: Word = n",
+        "let x: Uint = w",
+        "let x: Int = w",
+        "let x = w + 1",
+        "let x = 1 - w",
+        "let x = w * w",
+        "let x = w / w",
+        "let x = w % 2",
+        "let x = -w",
+        "let x = w < w",
+        "let x = w >= 0",
+        "let x = w == n",
+        "let x = w & n",
+        "let x = n | w",
+        "let x = w << w",
+        "let x = w as *Word",
+        "let x = (4000 as *Word)[w]",
+    ] {
+        let src = format!("fn main() {{ let w: Word = 1; let n = 1; {stmt}; }}");
+        assert!(compile(&src, |_| None).error.is_some(), "accepted {stmt}");
+    }
 }

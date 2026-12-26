@@ -120,11 +120,11 @@ export function driver(b: Board, specs: DeviceSpec[]) {
     `mod std {
   mod mmio {
     /// Read one aligned 32-bit register exactly once.
-    fn read32(address: Uint): Uint {
-      asm(a = address) -> a { mov a, [a] }
+    fn read32(address: Uint): Word {
+      asm(a = address) -> a { mov a, [a] } as Word
     }
     /// Write one aligned 32-bit register exactly once.
-    fn write32(address: Uint, value: Uint) {
+    fn write32(address: Uint, value: Word) {
       asm(a = address, b = value) { mov [a], b }
     }
   }
@@ -137,9 +137,9 @@ export function driver(b: Board, specs: DeviceSpec[]) {
     for (const [name, r] of Object.entries(d.registers)) {
       const addr = node.base + r.offset;
       if (r.access !== 'wo')
-        lines.push('  fn read_' + name + '(): Uint { ::std::mmio::read32(' + addr + ') }');
+        lines.push('  fn read_' + name + '(): Word { ::std::mmio::read32(' + addr + ') }');
       if (r.access !== 'ro')
-        lines.push('  fn write_' + name + '(v: Uint) { ::std::mmio::write32(' + addr + ', v) }');
+        lines.push('  fn write_' + name + '(v: Word) { ::std::mmio::write32(' + addr + ', v) }');
     }
     lines.push('}');
   });

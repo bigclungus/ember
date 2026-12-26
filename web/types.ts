@@ -7,6 +7,7 @@ export interface Shape {
 }
 export function displayWord(t: Ty, word: number) {
   if (t.kind === "()") return "()";
+  if (t.kind === "word") return '0x' + (word >>> 0).toString(16).toUpperCase().padStart(8, '0');
   if (t.kind === "int") return String(word | 0);
   if (t.kind === "bool") return word ? 'true' : 'false';
   if (t.kind === "char") {

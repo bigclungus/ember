@@ -371,9 +371,7 @@ impl Parser<'_> {
             let k = self.next().path().to_owned();
             return self.named(&k, at);
         }
-        if matches!(self.text(), "Uint" | "Int" | "Byte" | "Bool" | "Char")
-            || self.params.iter().any(|p| p == self.text())
-        {
+        if primitive(self.text()) || self.params.iter().any(|p| p == self.text()) {
             return Ok(self.next().text);
         }
         Err(self.expected("a type"))
@@ -747,7 +745,7 @@ impl Parser<'_> {
             self.need("fn")?;
             let name = if self.text() == "<"
                 || self.records.contains(self.peek().path())
-                || matches!(self.text(), "Uint" | "Char" | "Byte" | "Int" | "Bool")
+                || primitive(self.text())
             {
                 // The single-method spelling fn Vec<T>.get declares T
                 // when it names a fresh parameter.
@@ -1409,7 +1407,7 @@ impl Parser<'_> {
             ));
         }
         let token = self.peek().clone();
-        let builtin = matches!(self.text(), "Uint" | "Int" | "Byte" | "Char" | "Bool");
+        let builtin = primitive(self.text());
         let name = if builtin {
             self.next().text
         } else {
@@ -1508,10 +1506,8 @@ impl Parser<'_> {
         if self.text() == "<" {
             let first = &self.tokens[self.i + 1];
             let obvious = first.text == "Self" && self.owner.is_some()
-                || matches!(
-                    first.text.as_str(),
-                    "Uint" | "Bool" | "Char" | "Byte" | "Int" | ">"
-                )
+                || primitive(&first.text)
+                || first.text == ">"
                 || self.records.contains(first.path())
                 || first.kind == "identifier"
                     && self.tokens.get(self.i + 2).is_some_and(|t| t.text == ">");

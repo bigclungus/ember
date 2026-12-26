@@ -29,6 +29,19 @@ pub struct Ty {
     pub symbolic: bool,
     pub ready: bool,
 }
+const PRIMITIVES: &[(&str, &str)] = &[
+    ("Uint", "uint"),
+    ("Int", "int"),
+    ("Word", "word"),
+    ("Byte", "byte"),
+    ("Char", "char"),
+    ("Bool", "bool"),
+];
+
+pub(crate) fn primitive(name: &str) -> bool {
+    PRIMITIVES.iter().any(|&(n, _)| name == n)
+}
+
 impl Ty {
     // Components of the written type, excluding fields of named records.
     pub fn parts(&self) -> impl Iterator<Item = &str> {
@@ -52,6 +65,9 @@ impl Ty {
     pub fn numeric(&self) -> bool {
         matches!(self.kind, "int" | "uint" | "byte")
     }
+    pub fn accepts_integer_literal(&self) -> bool {
+        self.numeric() || self.is("word")
+    }
     pub fn narrow(&self) -> bool {
         matches!(self.kind, "byte" | "char" | "bool")
     }
@@ -63,6 +79,8 @@ impl Ty {
     }
     pub fn cast(&self, to: &Ty) -> bool {
         match self.kind {
+            "word" => matches!(to.kind, "uint" | "int"),
+            "uint" | "int" if to.is("word") => true,
             "pointer" => matches!(to.kind, "uint" | "pointer"),
             "slice" | "array" => to.is("pointer") && self.element == to.element,
             "bool" => matches!(to.kind, "uint" | "int" | "byte"),
@@ -90,15 +108,7 @@ pub fn value(s: &str) -> bool {
 impl Default for Types {
     fn default() -> Self {
         let mut ts = Self(Map::new());
-        for (name, k) in [
-            ("Uint", "uint"),
-            ("Int", "int"),
-            ("Byte", "byte"),
-            ("Char", "char"),
-            ("Bool", "bool"),
-            ("()", "()"),
-            ("!", "!"),
-        ] {
+        for (name, k) in PRIMITIVES.iter().copied().chain([("()", "()"), ("!", "!")]) {
             let mut t = Ty {
                 name: name.into(),
                 kind: k,

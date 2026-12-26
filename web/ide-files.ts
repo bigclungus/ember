@@ -92,8 +92,8 @@ export function browserProject(storage: BrowserStorage): Project {
     '/main.mbr',
     main ??
       `// Starter board. GPIO pin 0 lights up when factorial returns 120.
-fn displayCells(): *Uint = 0xE1010 as *Uint
-fn gpio(): *Uint = 0xE2000 as *Uint
+fn displayCells(): *Word = 0xE1010 as *Word
+fn gpio(): *Word = 0xE2000 as *Word
 
 fn factorial(n: Uint): Uint {
   if n <= 1 {
@@ -107,13 +107,13 @@ fn main() {
   let result = factorial(5)
   let pins = gpio()
   pins[2] = 1 // Configure pin 0 as an output
-  pins[1] = (result == 120) as Uint
+  pins[1] = (result == 120) as Uint as Word
   let display = displayCells()
 
   let message = "Hello, Ember!"
   let i = 0
   while i < message.size {
-    display[i] = message[i] as Uint
+    display[i] = message[i] as Uint as Word
     i = i + 1
   }
 }

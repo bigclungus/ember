@@ -883,7 +883,12 @@ impl Checker<'_> {
             }
             "Sizeof" => result = "Uint".into(),
             "Number" => {
-                result = if hint_ty.numeric() { hint } else { "Uint" }.into();
+                result = if hint_ty.accepts_integer_literal() {
+                    hint
+                } else {
+                    "Uint"
+                }
+                .into();
                 if ember_asm::number(op).is_err()
                     || n.num()
                         > match result.as_str() {
@@ -1204,8 +1209,8 @@ impl Checker<'_> {
  ("array"|"slice","pointer")=>format!(" Use .ptr for a pointer to the first element (*{}).",t.element),
  ("slice","slice")=>" Convert the elements individually.".into(),
  ("array","slice") if t.element==target.element=>" Use a range such as array[..] to create a slice.".into(),
- (_,"pointer") if t.numeric()||t.narrow()=>" Only Uint can be used as a numeric address.".into(),
- ("pointer",_) if target.numeric()||target.narrow()=>" A raw address can only be converted directly to Uint.".into(),
+ (_,"pointer") if t.accepts_integer_literal()||t.narrow()=>" Only Uint can be used as a numeric address.".into(),
+ ("pointer",_) if target.accepts_integer_literal()||target.narrow()=>" A raw address can only be converted directly to Uint.".into(),
  _=>String::new()};
                     return Err(n
                         .span
@@ -1331,9 +1336,9 @@ impl Checker<'_> {
                 let t = self.b.types.switch_subject(&input).clone();
                 let subject = t.name.clone();
                 let is_enum = t.is("enum");
-                if !is_enum && !t.numeric() && !t.is("char") {
+                if !is_enum && !t.accepts_integer_literal() && !t.is("char") {
                     return Err(left.span.err(format!(
-                        "Expected an enum, a pointer to an enum, Uint, Int, Byte or Char, got {subject}"
+                        "Expected an enum, a pointer to an enum, Uint, Int, Word, Byte or Char, got {subject}"
                     )));
                 }
                 let base = if t.base.is_empty() { &subject } else { &t.base };
@@ -1524,7 +1529,11 @@ impl Checker<'_> {
                 let add = matches!(op, "+" | "-");
                 let right_first =
                     left.kind == "Number" && self.b.nodes[y].kind != "Number" && !shift;
-                let h = if hint_ty.numeric() { hint } else { "" };
+                let h = if hint_ty.accepts_integer_literal() {
+                    hint
+                } else {
+                    ""
+                };
                 let (a, b) = if right_first {
                     let b = self.expr(y, scope, h)?;
                     (self.expr(x, scope, &b)?, b)
@@ -1547,9 +1556,15 @@ impl Checker<'_> {
                     self.expect(y, &b, "Bool")?;
                     result = "Bool".into()
                 } else if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
+                    if t.is("word") && !matches!(op, "==" | "!=") {
+                        return Err(left
+                            .span
+                            .err("Cast Word to Uint or Int before comparing order"));
+                    }
                     if t.size != 1
                         || t.agg()
-                        || matches!(t.kind, "function" | "bool") && !matches!(op, "==" | "!=")
+                        || matches!(t.kind, "function" | "bool")
+                            && !matches!(op, "==" | "!=")
                     {
                         return Err(left.span.err(format!("Cannot compare {a}")));
                     }
@@ -1560,7 +1575,13 @@ impl Checker<'_> {
                     self.expect(y, &b, "Uint")?;
                     result = a
                 } else {
-                    if !t.numeric() {
+                    if t.is("word") {
+                        if !shift && !matches!(op, "&" | "|" | "^") {
+                            return Err(n.span.err(format!(
+                                "Cannot use {op} on Word. Cast to Uint or Int for arithmetic"
+                            )));
+                        }
+                    } else if !t.numeric() {
                         return Err(left.span.err("Expected an integer"));
                     }
                     self.expect(y, &b, if shift { "Uint" } else { &a })?;

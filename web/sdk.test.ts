@@ -61,7 +61,7 @@ test('SDK bindings use the existing ABI, honor access permissions and access MMI
   const source = driver(b, specs);
   assert.doesNotMatch(source, /write_status/);
   const build = compile(
-    '@!include(/hardware.mbr)\nfn main(){ device0::write_cursor(93); *(4000 as *Uint)=device0::read_cursor(); }',
+    '@!include(/hardware.mbr)\nfn main(){ device0::write_cursor(93); *(4000 as *Word)=device0::read_cursor(); }',
     new Map([['/hardware.mbr', source]]),
   );
   assert.ok(build.program, build.error?.message);
