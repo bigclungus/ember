@@ -70,6 +70,12 @@ fn main() {
 }</pre>
             <p>A final lambda can follow the call. With no other arguments, <code>visit { f(it) }</code> works too. Use <code>{ -&gt; 42 }</code> for zero parameters. Lambdas can use statics and named functions. Stored callbacks cannot capture locals.</p>
             <p>Direct calls to <code>inline fn</code> and <code>inline asm fn</code> expand in the caller. A lambda passed directly to an inline callback can capture and change locals. In <code>foreach { ... }</code>, use <code>return@foreach</code> to leave the callback or <code>return</code> to leave the enclosing function. Mark a parameter <code>noinline</code> to store or return an ordinary function pointer.</p>
+            <h3>Unit tests</h3>
+            <pre>@test fn firstItem() {
+  let items = [9, 0]
+  assert(items[0] == 9, "expected nine")
+}</pre>
+            <p>Add tests beside library functions. Select lib.mbr as the entry and use Tests → Run tests. Each test gets a fresh CPU. Select a failed test to visit its source. Assertions require a Bool and a string literal.</p>
             <h3>Structs, tuples and enums</h3>
             <p>Unit structs take zero bytes. Named fields use <code>.name</code>. Tuples have up to eight elements. Use <code>(x,)</code> for a singleton. A second <code>let</code> can shadow an earlier local, even with a new type.</p>
             <pre>struct Ready

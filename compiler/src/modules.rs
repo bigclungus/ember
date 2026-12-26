@@ -405,6 +405,21 @@ impl Modules {
                         i += 1;
                         continue;
                     }
+                    "@" if ts.get(i + 1).is_some_and(|t| t.text == "test") => {
+                        // Drop test bodies before resolving names and dependencies.
+                        // Only the selected project's own tests are executable.
+                        let (name, end) = testing::declaration(&ts[i..])?;
+                        let local = root.is_empty()
+                            && remote.is_empty()
+                            && !b.source_file(at).is_some_and(|p| p.contains('#'));
+                        if local && let Some(tests) = &mut b.tests {
+                            tests.push(join(scope, name));
+                            i += 2; // retain the original fn, including all source spans
+                        } else {
+                            i += end;
+                        }
+                        continue;
+                    }
                     "io" if ts.get(i + 2).is_some_and(|t| t.text == ":") => {
                         return Err(at.err("The io declaration was removed. Configure devices in Hardware and use their register addresses"));
                     }
@@ -681,7 +696,7 @@ impl Modules {
                     .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
             } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                 name.clone()
-            } else if matches!(t.text.as_str(), "heap" | "panic" | "Self" | "self") {
+            } else if matches!(t.text.as_str(), "heap" | "panic" | "assert" | "Self" | "self") {
                 t.text.clone()
             } else {
                 join(scope, &t.text)

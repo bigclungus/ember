@@ -141,6 +141,7 @@
           <div class="bar scroll">
             <button data-view="output" class="selected">Output</button>
             <button data-view="problems">Problems <b id="count">0</b></button>
+            <button data-view="tests">Tests</button>
             <button data-view="value">Value</button>
             <button data-view="memory">Memory</button>
             <button data-view="stack">Stack</button>
@@ -152,6 +153,13 @@
           </div>
           <div id="output" class="pane"></div>
           <div id="problems" class="pane" hidden></div>
+          <div id="tests" class="pane" hidden>
+            <div class="test-tools">
+              <button id="run-tests" class="accent" data-icon="beaker">Run tests</button>
+              <span id="test-state" role="status">Add @test fn name() { … } beside your code.</span>
+            </div>
+            <div id="test-results"></div>
+          </div>
           <div id="value" class="pane" hidden>
             <form id="value-form">
               <input

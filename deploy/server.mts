@@ -28,6 +28,7 @@ const files: Record<string, [string, string]> = {
   '/marked.js': ['marked.js', 'text/javascript; charset=utf-8'],
   '/marked-license.txt': ['marked-license.txt', 'text/plain; charset=utf-8'],
   '/ide-chat.js': ['ide-chat.js', 'text/javascript; charset=utf-8'],
+  '/test-worker.js': ['test-worker.js', 'text/javascript; charset=utf-8'],
   '/ide-frames.js': ['ide-frames.js', 'text/javascript; charset=utf-8'],
   '/ide-check.js': ['ide-check.js', 'text/javascript; charset=utf-8'],
   '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],

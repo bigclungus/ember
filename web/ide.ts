@@ -17,7 +17,8 @@ import {
   supported,
   type Project,
 } from './ide-files.js';
-import { compile, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
+import type { TestLocation, TestReport } from './test-worker.js';
+import { compile, projectInput, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
 import { assemble, type Program, type LineAddresses } from './assembler.js';
 import { cpuExports, STACK_BOTTOM } from './cpu.js';
 import { valueView } from './value.js';
@@ -925,6 +926,71 @@ function project() {
 }
 let loadingLibrary = false;
 const values = valueView(project);
+let testWorker: Worker | undefined;
+function endTests(message: string, failed = false) {
+  testWorker?.terminate();
+  testWorker = undefined;
+  $('run-tests').textContent = 'Run tests';
+  $('test-state').textContent = message;
+  $('test-state').className = failed ? 'bad' : '';
+}
+
+function runTests() {
+  if (testWorker) return endTests('Cancelled');
+  const results = $('test-results');
+  results.replaceChildren();
+  if (!entry || isAsm(entry) || isPeripheral(entry)) return endTests('Select an Ember entry file first.');
+  const selected = entry;
+  const lib = library;
+  const worker = new Worker(new URL('./test-worker.js', import.meta.url), {type:'module'});
+  testWorker = worker;
+  $('run-tests').textContent = 'Cancel';
+  $('test-state').className = '';
+  $('test-state').textContent = 'Testing ' + display(entry) + '…';
+  const input = () => {
+    const data = project();
+    return projectInput(data.main, data.files, selected);
+  };
+  const {root, library: libraryPath} = input();
+  function report(location: TestLocation, label: string, failed: boolean) {
+    const {file, at} = location;
+    const path = !file || file === ENTRY || (libraryPath && file === '/lib.mbr')
+      ? libraryPath ? root + libraryPath : selected
+      : file.startsWith('/') ? root + file : file;
+    const item = row(failed ? 'error' : 'pass', label, () => show(path, at.line, at.col),
+      display(path) + ':' + at.line);
+    item.classList.add(failed ? 'bad' : 'good');
+    results.append(item);
+  }
+  worker.onerror = e => {
+    if (worker === testWorker) endTests(e.message || 'Test worker failed to start.', true);
+  };
+  worker.onmessage = async ({data}: MessageEvent<TestReport | null>) => {
+    if (worker !== testWorker) return;
+    if (!data) return worker.postMessage(input());
+    if (data.missing && !lib.files.has(data.missing)) {
+      try {
+        await lib.load(data.missing);
+        if (worker !== testWorker) return;
+        for (const [p, text] of lib.files) if (!files.has(p)) modelFor(p, text);
+        worker.postMessage(input());
+      } catch (e) {
+        if (worker === testWorker) endTests(String(e), true);
+      }
+      return;
+    }
+    for (const d of data.diagnostics) report(d, d.reason, true);
+    if (data.diagnostics.length) return endTests('Could not compile tests', true);
+    let failed = 0;
+    for (const c of data.cases) {
+      if (c.failure) failed++;
+      report(c.failure ?? c.location, c.name + (c.failure ? ' · ' + c.failure.reason : ''), !!c.failure);
+    }
+    endTests(data.cases.length ? (data.cases.length - failed) + ' passed · ' + failed + ' failed'
+      : 'No tests found. Add @test fn name() { … } to ' + display(selected) + ' or a module.', !!failed);
+  };
+}
+on('run-tests', runTests);
 let image: Image | undefined,
   session: Image | undefined,
   version = 0;
@@ -968,7 +1034,7 @@ function pane(view: string) {
     : ['ast', 'tokens', 'machine'].includes(view)
       ? 'tree'
       : view;
-  for (const p of ['ram', 'output', 'tree', 'problems', 'value']) $(p).hidden = p !== key;
+  for (const p of ['ram', 'output', 'tree', 'problems', 'tests', 'value']) $(p).hidden = p !== key;
   follow = true;
   page = view === 'stack' ? session ? session.program.memoryBytes - session.program.stackBytes : STACK_BOTTOM : 0;
   if (key === 'ram') memory();
@@ -1018,6 +1084,10 @@ function tree() {
 }
 const mapFile = (file?: string) => (file && file !== ENTRY ? file : entry);
 function invalidate() {
+  if (testWorker || $('test-results').childElementCount) {
+    endTests('Run tests to check the current source.');
+    $('test-results').replaceChildren();
+  }
   version++;
   clearTimeout(pending);
   if (session) stop();

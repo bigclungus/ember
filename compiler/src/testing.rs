@@ -1,0 +1,152 @@
+//! Compile local tests together, then call each one on a clean copy of the image.
+use super::*;
+use ember_cpu::{Call, Cpu, EncodedInstruction, Instruction};
+
+const STEP_LIMIT: usize = 1_000_000;
+
+pub(crate) fn declaration(ts: &[Token]) -> Result<(&str, usize)> {
+    let bad = || ts[0].span.err("Expected @test fn name() { ... }");
+    let text = |i: usize| ts.get(i).map(|t| t.text.as_str());
+    if text(2) != Some("fn")
+        || !ts.get(3).is_some_and(|t| t.kind == "identifier")
+        || text(4) != Some("(")
+        || text(5) != Some(")")
+    {
+        return Err(bad());
+    }
+    let start = if text(6) == Some(":") && text(7) == Some("(") && text(8) == Some(")") {
+        9
+    } else {
+        6
+    };
+    if text(start) != Some("{") {
+        return Err(bad());
+    }
+    let mut depth = 0;
+    for (i, t) in ts.iter().enumerate().skip(start) {
+        if t.kind == "assembly" {
+            continue;
+        }
+        match t.text.as_str() {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok((&ts[3].text, i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(ts[start].span.err("Unclosed test function"))
+}
+
+#[derive(Debug, Serialize)]
+pub struct TestCase {
+    pub name: String,
+    pub location: Diagnostic,
+    pub failure: Option<Diagnostic>,
+}
+#[derive(Default, Debug, Serialize)]
+pub struct TestReport {
+    pub cases: Vec<TestCase>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub missing: Option<String>,
+}
+
+pub fn run_tests(
+    source: &str,
+    read: impl FnMut(&str) -> Option<String>,
+    library: bool,
+    target: Target,
+) -> TestReport {
+    let b = build_mode(
+        source,
+        read,
+        None,
+        Build {
+            library,
+            target,
+            tests: Some(vec![]),
+            ..Default::default()
+        },
+    );
+    let Some(program) = &b.program else {
+        return TestReport {
+            diagnostics: b.diagnostics,
+            missing: b.missing,
+            ..Default::default()
+        };
+    };
+    let mut image = Cpu::configured(program.memory_bytes, program.stack_bytes).unwrap();
+    image.enable_stack();
+    for (i, &word) in program.words.iter().enumerate() {
+        image.memory.write(i as u32 * 4, word).unwrap();
+    }
+    let mut report = TestReport::default();
+    for name in b.tests.as_ref().unwrap() {
+        let function = &b.analysis.as_ref().unwrap().functions[name];
+        let mut location = b.nodes[function.node].span.err(name);
+        b.translate(&mut location);
+        let failure = execute(&image, program, &b, function.entry)
+            .err()
+            .map(|(pc, reason)| {
+                let id = program
+                    .addresses
+                    .iter()
+                    .position(|a| a.is_some_and(|r| r.start <= pc && pc <= r.end))
+                    .and_then(|i| b.lines.get(i).copied())
+                    .unwrap_or(function.node);
+                let mut d = b.nodes[id].span.err(reason);
+                b.translate(&mut d);
+                d
+            });
+        report.cases.push(TestCase {
+            name: name.clone(),
+            location,
+            failure,
+        });
+    }
+    report
+}
+
+fn execute(
+    image: &Cpu,
+    program: &Program,
+    b: &Build,
+    target: u32,
+) -> std::result::Result<(), (u32, String)> {
+    // The normal entry sequence is CALL followed by HALT. Substitute only
+    // the CALL target, leaving all function and source addresses intact.
+    let mut cpu = Call { target }
+        .execute(image)
+        .map_err(|e| (target, format!("{e:?}")))?;
+    for _ in 0..STEP_LIMIT {
+        let pc = cpu.pc;
+        if pc == 4 && cpu.sp == image.sp {
+            return Ok(());
+        }
+        if pc as usize >= program.words.len() * 4 {
+            return Err((pc, "Execution left the test image".into()));
+        }
+        let word = cpu
+            .memory
+            .read(pc)
+            .map_err(|_| (pc, "Invalid instruction address".into()))?;
+        let instruction =
+            EncodedInstruction::decode(word).map_err(|_| (pc, "Invalid instruction".into()))?;
+        if matches!(instruction, EncodedInstruction::Halt) {
+            return Err((
+                pc,
+                b.faults
+                    .get(&pc)
+                    .cloned()
+                    .unwrap_or_else(|| "CPU halted before the test returned".into()),
+            ));
+        }
+        cpu = instruction
+            .execute(&cpu)
+            .map_err(|e| (pc, format!("{e:?}")))?;
+    }
+    Err((cpu.pc, format!("Test exceeded {STEP_LIMIT} instructions")))
+}

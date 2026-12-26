@@ -101,17 +101,23 @@ impl Generator<'_> {
         );
     }
     fn program(&mut self) -> Result<()> {
+        let entry = self
+            .b
+            .tests
+            .as_ref()
+            .and_then(|tests| tests.first())
+            .cloned()
+            .unwrap_or_else(|| self.a.entry_name().to_owned());
+        let main = self.a.functions[&entry].node;
         if self.b.memory_bytes != ember_cpu::STACK_TOP || self.b.stack_bytes != 65536 {
             self.emit(
-                self.a.functions[self.a.entry_name()].node,
+                main,
                 format!(
                     "@conf:memory {}, {}",
                     self.b.memory_bytes, self.b.stack_bytes
                 ),
             );
         }
-        let entry = self.a.entry_name();
-        let main = self.a.functions[entry].node;
         if self.b.io_base.is_some() {
             // Reserve the 256 writable vector words at byte 4. Drivers install their own handlers.
             let start = self.label();
@@ -123,7 +129,7 @@ impl Generator<'_> {
         emit!(
             self,
             main,
-            format!("call {}", self.a.functions[entry].label),
+            format!("call {}", self.a.functions[&entry].label),
             "halt"
         );
         let original = self.a.functions.clone();
@@ -1047,7 +1053,15 @@ impl Generator<'_> {
             }
             "Call" => {
                 if let Some(reason) = self.a.panics.get(&id).cloned() {
-                    self.panic(id, &reason)
+                    if n.children.len() == 3 {
+                        self.visit(y)?;
+                        let ok = self.label();
+                        emit!(self, id, "cmp a, 0", format!("jne {ok}"));
+                        self.panic(id, &reason);
+                        self.emit(id, format!("{ok}:"))
+                    } else {
+                        self.panic(id, &reason)
+                    }
                 } else {
                     self.call(id)?
                 }

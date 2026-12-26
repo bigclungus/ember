@@ -75,6 +75,11 @@ interface WireBuild {
 // The compiler uses project-relative keys. The IDE keeps workspace paths so
 // switching between sibling projects never changes editor or breakpoint IDs.
 export function compile(source: string, files: ReadonlyMap<string,string> = new Map(), expression?: string, entry = ENTRY): Build {
+  const {input, library, root} = projectInput(source, files, entry, expression);
+  return compileInput(input, library, root, entry, expression);
+}
+
+export function projectInput(source: string, files: ReadonlyMap<string,string>, entry: string, expression?: string) {
   const root = entry.slice(0, Math.max(0, entry.lastIndexOf('/')));
   const local = new Map<string,string>();
   for (const [path, text] of files) {
@@ -86,6 +91,10 @@ export function compile(source: string, files: ReadonlyMap<string,string> = new 
   const library = expression !== undefined ? undefined : isLibrary ? selected :
     !source.trim() ? ['/lib.mbr','/lib.ember'].find(p=>local.has(p)) : undefined;
   const input = [library && !isLibrary ? local.get(library)! : source,Object.fromEntries(local)];
+  return {input, library, root};
+}
+
+function compileInput(input: unknown[], library: string | undefined, root: string, entry: string, expression?: string): Build {
   const b = expression === undefined ? request<WireBuild>(Op.Compile,JSON.stringify(input),library?1:board?.base??0)
     : request<WireBuild>(Op.Inspect,JSON.stringify([...input,expression]));
   const types = inspectorTypes(b.types);

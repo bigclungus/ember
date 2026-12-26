@@ -38,6 +38,8 @@ const words = [
   'self',
   'heap',
   'panic',
+  'assert',
+  '@test',
 ];
 // Lex independently so docs still work in unfinished buffers and modules
 // which the current entry doesn't compile. Comments never enter ASM bodies.

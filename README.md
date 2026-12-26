@@ -531,6 +531,25 @@ Arrays and slices can yield a pointer to their exact element type. To reinterpre
 
 The implicit conversion from `*&N T` to `&T` still works where a slice is expected.
 
+### Unit tests
+
+Place `@test` before a named, parameterless function at file or module scope. Use a block body returning `()`. For example, put this beside your library code in `lib.mbr` or a module declared from it.
+
+```ember
+fn first<T>(items: &T): T = items[0]
+
+@test fn readsFirst() {
+  let values = [9, 0]
+  assert(first(values[..]) == 9, "expected the first element")
+}
+```
+
+Select the library entry in the IDE and open **Tests → Run tests**. Select a failure to jump to its source. From a terminal use `emberc --test lib.mbr`. The command returns a nonzero status on a compile error or a failed test. Applications can use the same command with `main.mbr`. The runner skips `main` and tests in imported dependencies. Ordinary builds omit test functions. Run the tests to check their bodies.
+
+Each test starts on a fresh EmberCPU with the same initial RAM and statics, independent of the debugger and without board devices. A panic, CPU fault, unexpected halt or exceeding one million instructions fails that test. The runner continues with the next test.
+
+`assert(condition, "message")` also works in ordinary code. It evaluates the `Bool` condition once and panics with the literal message if false. The result type is `()`.
+
 ### Heap and panics
 
 ```ember

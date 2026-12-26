@@ -1029,7 +1029,29 @@ impl Checker<'_> {
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
                     && name != "heap";
-                if unknown && name == "panic" && left.type_args.is_empty() {
+                if unknown && name == "assert" && left.type_args.is_empty() {
+                    if n.children.len() != 3 || self.b.nodes[z].kind != "String" {
+                        return Err(n
+                            .span
+                            .err("Use assert(condition, \"message\") with a string literal"));
+                    }
+                    self.require(y, scope, "Bool")?;
+                    let message = self.b.nodes[z].value.clone();
+                    self.a.panics.insert(
+                        id,
+                        if message.is_empty() {
+                            "Assertion failed".into()
+                        } else {
+                            message
+                        },
+                    );
+                    let s = self.b.types.slice("Char");
+                    self.a.types.insert(z, s.clone());
+                    self.a
+                        .types
+                        .insert(x, self.b.types.signature(vec!["Bool".into(), s], "()"));
+                    result = "()".into()
+                } else if unknown && name == "panic" && left.type_args.is_empty() {
                     if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
                         return Err(n
                             .span

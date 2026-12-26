@@ -6,8 +6,9 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: emberc [--target-memory SIZE] [--target-stack SIZE] [--check | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
+const USAGE: &str = "Usage: emberc [--target-memory SIZE] [--target-stack SIZE] [--check | --test | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
 Use lib.mbr or lib.ember to check a library without an entry point.
+Use --test to run local @test functions on isolated CPUs.
 Default output is FILE.bin. Use -o - for stdout.
 Absolute Ember include paths start in the entry file's directory.";
 
@@ -37,6 +38,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(|s| s.into_string().ok())
                     .ok_or(USAGE)?
             }
+            Some("--test") => emit = "test".into(),
             Some("--check") => emit = "check".into(),
             Some("-o") => output = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some(s) if s.starts_with('-') => {
@@ -47,8 +49,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let entry = entry.ok_or(USAGE)?;
-    if !matches!(emit.as_str(), "check" | "bin" | "asm" | "json")
-        || emit == "check" && output.is_some()
+    if !matches!(emit.as_str(), "check" | "test" | "bin" | "asm" | "json")
+        || matches!(emit.as_str(), "check" | "test") && output.is_some()
     {
         return Err(USAGE.into());
     }
@@ -62,7 +64,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if library && emit == "bin" && output.is_none() {
         emit = "check".into();
     }
-    if library && !matches!(emit.as_str(), "check" | "json") {
+    if library && !matches!(emit.as_str(), "check" | "test" | "json") {
         return Err(
             "A library supports --check or --emit json. Compile main.mbr to produce an executable"
                 .into(),
@@ -75,6 +77,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         fs::read_to_string(path).ok()
     };
+    if emit == "test" {
+        let report = ember_compiler::run_tests(&src, read, library, target);
+        let location = |e: &ember_compiler::Diagnostic| {
+            let file = match e.file.as_deref() {
+                None | Some("/main") => entry.clone(),
+                Some("/lib.mbr") if library => entry.clone(),
+                Some(name) => root.join(name.trim_start_matches('/')),
+            };
+            format!("{}:{}:{}", file.display(), e.at.line, e.at.col)
+        };
+        for e in &report.diagnostics {
+            eprintln!("{}: {}", location(e), e.reason);
+        }
+        if !report.diagnostics.is_empty() {
+            return Err("Could not compile tests".into());
+        }
+        let mut failed = 0;
+        for case in &report.cases {
+            if let Some(e) = &case.failure {
+                failed += 1;
+                println!("FAIL {} at {}: {}", case.name, location(e), e.reason);
+            } else {
+                println!("PASS {}", case.name);
+            }
+        }
+        println!("{} passed, {} failed", report.cases.len() - failed, failed);
+        if failed != 0 {
+            return Err("Test run failed".into());
+        }
+        return Ok(());
+    }
     let b = if library {
         ember_compiler::check_library(&src, read)
     } else {

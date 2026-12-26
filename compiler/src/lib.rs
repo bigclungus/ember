@@ -10,10 +10,12 @@ mod inline;
 mod modules;
 mod parse;
 mod source;
+mod testing;
 mod types;
 pub use check::*;
 pub use parse::upgrade;
 pub use source::{KEYWORDS, Origin, TOKEN_PATTERN, lex, parse_size, valid_path};
+pub use testing::{TestCase, TestReport, run_tests};
 pub use types::*;
 pub type Id = usize;
 pub type Result<T> = std::result::Result<T, Diagnostic>;
@@ -140,6 +142,8 @@ pub struct Build {
     #[serde(skip)]
     pub(crate) library: bool,
     #[serde(skip)]
+    tests: Option<Vec<String>>,
+    #[serde(skip)]
     pub(crate) repos: Map<String, Map<String, String>>,
     pub source: String,
     pub origins: Vec<Origin>,
@@ -255,19 +259,35 @@ pub fn compile_board(source: &str, read: impl FnMut(&str) -> Option<String>, bas
 
 fn build(
     source: &str,
-    mut read: impl FnMut(&str) -> Option<String>,
+    read: impl FnMut(&str) -> Option<String>,
     expression: Option<&str>,
     library: bool,
     target: Target,
     io_base: Option<u32>,
 ) -> Build {
+    build_mode(
+        source,
+        read,
+        expression,
+        Build {
+            io_base,
+            library,
+            target,
+            ..Default::default()
+        },
+    )
+}
+
+fn build_mode(
+    source: &str,
+    mut read: impl FnMut(&str) -> Option<String>,
+    expression: Option<&str>,
+    options: Build,
+) -> Build {
     let mut b = Build {
-        io_base,
-        library,
-        target,
         source: source.into(),
         nodes: vec![Node::default()],
-        ..Default::default()
+        ..options
     };
     if let Err(e) = pipeline(&mut b, &mut read, expression) {
         b.report(e);
@@ -319,7 +339,17 @@ fn pipeline(
     let mut a = check::analyze(b, root)?;
     a.standalone = inline::validate(b, &a)?;
     b.analysis = Some(a);
-    if b.library {
+    if let Some(tests) = &b.tests {
+        if tests.is_empty() {
+            return Ok(());
+        }
+        for name in tests {
+            let node = &b.nodes[b.analysis.as_ref().unwrap().functions[name].node];
+            if !matches!(node.declared.as_str(), "()" | "!") {
+                return Err(node.span.err("A test must return ()"));
+            }
+        }
+    } else if b.library {
         return Ok(());
     }
     let assembly = generate::generate(b)?;

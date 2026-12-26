@@ -30,7 +30,7 @@ const wasm = instance.exports as WebAssembly.Exports & {
   response_size(): number;
 };
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath, Inspect }
+export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath, Inspect, Test }
 
 export function request<T>(op: Op, text = '', arg = 0): T {
   const bytes = encoder.encode(text);

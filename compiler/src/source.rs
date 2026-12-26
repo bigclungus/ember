@@ -283,7 +283,8 @@ impl FileScope {
                 matches!(n.kind, "end" | "include" | "repo" | "memory" | "stack")
                     || matches!(
                         n.text.as_str(),
-                        "fn" | "inline"
+                        "@" | "fn"
+                            | "inline"
                             | "infix"
                             | "asm"
                             | "impl"

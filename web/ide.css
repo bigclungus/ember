@@ -528,6 +528,19 @@ details[open] > summary:before {
 #points .codicon {
   color: #ff878f !important;
 }
+.test-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  position: sticky;
+  top: 0;
+  background: var(--panel, #151b27);
+  z-index: 1;
+}
+#run-tests { flex-shrink: 0; }
+#test-results .item span { white-space: normal; overflow-wrap: anywhere; }
+#test-results .item,
 #problems .item {
   white-space: normal;
   text-align: left;
