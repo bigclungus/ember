@@ -138,7 +138,8 @@ export function mountDevices(container: HTMLElement, cpu: Cpu, devices: Device[]
 }
 
 import {board,kinds,checkLayout} from './board.js';
-export function loadImage(cpu: Cpu, assembled: Program, build?: Build) {
+export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConfig = board) {
+  const board = boardConfig;
   const { words } = assembled;
   if(board)checkLayout(board,assembled.memoryBytes,assembled.stackEnabled?assembled.stackBytes:0,words.length*4,!!assembled.devices.length);
   if (!cpu.configure(assembled.memoryBytes, assembled.stackBytes)) throw Error("Invalid target memory layout.");

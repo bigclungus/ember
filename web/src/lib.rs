@@ -10,6 +10,7 @@ struct Session {
     length: usize,
     input_staging: Option<u8>,
     writes: Vec<Word>,
+    retired: bool,
     // Stack position before each committed call or interrupt. Local pushes
     // and the push/ret trampoline for indirect calls leave these intact.
     caller_sp: Vec<Word>,
@@ -35,6 +36,7 @@ impl Session {
 
     // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 12 = halted.
     fn step(&mut self) -> u32 {
+        self.retired = false;
         if self.cpu.halted { return 12; }
         if self.cpu.pc & 3 != 0 { return 13; }
         if self.cpu.pc as usize >= self.length { return 0; }
@@ -80,6 +82,7 @@ impl Session {
                     self.caller_sp.pop();
                 }
                 self.cpu = next;
+                self.retired = true;
                 if self.cpu.halted { 12 } else { 1 }
             }
             Err(error) => error_code(error),
@@ -127,6 +130,28 @@ pub extern "C" fn enable_stack() -> u32 {
 pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borrow_mut().append(word))) }
 #[unsafe(no_mangle)]
 pub extern "C" fn step() -> u32 { SESSION.with(|s| s.borrow_mut().step()) }
+#[unsafe(no_mangle)]
+pub extern "C" fn retired() -> u32 { SESSION.with_borrow(|s| s.retired as u32) }
+#[unsafe(no_mangle)]
+pub extern "C" fn board_lines(irq: Word, waiting: Word) {
+    SESSION.with_borrow_mut(|s| if let Some(b) = s.cpu.memory.board.as_mut() {
+        b.external_irq = irq.try_into().ok();
+        b.waiting = waiting != 0;
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn board_share(start: Word, len: Word) -> u32 {
+    SESSION.with_borrow_mut(|s| s.cpu.memory.board.as_mut().is_some_and(|b| b.share(start, len)) as u32)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn dma_write(address: Word, value: Word) -> u32 {
+    SESSION.with_borrow_mut(|s| {
+        if s.cpu.memory.board.as_ref().is_none_or(|b| b.contains(address))
+            || s.cpu.memory.write_ram(address, value).is_err() { return 0; }
+        // The debugger receives the entire DMA bank in its frame snapshot.
+        1
+    })
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn call_depth() -> u32 { SESSION.with(|s| s.borrow().caller_sp.len() as u32) }
 #[unsafe(no_mangle)]

@@ -9,8 +9,9 @@ async function load() {
   return response.arrayBuffer();
 }
 
+export const disconnected = {board:{transfer:()=>-1}};
 async function instantiate() {
-  try { return await WebAssembly.instantiate(await load()); }
+  try { return await WebAssembly.instantiate(await load(),disconnected); }
   catch (error) {
     if (typeof document !== 'undefined') {
       for (const id of ['status','asm-status','compiler-status']) {

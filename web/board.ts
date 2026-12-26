@@ -8,7 +8,27 @@ export interface Part {
   x: number;
   y: number;
 }
+export interface Connection {
+  source: string;
+  base: number;
+  bytes: number;
+  irq: number;
+  ports: Record<string, string>;
+}
+export interface Bank {
+  name: string;
+  // null for local memory. System banks alias CPU RAM below the I/O window.
+  base: number | null;
+  system: boolean;
+  bytes: number;
+  latency: number;
+  lanes: number;
+  interval: number;
+  policy: 'round-robin' | 'priority';
+}
 export interface Board {
+  nodes?: Connection[];
+  banks?: Bank[];
   version: 1;
   base: number;
   hz: number;
@@ -50,7 +70,7 @@ function between(n: number, a: number, b: number) {
 export function validate(b: Board) {
   if (!b || b.version !== 1 || !Array.isArray(b.parts) || b.parts.length > 32)
     throw Error('Expected a version 1 board with up to 32 devices.');
-  if (!between(b.hz, 1, 10000000)) throw Error('Board frequency must be 1 through 10,000,000 Hz.');
+  if (!between(b.hz, 1, 100000000)) throw Error('Board frequency must be 1 through 100,000,000 Hz.');
   if (!between(b.base, 4, 1048572) || b.base % 4)
     throw Error('I/O start must be a positive, word-aligned byte address.');
   const lines = new Set<number>();
@@ -75,6 +95,60 @@ export function validate(b: Board) {
       lines.add(p.irq);
     }
   }
+  const nodes = b.nodes ?? [],
+    banks = b.banks ?? [];
+  if (!Array.isArray(nodes) || !Array.isArray(banks) || nodes.length > 32 || banks.length > 16)
+    throw Error('Up to 32 SDK devices and 16 memory banks per board.');
+  const ranges = b.parts.map((p) => ({ base: p.base, bytes: size(p) }));
+  const names = new Set<string>();
+  const shared: { start: number; end: number }[] = [];
+  for (const m of banks) {
+    if (
+      typeof m.name !== 'string' ||
+      typeof m.system !== 'boolean' ||
+      !/^[a-zA-Z]\w*$/.test(m.name) ||
+      names.has(m.name)
+    )
+      throw Error('Use unique memory bank names.');
+    names.add(m.name);
+    if (
+      !between(m.latency, 1, 1000000) ||
+      !between(m.lanes, 1, 2) ||
+      !between(m.interval, 1, 1000000) ||
+      !['round-robin', 'priority'].includes(m.policy) ||
+      !between(m.bytes, 4, 1048576) ||
+      m.bytes % 4
+    )
+      throw Error('Invalid memory timing or byte size for ' + m.name);
+    if (m.system) {
+      if (m.base === null || !between(m.base, 0, b.base - m.bytes) || m.base % 4)
+        throw Error('Shared RAM must be word aligned below I/O start.');
+      const start = m.base,
+        end = start + m.bytes;
+      if (shared.some((r) => start < r.end && r.start < end)) throw Error('Overlapping shared RAM windows.');
+      shared.push({ start, end });
+    } else if (m.base !== null) ranges.push({ base: m.base, bytes: m.bytes });
+  }
+  for (const n of nodes) {
+    if (
+      typeof n.source !== 'string' ||
+      (n.source !== 'Text720' && !/^\/[^\\]*\.ts$/i.test(n.source)) ||
+      !n.ports ||
+      typeof n.ports !== 'object' ||
+      Object.values(n.ports).some((v) => !names.has(v))
+    )
+      throw Error('Check peripheral paths and connect ports to existing banks.');
+    if (!between(n.irq, 0, 256) || lines.has(n.irq)) throw Error('Check SDK interrupt wiring.');
+    if (n.irq < 256) lines.add(n.irq);
+    ranges.push(n);
+  }
+  end = b.base;
+  for (const { base, bytes } of ranges.sort((a, b) => a.base - b.base)) {
+    if (!between(base, b.base, 1048572) || base % 4 || !between(bytes, 4, 1048576 - base) || bytes % 4)
+      throw Error('Use word-aligned addresses and sizes within the I/O window.');
+    if (base < end) throw Error('Overlapping board windows at ' + hex(base));
+    end = base + bytes;
+  }
   return b;
 }
 function restore() {
@@ -94,7 +168,12 @@ export function selectBoard(next?: Board) {
 export function checkLayout(b: Board, top: number, stack: number, bytes: number, legacy: boolean) {
   if (legacy) throw Error('Board active. Remove @io declarations or choose Source devices in Hardware.');
   if (bytes > b.base) throw Error('The program overlaps board I/O at ' + hex(b.base) + '.');
-  if (b.base >= top - stack || b.parts.some((p) => p.base + size(p) > top - stack))
+  if (
+    b.base >= top - stack ||
+    b.parts.some((p) => p.base + size(p) > top - stack) ||
+    b.nodes?.some((n) => n.base + n.bytes > top - stack) ||
+    b.banks?.some((m) => m.base !== null && m.base + m.bytes > top - stack)
+  )
     throw Error(
       'Board I/O exceeds available memory or overlaps the stack. Check Hardware and memory settings.',
     );

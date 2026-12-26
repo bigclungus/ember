@@ -551,6 +551,35 @@ The default board reserves the area from `0xE0000` up to the stack (or the end o
 
 Timers follow virtual time, one tick of the board clock per CPU step, including interrupt entry. Pausing freezes that clock. The starter runs at 50,000 virtual steps per second with a 1,000 Hz timer. Host speed and browser scheduling affect how fast the simulation runs. The RTC samples wall time separately.
 
+### TypeScript peripheral SDK
+
+**Hardware → Run 720p demo** creates a fresh assembly file and selects a 27 MHz virtual board. The CPU fills a back page, requests a flip and continues working. Register B counts work and C counts handled interrupts. Expand the canvas or open the live register and memory views. Debugger reads use snapshots and never fire device reads.
+
+**Hardware → Board → New counter.ts** adds a workspace example. Reopen Hardware, choose the file, press **Connect**, configure its window and press **Apply**. Select an Ember or assembly program without source devices and run or debug it. Leave IRQ blank for polling. Open **SDK types** to save the definitions as `sdk.ts` for an external TypeScript editor. The IDE transpiles individual modules on load and reports syntax errors. Only explicitly connected, approved files run. Trust them as site code with network and storage access. A worker separates execution from the UI and provides no security sandbox.
+
+- Export one `definePeripheral` as default and import its helpers from `./sdk`. Register offsets are byte offsets. Use `rw32`, `ro32`, `wo32` or `w1c32` with offset and optional reset value. A single level IRQ per instance uses `irqLine()` and the boolean returned by `comb`.
+- Return cloneable state from `initial`. Keep `comb` pure. It may override register reads and drive IRQ. `risingEdge` receives the previous state and registers plus writable copies `next` and `nextRegs`. Automatic register writes and write-one-to-clear masks already apply to the copies. Respond to `read`, `write`, canvas `input` (Y high 16, X low 16), or check `edges.has(name)` for a named `clock(hz)`. Coincident clocks commit together. Device logic runs only on events.
+- Add a bank and wire the named `ramPort(16, minimumBytes)` or `ramPort(32, minimumBytes)` to it. `port.read(byteOffset, beatCount)` and `port.write(byteOffset, valueOrUint32Array)` enqueue DMA bursts. Each element represents one native beat. Collect completion with `port.take()` before the next request. It returns undefined while busy, then one Uint32Array. Use a separate port for each concurrent operation.
+- Private memory has no CPU window. Mapped memory such as VRAM uses word accesses above I/O start. Shared memory aliases a guest RAM range below I/O start. The guest owns buffer allocation. CPU data transfers compete with DMA. Instruction fetches, stack operations and IRQ vector reads use internal RAM. One or two lanes grant one beat each per interval. Arbitration rotates per grant or gives fixed priority to the CPU, then devices in wiring order. Reads completing together see old data before writes commit in grant order. CPU memory requests resume on the cycle after the response. Wait states and hardware interrupt entry consume cycles without retiring instructions.
+- `render(ctx, snapshot)` runs in a separate worker with copies of state, register values and attached memory. Repaint the whole canvas. Keep simulation state out of module globals. Presentation may skip snapshots. Virtual clocks do not depend on browser frame rate. Host throughput limits wall-clock speed.
+
+**Ember bindings** in the running board downloads `hardware.mbr`. Include it once with `@!include(/hardware.mbr)` alongside the entry file. The generated `std::mmio::read32` and `write32` use existing inline assembly for one explicit word transfer per call. If your project defines `std`, merge the mmio module into that namespace. The generated `device0`, `device1` and subsequent modules follow SDK device order. For example, `device0::write_page(1)` queues a flip on Text720. Re-export after changing the map.
+
+### Text720 register map
+
+The preset uses 80 × 45 cells with 8 × 8 ASCII glyphs doubled to 1280 × 720. Two 7200-byte pages start at 0xE1000. Pack two cells per word, earlier cell low. Cell bits 0 through 7 select the glyph, 8 through 11 the foreground and 12 through 15 the background. The color table holds 16 RGB888 words. The model groups a 60 Hz frame into 24 active intervals and one blank interval. It fetches the selected page in a burst during blanking. An incomplete fetch holds the last image. This approximates scanout for driver development.
+
+| Byte offset from 0xE0000 | Meaning |
+| --- | --- |
+| 0 | Bit 0 enables display, bit 1 enables cursor |
+| 4 | Read bits 0 blank, 1 flip queued, 2 active page, 3 fetch missed |
+| 8 | Cursor cell index, row first |
+| 12 | Write 0 or 1 to queue a page for the next blank |
+| 16 | Bit 0 enables vblank IRQ (line 1 on preset) |
+| 20 | Bit 0 pending, write 1 to acknowledge |
+| 24 | Vblank count |
+| 64 through 124 | Palette entries 0 through 15 |
+
 ### Keyboard driver
 
 Read DATA once per event. Bits 0 through 7 contain a USB keyboard usage ID. A through Z are 4 through 29, 1 through 0 are 30 through 39, Enter is 40, Backspace 42, Tab 43, Space 44 and right, left, down, up are 79 through 82. Bit 8 marks release. Bits 9 through 13 mark Shift, Ctrl, Alt, Meta and repeat. The keyboard keeps its interrupt pending while the queue has data. The browser supplies physical key codes where available. Software keyboards synthesize press and release for a limited set of text input.

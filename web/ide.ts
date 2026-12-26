@@ -33,7 +33,11 @@ const $ = (id: string) => document.getElementById(id)!;
 const btn = (id: string) => $(id) as HTMLButtonElement;
 const input = (id: string) => $(id) as HTMLInputElement;
 const dialog = (id: string) => $(id) as HTMLDialogElement;
-const cpu = cpuExports(instance);
+import { BoardSession } from './board-session.js';
+const localCpu = cpuExports(instance);
+let cpu = localCpu;
+let simulation: BoardSession | undefined;
+const isPeripheral = (p:string) => /\.ts$/i.test(p);
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
   const el = document.createElement(tag);
   el.className = cls;
@@ -92,6 +96,11 @@ const m = await new Promise<typeof M>((resolve, reject) =>
   $('loading').textContent = 'Monaco failed to load. Reload the page to retry.';
   throw e;
 });
+m.languages.register({id:'peripheral-ts'});
+m.languages.setMonarchTokensProvider('peripheral-ts',{tokenizer:{root:[
+  [/\/\/.*/, 'comment'], [/'[^']*'|"[^"]*"/,'string'], [/\b(?:const|let|function|export|import|default|return|if|else|from|type|interface|new)\b/,'keyword'],
+  [/\b(?:definePeripheral|clock|irqLine|ramPort|rw32|ro32|wo32|w1c32)\b/,'type'],[/\b(?:0x[0-9a-fA-F]+|\d+)\b/,'number']
+]}});
 const generated = ':generated';
 const files = new Map<string, Model>(),
   views = new Map<string, M.editor.ICodeEditorViewState>();
@@ -157,7 +166,7 @@ function modelFor(path: string, text: string) {
     scheme: 'ember',
     path: writable(path) ? path : '/.virtual/' + encodeURIComponent(path),
   });
-  const model = m.editor.createModel(text, asmFile(path) ? 'emberasm' : 'ember', uri);
+  const model = m.editor.createModel(text, isPeripheral(path)?'peripheral-ts':asmFile(path) ? 'emberasm' : 'ember', uri);
   model.updateOptions({ tabSize: 2, insertSpaces: true });
   files.set(path, model);
   if (writable(path))
@@ -552,7 +561,7 @@ function drawFiles() {
   tree.scrollTop = scroll;
   $('path').textContent =
     display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '');
-  $('language').textContent = asmFile(active) ? 'EmberASM' : 'Ember';
+  $('language').textContent = isPeripheral(active)?'TypeScript':asmFile(active) ? 'EmberASM' : 'Ember';
   $('copyasm').hidden = active !== generated;
   $('addresses').hidden = !asmFile(active);
   $('source-link').hidden = isAsm(active);
@@ -585,7 +594,7 @@ function newPath(message: string, suggestion: string) {
   if (!raw) return;
   const path = raw.startsWith('/') ? raw : '/' + raw;
   if (!validPath(path) || !supported(path))
-    throw Error('Use a project path ending in .mbr, .ember, .asm, .emberasm or .s');
+    throw Error('Use a project path ending in .mbr, .ember, .ts, .asm, .emberasm or .s');
   if (files.has(path)) throw Error('A file with that name already exists.');
   return path;
 }
@@ -615,7 +624,7 @@ on('rename', () => {
     text = content(files.get(old)!);
   if (bp.has(old)) bp.set(path, bp.get(old)!);
   discard(old);
-  if (entry === old) entry = isAsm(path) ? primary() : path;
+  if (entry === old) entry = isAsm(path)||isPeripheral(path) ? primary() : path;
   add(path, text);
 });
 on('delete', () => {
@@ -760,7 +769,7 @@ on('quick', () =>
 on('target', () =>
   choose('Select entry file', (q) =>
     [...files.keys()]
-      .filter((p) => writable(p) && p.toLowerCase().includes(q))
+      .filter((p) => writable(p) && !isPeripheral(p) && p.toLowerCase().includes(q))
       .map((p) => ({
         label: display(p),
         run: () => {
@@ -802,7 +811,7 @@ for (const d of document.querySelectorAll('dialog'))
 type Image = { path: string; build?: Build; program: Program; addresses: LineAddresses };
 function project() {
   const sources = new Map(library.files);
-  for (const [p, v] of files) if (writable(p) && p !== entry && !isAsm(p)) sources.set(p, v.getValue());
+  for (const [p, v] of files) if (writable(p) && p !== entry && !isAsm(p) && !isPeripheral(p)) sources.set(p, v.getValue());
   return { entry, main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
 }
 let loadingLibrary = false;
@@ -1020,7 +1029,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     if (!n && !loading) problems.append(element('div', 'muted', 'No problems in the current build.'));
     for (const [p, model] of files) m.editor.setModelMarkers(model, 'ember', markers.get(p) ?? []);
     const sources = new Map([...files].filter(([p, model]) =>
-      (p !== generated || active === generated) && !stdIndex.has(model),
+      (p !== generated || active === generated) && !stdIndex.has(model) && !isPeripheral(p),
     ));
     index = projectSymbols(sources, entry, checked).concat(...stdIndex.values());
     drawFiles();
@@ -1154,6 +1163,7 @@ function updateStops() {
       visited.add(key);
     }
   }
+  simulation?.breakpoints(stops);
 }
 function toggle(path: string, line: number) {
   const lines = new Set(bp.get(path));
@@ -1296,6 +1306,9 @@ function refresh() {
   controls();
 }
 function stop() {
+  simulation?.close();
+  simulation=undefined;
+  cpu=localCpu;
   silence();
   tick++;
   session = undefined;
@@ -1328,10 +1341,11 @@ function resume(mode?: StepMode | 'instruction', first = false) {
   controls();
   execution.clear();
   status('Running');
+  if(simulation){simulation.resume(stops,first,mode);return;}
   const token = ++tick;
   function batch() {
     if (token !== tick) return;
-    const batchSize=board?Math.min(8192,Math.max(1,Math.floor(board.hz/60))):2048;
+    const batchSize=2048;
     for (let i = 0; i < batchSize; i++) {
       const at = cpu.pc() >>> 0;
       if (stops.has(at) && (first || steps > start)) return pause('Breakpoint');
@@ -1349,7 +1363,7 @@ function resume(mode?: StepMode | 'instruction', first = false) {
       }
     }
     refresh();
-    window.setTimeout(batch, board?1000*batchSize/board.hz:12);
+    window.setTimeout(batch,12);
   }
   batch();
 }
@@ -1365,6 +1379,20 @@ function start(run: boolean, reset = false) {
   stop();
   try {
     loadImage(cpu, s.program, s.build);
+    if(board){
+      simulation=new BoardSession(cpu,board,s.program,s.build,p=>files.get(p)?.getValue(),f=>{
+        steps=f.instructions;
+        if(!f.reason){refresh();return;}
+        simulation?.paused();
+        if(f.code===undefined)return pause(f.reason);
+        finished=true;
+        const code=f.code,limit=s.program.words.length*4;
+        const reason=code===12&&!s.build?.faults.has(cpu.pc())?'Program halted':
+          instructionStatus(code,cpu,limit,s.build);
+        pause(reason,code>1&&(code!==12||!!s.build?.faults.has(cpu.pc())));
+      },message=>{stop();status('Board error',true);log(message,'bad');pane('output');notify(message);});
+      cpu=simulation.cpu;
+    }
   } catch (e) {
     error(e);
     return;
@@ -1386,7 +1414,7 @@ function start(run: boolean, reset = false) {
     resume(undefined, true);
     if (
       compact.matches &&
-      (s.program.devices.length || board?.parts.length) &&
+      (s.program.devices.length || board?.parts.length || board?.nodes?.length) &&
       (running || (finished && !$('status').classList.contains('bad')))
     ) {
       $('inspector').hidden = false;
@@ -1397,12 +1425,12 @@ function start(run: boolean, reset = false) {
 hardware($('hardware'),demo=>{
   invalidate();
   if(demo){
-    let path='/keyboard.asm',i=1;
-    while(files.has(path))path='/keyboard-'+(++i)+'.asm';
+    const path=availablePath(files,board?.nodes?.length?'/text720.asm':'/keyboard.asm');
     add(path,demo);
     start(true);
   }else check(true);
-});
+},()=>[...files.keys()].filter(p=>writable(p)&&isPeripheral(p)),
+  text=>add(availablePath(files,'/counter.ts'),text));
 on('run', () => start(true));
 on('debug', () => start(false));
 on('reset', () => start(false, true));
@@ -1411,7 +1439,7 @@ on('stop', () => {
   status('Stopped');
   log('Session stopped');
 });
-on('pause', () => pause('Paused'));
+on('pause', () => simulation?simulation.pause():pause('Paused'));
 on('continue', () => resume());
 for (const id of ['over', 'into', 'out', 'step'] as const)
   on(id, () => resume(id === 'step' ? 'instruction' : id));

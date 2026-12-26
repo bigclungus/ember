@@ -1,7 +1,7 @@
 import { readSetting } from './program-storage.js';
 
 export const isAsm = (p: string) => /\.(asm|emberasm|s)$/i.test(p);
-export const supported = (p: string) => isAsm(p) || /\.(ember|mbr)$/i.test(p);
+export const supported = (p: string) => isAsm(p) || /\.(ember|mbr|ts)$/i.test(p);
 export const storageKey = 'ember.ide.project.v1';
 export type Project = {
   entry?: string;

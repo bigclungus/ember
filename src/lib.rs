@@ -63,7 +63,11 @@ impl Memory {
         if self.mmio(a) {return self.board.as_ref().unwrap().peek(a)}
         self.read(a)
     }
+    fn shared(&self, address: Word) -> bool {
+        self.board.as_ref().is_some_and(|b| b.shared(address))
+    }
     pub fn load(&mut self,a:Word)->Result<Word,MemoryAccessError>{
+        if self.shared(a) { return Board::external(a, 0, 0); }
         if self.mmio(a) {return self.board.as_mut().unwrap().read(a)}
         self.read(a)
     }
@@ -142,6 +146,12 @@ impl Memory {
 
     pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         if self.mmio(address) { return self.board.as_mut().unwrap().write(address,value); }
+        if self.shared(address) { return Board::external(address, 1, value).map(|_| ()); }
+        self.write_ram(address, value)
+    }
+
+    // Physical RAM port for the bus arbiter. Bypass CPU-side wait states.
+    pub fn write_ram(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let (chunk, offset) = self.aligned_ram(address)?;
         self.set_word(chunk, offset, value);
         Ok(())
@@ -162,6 +172,7 @@ impl Memory {
 
     /// Read as an instruction, consuming text input in this memory state only.
     pub fn read_byte_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
+        if self.shared(address) { return Board::external(address, 2, 0); }
         let value = self.read_byte(address)?;
         if value != 0 && self.device(address) == Some(Device::TextIn) {
             *self.text.get_mut(&address).unwrap() = None;
@@ -171,6 +182,7 @@ impl Memory {
 
     pub fn write_byte(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let value = value & 255;
+        if self.shared(address) { return Board::external(address, 3, value).map(|_| ()); }
         let (chunk, offset) = self.location(address)?;
         match self.devices.get_mut(&address) {
             Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }

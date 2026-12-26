@@ -13,7 +13,12 @@ sed -i "s|from 'marked'|from './marked.js'|" build/web/chat-markdown.js
 mkdir -p dist
 rm -f dist/{ide.html,app.js,studio.js,syntax.js,style.css}
 cp node_modules/marked/LICENSE dist/marked-license.txt
-modules=(board.js hardware.js peripherals.js chat-markdown.js marked.js ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js language.js compiler.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
+cp web/sdk.ts dist/sdk.txt
+cp node_modules/typescript/LICENSE.txt dist/typescript-license.txt
+cp node_modules/typescript/lib/typescript.js build/web/sdk-typescript.js
+printf '\nexport default ts;\n' >>build/web/sdk-typescript.js
+cp build/web/sdk-typescript.js dist/
+modules=(sdk.js sdk-loader.js bus.js machine.js text720.js board-render.js board-session.js board-worker.js board.js hardware.js peripherals.js chat-markdown.js marked.js ide-chat.js ide-relay.js ide-check.js runtime.js ide.js ide-files.js ide-language.js github.js value.js types.js toolchain.js analysis.js language.js compiler.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
 cp deploy/start deploy/app-index.json build/deploy/server.mjs web/{index.html,ide.css,hardware.css} "${modules[@]/#/build/web/}" dist/
 # Local Monaco AMD distribution. Only the editor, worker and font are used.
 mkdir -p dist/vs

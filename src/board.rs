@@ -61,6 +61,9 @@ pub struct Board {
     ticks: u64,
     wall: u64,
     ports: Arc<Vec<Port>>,
+    pub external_irq: Option<u8>,
+    pub waiting: bool,
+    shared: Arc<Vec<std::ops::Range<Word>>>,
 }
 
 fn halves(n: u64, off: Word) -> Word {
@@ -75,7 +78,7 @@ fn count(ticks: u64, hz: Word, cpu: Word) -> u64 {
 }
 impl Board {
     pub fn new(start: Word, end: Word, hz: Word, wall: u64) -> Option<Self> {
-        if start >= end || start % 4 != 0 || !(1..=10_000_000).contains(&hz) {
+        if start >= end || start % 4 != 0 || !(1..=100_000_000).contains(&hz) {
             return None;
         }
         Some(Self {
@@ -85,7 +88,22 @@ impl Board {
             ticks: 0,
             wall,
             ports: Default::default(),
+            external_irq: None,
+            waiting: false,
+            shared: Default::default(),
         })
+    }
+    pub fn share(&mut self, start: Word, len: Word) -> bool {
+        let Some(end) = start.checked_add(len) else { return false };
+        if start % 4 != 0 || len % 4 != 0 || len == 0 || end > self.start
+            || self.shared.iter().any(|r| r.start < end && start < r.end) {
+            return false;
+        }
+        Arc::make_mut(&mut self.shared).push(start..end);
+        true
+    }
+    pub fn shared(&self, address: Word) -> bool {
+        self.shared.iter().any(|r| r.contains(&address))
     }
     pub fn contains(&self, a: Word) -> bool {
         (self.start..self.end).contains(&a)
@@ -180,6 +198,7 @@ impl Board {
         true
     }
     pub fn pending(&self) -> Option<u8> {
+        if self.waiting { return None; }
         self.ports
             .iter()
             .filter_map(|p| {
@@ -202,6 +221,7 @@ impl Board {
                 };
                 active.then_some(line)
             })
+            .chain(self.external_irq)
             .min()
     }
     pub fn input(&mut self, base: Word, value: Word) -> bool {
@@ -327,8 +347,23 @@ impl Board {
             }
         })
     }
+    // Aligned MMIO holes and data transfers to explicitly shared RAM.
+    // Operations 0/1 are word read/write, 2/3 are byte read/write.
+    // A negative response leaves the instruction uncommitted (fault or wait).
+    pub(super) fn external(a: Word, write: Word, v: Word) -> Result<Word, MemoryAccessError> {
+        #[cfg(target_arch = "wasm32")]
+        if a % 4 == 0 || write >= 2 {
+            #[link(wasm_import_module = "board")]
+            unsafe extern "C" { fn transfer(a: Word, write: Word, v: Word) -> f64; }
+            // Synchronous scalar bus. The host never calls back into the CPU here.
+            let result = unsafe { transfer(a, write, v) };
+            if result >= 0.0 { return Ok(result as Word); }
+        }
+        let _ = (write, v);
+        Err(MemoryAccessError { address: a })
+    }
     pub fn read(&mut self, a: Word) -> Result<Word, MemoryAccessError> {
-        let i = self.index(a)?;
+        let Ok(i) = self.index(a) else { return Self::external(a, 0, 0) };
         if self.ports[i].base == a && matches!(self.ports[i].device, Keyboard { .. }) {
             if let Keyboard { fifo, .. } = &mut Arc::make_mut(&mut self.ports)[i].device {
                 return Ok(fifo.pop_front().unwrap_or(0));
@@ -337,7 +372,7 @@ impl Board {
         self.peek(a)
     }
     pub fn write(&mut self, a: Word, v: Word) -> Result<(), MemoryAccessError> {
-        let i = self.index(a)?;
+        let Ok(i) = self.index(a) else { return Self::external(a, 1, v).map(|_| ()) };
         let p = &mut Arc::make_mut(&mut self.ports)[i];
         let off = a - p.base;
         let bad = MemoryAccessError { address: a };

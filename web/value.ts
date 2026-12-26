@@ -1,6 +1,6 @@
 import { compile, stopReason, type Build } from './compiler.js';
 import { cpuExports, MEMORY_BYTES, type Cpu } from './cpu.js';
-import { cpuModule } from './toolchain.js';
+import { cpuModule, disconnected } from './toolchain.js';
 import { displayWord, type Ty } from './types.js';
 
 const faults: Record<number,string> = {
@@ -14,7 +14,7 @@ export function evaluate(main:string, files:Map<string,string>, expression:strin
   const build = compile(main,files,expression,entry);
   if (build.error) throw build.error;
   const result = build.analysis!.main.variables.find(v=>v.node.text==='<value>')!;
-  const cpu = cpuExports(new WebAssembly.Instance(cpuModule));
+  const cpu = cpuExports(new WebAssembly.Instance(cpuModule,disconnected));
   cpu.configure(build.program!.memoryBytes,build.program!.stackBytes);
   cpu.enable_stack();
   for (const w of build.program!.words) if (!cpu.append(w)) throw Error('Cannot load expression');

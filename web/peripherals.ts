@@ -159,7 +159,7 @@ export function mountBoard(
   const refresh: (() => void)[] = [() => cpu.board_clock(Math.floor(Date.now() / 1000))];
   container.replaceChildren();
   container.classList.add('hw-widgets');
-  if (!b.parts.length) container.textContent = 'Empty board. Add devices in Hardware.';
+  if (!b.parts.length && !b.nodes?.length) container.textContent = 'Empty board. Add devices in Hardware.';
   for (const p of b.parts) {
     const row = element('div', '', 'hw-widget');
     const address = hex(p.base) + (p.irq < 256 ? ' · IRQ ' + p.irq : '');

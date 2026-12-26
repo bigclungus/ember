@@ -311,3 +311,47 @@ dialog.hw button.hw-remove:not(.monaco-editor *) {
     min-width: 0;
   }
 }
+.hw h3 {
+  margin: 12px 0 8px;
+  font-size: 14px;
+}
+.hw a,
+.hw-widget summary {
+  color: #99c4fb;
+  cursor: pointer;
+}
+.hw-card .hw-actions + .hw-actions {
+  margin-top: 8px;
+}
+.hw-actions strong {
+  overflow-wrap: anywhere;
+}
+.hw-actions select {
+  max-width: 100%;
+}
+.hw-widget pre {
+  max-height: 18em;
+  overflow: auto;
+  font-size: 12px;
+}
+.hw-widget input {
+  width: 7rem;
+}
+.hw-widget canvas,
+.hw-large canvas {
+  image-rendering: pixelated;
+}
+dialog.hw-large {
+  margin: auto;
+  background: #101929;
+  width: min(95vw, 155dvh);
+  border: 1px solid #384a64;
+  padding: 10px;
+}
+.hw-large::backdrop {
+  background: #060810ce;
+}
+.hw-large canvas {
+  width: 100%;
+  display: block;
+}
