@@ -658,6 +658,31 @@ keyIRQ:
 ```
 
 
+### Shared interrupt handlers
+
+Multiple vector entries can point to the same function. Read `CAUSE` to tell which one fired. Bits 0 through 7 hold the vector number and bits 8 through 9 identify the source.
+
+| Context | CAUSE |
+| --- | --- |
+| Ordinary execution | `0` |
+| Board IRQ n | `0x100 + n` |
+| Software INT n | `0x200 + n` |
+| Source device with a direct handler | `0x300` (no vector) |
+
+For example, IRQ 1 produces `0x101` and `int 1` produces `0x201`. Both use the handler address at byte 8. This wrapper passes the full value in A to an ordinary Ember function named `dispatch(reason: Uint)`.
+
+```ember
+asm fn entry() {
+    @asm:push a, b, c, d, e, f
+    mov a, cause
+    call dispatch
+    @asm:pop f, e, d, c, b, a
+    iret
+}
+```
+
+Inside `dispatch`, check `reason >> 8` before using `reason & 255` as a vector index. A successful interrupt entry sets CAUSE. It stays constant across calls, even after the device is acknowledged. IRET and reset clear it. Interrupts still save only PC and S on the stack. CPU faults still stop execution.
+
 ### Software interrupts
 
 EmberASM reserves no table automatically. Put a jump at address zero, followed by vector words in order. Fill unused slots with zero. The CPU reads the word on every INT, so the table is writable like any other memory. It cannot distinguish a missing slot from program data that happens to be a valid address.
@@ -753,7 +778,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | Term | Meaning |
 | --- | --- |
 | Statement | One instruction, directive, or comment per line. Outside quotes, `;` starts a comment. Directives start with `@`, except the `#` address shorthand. Operands are comma-separated; mnemonics and register names are case insensitive. |
-| `reg` | `A`, `B`, `C`, `D`, `E`, `F`, `S`, `PC` or `SP`. All are readable and writable. |
+| `reg` | `A`, `B`, `C`, `D`, `E`, `F`, `S`, `PC` and `SP` are readable and writable. `CAUSE` is read-only. |
 | `number` | Unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hex digits are case insensitive. |
 | `expr` | Chain numbers, labels and ASCII character literals with `+` or `-` from left to right. For example, `end - start + 1`. The assembler checks the final result against its field size. |
 | `src` | Register or unsigned 20-bit immediate expression (0 to 1,048,575). Each instruction occupies one word. Larger constants can be stored with `@asm:data` and read from memory. |
@@ -784,7 +809,7 @@ Load a program and open **Debugger** beside **EmberASM** to see the registers an
 ## EmberCPU encoding
 
 Each instruction occupies one 32-bit word. The low byte selects the opcode.
-Register IDs 0 through 8 denote A, B, C, S, PC, SP, D, E and F in that order.
+Register IDs 0 through 9 denote A, B, C, S, PC, SP, D, E, F and CAUSE in that order. Instructions that would write CAUSE are invalid.
 Unused bits must be zero.
 
 | Form | Bits 8 to 11 | Bits 12 to 15 | Bits 16 to 31 |

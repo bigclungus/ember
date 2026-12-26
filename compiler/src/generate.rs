@@ -1298,6 +1298,9 @@ impl Generator<'_> {
             for args in sets {
                 if !branch(op) && !matches!(op, "PUSH" | "CMP" | "INT") && !args.is_empty() {
                     let dst = args[0].to_ascii_uppercase();
+                    if dst == "CAUSE" {
+                        return Err(n.span.err("CAUSE is read-only"));
+                    }
                     if dst == "PC" || !raw && matches!(dst.as_str(), "SP" | "F") {
                         return Err(n.span.err(format!("Cannot write {dst} in this asm body")));
                     }

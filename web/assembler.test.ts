@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assemble, type LineAddresses } from './assembler.js';
+import { assemble, disassemble, type LineAddresses } from './assembler.js';
 const parse = (source: string, addresses: LineAddresses = []) => assemble(source, addresses).words;
 
 test('numeric literals and address forms, with bounds', () => {
@@ -133,4 +133,13 @@ after: jmp first + 12
     'mov a, 1048576', 'mov a, [b + 20012312371289]', 'mov [sp - 32769], a',
     'mov a, [b + 32768]', 'mov a, [b +]', 'mov a, 0 - 1',
   ]) assert.throws(() => parse(bad), /Line/, bad);
+});
+
+test('CAUSE reads round trip, writes are rejected in every operand form', () => {
+  for (const line of ['MOV A, CAUSE', 'CMP CAUSE, 0', 'PUSH CAUSE', 'MOV [CAUSE], CAUSE', 'MOV BYTE [80], CAUSE']) {
+    assert.equal(disassemble(parse(line.toLowerCase())[0]), line.replace('BYTE', 'byte'));
+  }
+  for (const line of ['mov cause, 1', 'add cause, b', 'mov cause, [a]', 'mov cause, byte [80]', 'pop cause', '@asm:pop a, CAUSE']) {
+    assert.throws(() => parse(line), /CAUSE is read-only/);
+  }
 });

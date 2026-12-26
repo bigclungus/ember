@@ -163,7 +163,7 @@ fn extended_registers_encoding_and_pc_semantics() {
             .pc,
         0
     );
-    for word in [3 | (9 << 8), 3 | (10 << 12), 16 | (1 << 8), 18 | (9 << 8), 21 | (1 << 8)] {
+    for word in [3 | (9 << 8), 3 | (10 << 12), 16 | (1 << 8), 18 | (10 << 8), 21 | (1 << 8)] {
         assert!(EncodedInstruction::decode(word).is_err());
     }
 }

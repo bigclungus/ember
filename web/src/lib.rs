@@ -40,9 +40,10 @@ impl Session {
         if self.cpu.halted { return 12; }
         if self.cpu.pc & 3 != 0 { return 13; }
         if self.cpu.pc as usize >= self.length { return 0; }
+        let can_interrupt = !self.cpu.in_interrupt() && self.cpu.s & ember_cpu::INTERRUPT_FLAG != 0;
         if let Some(board)=&mut self.cpu.memory.board {
             board.tick();
-            if !self.cpu.in_interrupt && self.cpu.s & ember_cpu::INTERRUPT_FLAG != 0 {
+            if can_interrupt {
                 if let Some(n)=board.pending() {
                     if self.cpu.memory.read(4+4*n as u32).map_or(true,|addr|addr as usize>=self.length){return 14;}
                 }
@@ -103,6 +104,7 @@ fn error_code(error: InstructionExecutionError) -> u32 {
         InstructionExecutionError::NotInInterrupt => 11,
         InstructionExecutionError::InvalidVector(_) => 14,
         InstructionExecutionError::NestedInterrupt => 15,
+        InstructionExecutionError::ReadOnlyRegister => 2,
     }
 }
 
@@ -154,6 +156,8 @@ pub extern "C" fn dma_write(address: Word, value: Word) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn call_depth() -> u32 { SESSION.with(|s| s.borrow().caller_sp.len() as u32) }
+#[unsafe(no_mangle)]
+pub extern "C" fn register_cause() -> Word { SESSION.with(|s| s.borrow().cpu.cause) }
 #[unsafe(no_mangle)]
 pub extern "C" fn register_s() -> Word { SESSION.with(|s| s.borrow().cpu.s) }
 #[unsafe(no_mangle)]
@@ -382,7 +386,8 @@ mod tests {
         assert_eq!(encode_instruction(0, 0, 0, 0), 0);
         assert_eq!(encode_instruction(2, 0, 0x40_0000, 0), 0);
         assert_eq!(encode_instruction(3, 9, 0, 0), 0);
-        assert_eq!(encode_instruction(3, 0, 9, 0), 0);
+        assert_eq!(encode_instruction(3, 0, 9, 0), 3 | (9 << 12));
+        assert_eq!(encode_instruction(3, 0, 10, 0), 0);
         assert_eq!(encode_instruction(9, 0, MEMORY_BYTES as u32, 0), 0);
         let mut s = Session::default();
         assert!(s.append(0));

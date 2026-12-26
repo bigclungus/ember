@@ -13,6 +13,7 @@ pub enum Register {
     D = 6,
     E = 7,
     F = 8,
+    CAUSE = 9,
 }
 
 impl Register {
@@ -27,7 +28,11 @@ impl Register {
             Self::S => cpu.s,
             Self::PC => cpu.pc,
             Self::SP => cpu.sp,
+            Self::CAUSE => cpu.cause,
         }
+    }
+    fn check_writable(self) -> Result<(), InstructionExecutionError> {
+        if self == Self::CAUSE { Err(InstructionExecutionError::ReadOnlyRegister) } else { Ok(()) }
     }
     fn write(self, cpu: &mut Cpu, value: Word) {
         match self {
@@ -40,6 +45,7 @@ impl Register {
             Self::S => cpu.s = value,
             Self::PC => cpu.pc = value,
             Self::SP => cpu.sp = value,
+            Self::CAUSE => unreachable!("destinations are checked before execution"),
         }
     }
     fn from_bits(bits: Word) -> Result<Self, DecodeError> {
@@ -53,6 +59,7 @@ impl Register {
             6 => Ok(Self::D),
             7 => Ok(Self::E),
             8 => Ok(Self::F),
+            9 => Ok(Self::CAUSE),
             _ => Err(DecodeError::InvalidRegister),
         }
     }
@@ -108,6 +115,7 @@ impl Operation {
 
     // Both operand forms read the original registers, including S, SP and PC.
     fn apply(self, cpu: &Cpu, dst: Register, rhs: Word) -> Result<Cpu, InstructionExecutionError> {
+        if self != Self::Compare { dst.check_writable()?; }
         let lhs = dst.read(cpu);
         let mut next = cpu.clone();
         let mut write_arithmetic = |(value, wrapped): (Word, bool)| {
@@ -181,6 +189,7 @@ fn aligned(address: Word) -> Result<(), InstructionExecutionError> {
 }
 
 fn load_byte(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    dst.check_writable()?;
     let mut next = cpu.clone();
     let value = next.memory.read_byte_consuming(address).map_err(InstructionExecutionError::MemoryAccess)?;
     dst.write(&mut next, value);
@@ -196,6 +205,7 @@ fn store_byte(cpu: &Cpu, src: Register, address: Word) -> Result<Cpu, Instructio
 }
 
 fn load_word(cpu: &Cpu, dst: Register, address: Word) -> Result<Cpu, InstructionExecutionError> {
+    dst.check_writable()?;
     aligned(address)?;
     let mut next = cpu.clone();
     let value = next.memory.load(address).map_err(InstructionExecutionError::MemoryAccess)?;
@@ -310,6 +320,7 @@ pub struct Pop {
 }
 impl Instruction for Pop {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        self.reg.check_writable()?;
         check_stack(cpu, false)?;
         let mut next = cpu.clone();
         let value = next.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
@@ -388,10 +399,22 @@ pub enum DecodeError {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
+    ReadOnlyRegister,
     ImmediateTooLarge,
 }
 
 impl EncodedInstruction {
+    // The first register is a source for CMP, PUSH and memory stores.
+    fn writes_cause(&self) -> bool {
+        match self {
+            Self::Binary { op, dst, .. } => *op != Operation::Compare && *dst == Register::CAUSE,
+            Self::Load(i) | Self::LoadByte(i) => i.dst == Register::CAUSE,
+            Self::LoadDirect { dst, .. } | Self::LoadByteDirect { dst, .. } => *dst == Register::CAUSE,
+            Self::Pop(i) => i.reg == Register::CAUSE,
+            _ => false,
+        }
+    }
+
     /// Address written by a successfully executed instruction, using pre-step registers.
     pub fn written_address(&self, before: &Cpu) -> Option<Word> {
         match self {
@@ -404,6 +427,7 @@ impl EncodedInstruction {
 
     /// Encode a canonical 32-bit instruction word. The low byte selects the format.
     pub fn encode(self) -> Result<Word, EncodeError> {
+        if self.writes_cause() { return Err(EncodeError::ReadOnlyRegister); }
         let pair = |op: Word, dst: Register, src: Register, offset: i16| {
             op | (dst as Word) << 8 | (src as Word) << 12 | (offset as Word) << 16
         };
@@ -460,7 +484,7 @@ impl EncodedInstruction {
         let first = || Register::from_bits((word >> 8) & 15);
         let second = || Register::from_bits((word >> 12) & 15);
         let offset = (word >> 16) as i16;
-        Ok(match code {
+        let instruction = match code {
             1 | 21 | 28..=31 => {
                 if word != code {
                     return Err(DecodeError::ReservedBits);
@@ -538,7 +562,9 @@ impl EncodedInstruction {
                 }
                 Self::Binary { op, dst: first()?, src: Operand::Register(second()?) }
             }
-        })
+        };
+        if instruction.writes_cause() { return Err(DecodeError::InvalidRegister); }
+        Ok(instruction)
     }
 }
 impl Instruction for EncodedInstruction {
@@ -584,10 +610,10 @@ impl Instruction for EncodedInstruction {
                 Ok(next)
             }
             Self::SoftwareInterrupt(n) => {
-                cpu.vector_interrupt(*n, cpu.pc.wrapping_add(4))
+                cpu.vector_interrupt(*n, cpu.pc.wrapping_add(4), crate::CAUSE_INT)
             }
             Self::InterruptReturn => {
-                if !cpu.in_interrupt {
+                if !cpu.in_interrupt() {
                     return Err(InstructionExecutionError::NotInInterrupt);
                 }
                 check_stack(cpu, false)?;
@@ -603,7 +629,7 @@ impl Instruction for EncodedInstruction {
                 next.sp += 8;
                 next.s = flags;
                 next.pc = target;
-                next.in_interrupt = false;
+                next.cause = 0;
                 Ok(next)
             }
         }
@@ -660,7 +686,7 @@ mod tests {
         }
         for opcode in [36, 37, 40, 41] {
             assert!(EncodedInstruction::decode(opcode | 1 << 29).is_ok());
-            assert_eq!(EncodedInstruction::decode(opcode | 9 << 8), Err(DecodeError::InvalidRegister));
+            assert_eq!(EncodedInstruction::decode(opcode | 10 << 8), Err(DecodeError::InvalidRegister));
         }
         assert_eq!(LoadDirect { dst: Register::A, address: 1048576 }.encode(), Err(EncodeError::ImmediateTooLarge));
         assert_eq!(

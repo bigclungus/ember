@@ -20,12 +20,14 @@ fn interrupt_priority_saves_restores_and_blocks_nested_entry() {
     c = I::EnableInterrupts.execute(&c).unwrap();
     assert_eq!((c.pc, c.s), (4, 0x81 | INTERRUPT_FLAG));
     assert!(c.service_interrupt().unwrap());
+    assert_eq!(c.cause, 0x300);
     assert_eq!((c.pc, c.sp, c.s), (12, STACK_TOP - 8, 0x81));
     assert_eq!(c.memory.read(STACK_TOP - 4), Ok(4));
     assert_eq!(c.memory.read(STACK_TOP - 8), Ok(0x81 | INTERRUPT_FLAG));
     c = I::EnableInterrupts.execute(&c).unwrap();
     assert!(!c.service_interrupt().unwrap());
     c = I::InterruptReturn.execute(&c).unwrap();
+    assert_eq!(c.cause, 0);
     assert_eq!((c.pc, c.sp, c.s), (4, STACK_TOP, 0x81 | INTERRUPT_FLAG));
     assert!(c.service_interrupt().unwrap());
     assert_eq!(c.pc, 20);
@@ -87,9 +89,11 @@ fn software_interrupts_are_synchronous_and_atomic() {
     let mut handler = trap.execute(&c).unwrap();
     assert_eq!((handler.pc, handler.s, handler.sp), (1028, 0x81, STACK_TOP - 8));
     assert_eq!(trap.execute(&handler), Err(E::NestedInterrupt));
+    assert_eq!(handler.cause, 0x2ff);
     handler.s = 0;
     handler.a = 42;
     let next = I::InterruptReturn.execute(&handler).unwrap();
+    assert_eq!(next.cause, 0);
     assert_eq!((next.pc, next.s, next.sp, next.a), (2052, 0x81, STACK_TOP, 42));
     c.sp = STACK_BOTTOM + 4;
     assert_eq!(trap.execute(&c), Err(E::StackOverflow));
@@ -97,4 +101,30 @@ fn software_interrupts_are_synchronous_and_atomic() {
     let mut bare = Cpu::default();
     bare.memory.write(4, 12).unwrap();
     assert_eq!(I::SoftwareInterrupt(0).execute(&bare), Err(E::StackDisabled));
+}
+
+#[test]
+fn cause_is_read_only_even_for_hand_built_instructions() {
+    use ember_cpu::{EncodeError, Load, Operand, Operation, Pop, Register::{A, CAUSE}};
+    let mut c = cpu();
+    c.memory.write(4, 24).unwrap();
+    let h = I::SoftwareInterrupt(0).execute(&c).unwrap();
+    assert_eq!(h.cause, 0x200);
+    let load = Load { dst: CAUSE, src: A, offset: 0 };
+    let pop = Pop { reg: CAUSE };
+    for i in [
+        I::Binary { op: Operation::Move, dst: CAUSE, src: Operand::Register(A) },
+        I::Binary { op: Operation::Add, dst: CAUSE, src: Operand::Immediate(1) },
+        I::Load(load), I::LoadByte(load), I::Pop(pop),
+        I::LoadDirect { dst: CAUSE, address: 0 },
+        I::LoadByteDirect { dst: CAUSE, address: 0 },
+    ] {
+        assert_eq!(i.encode(), Err(EncodeError::ReadOnlyRegister));
+        assert_eq!(i.execute(&h), Err(E::ReadOnlyRegister));
+    }
+    assert_eq!(pop.execute(&h), Err(E::ReadOnlyRegister));
+    assert_eq!(load.execute(&h), Err(E::ReadOnlyRegister));
+    for op in [2, 3, 4, 6, 19, 36, 38, 40, 132] {
+        assert!(I::decode(op | (9 << 8)).is_err());
+    }
 }

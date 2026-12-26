@@ -9,7 +9,7 @@ fn new_encodings_roundtrip_all_registers_and_reject_bad_fields() {
     use Register::*;
     for op in 22..=27 {
         for dst in [A, B, C, S, PC, SP, D, E, F] {
-            for src in [A, B, C, S, PC, SP, D, E, F] {
+            for src in [A, B, C, S, PC, SP, D, E, F, CAUSE] {
                 let instruction = binary(op, dst, src);
                 let word = instruction.encode().unwrap();
                 assert_eq!(EncodedInstruction::decode(word), Ok(instruction));
@@ -17,7 +17,7 @@ fn new_encodings_roundtrip_all_registers_and_reject_bad_fields() {
             }
         }
         assert_eq!(EncodedInstruction::decode(op as u32 | 9 << 8), Err(DecodeError::InvalidRegister));
-        assert_eq!(EncodedInstruction::decode(op as u32 | 9 << 12), Err(DecodeError::InvalidRegister));
+        assert_eq!(EncodedInstruction::decode(op as u32 | 10 << 12), Err(DecodeError::InvalidRegister));
     }
     assert_eq!(
         EncodedInstruction::Binary { op: Operation::Add, dst: B, src: Operand::Register(C) }.encode(),

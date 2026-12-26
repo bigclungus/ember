@@ -10,6 +10,11 @@ pub use instructions::*;
 
 pub type Word = u32;
 
+/// CAUSE is zero outside interrupt service. Vectored sources carry n in bits 0..7.
+pub const CAUSE_IRQ: Word = 0x100;
+pub const CAUSE_INT: Word = 0x200;
+pub const CAUSE_DEVICE: Word = 0x300;
+
 pub const CHUNK_COUNT: usize = 256;
 pub const WORDS_PER_CHUNK: usize = 1024;
 pub const MEMORY_WORDS: usize = CHUNK_COUNT * WORDS_PER_CHUNK;
@@ -219,12 +224,15 @@ pub struct Cpu {
     pub pc: Word,
     pub sp: Word,
     pub memory: Memory,
-    pub in_interrupt: bool,
+    /// Read-only to guest code. Direct source-device handlers have no vector.
+    pub cause: Word,
     /// HALT stops execution until the CPU is reset or replaced.
     pub halted: bool,
 }
 
 impl Cpu {
+    pub fn in_interrupt(&self) -> bool { self.cause != 0 }
+
     /// Construct a new machine before loading code or mapping devices.
     pub fn configured(memory: Word, stack: Word) -> Option<Self> {
         if memory > STACK_TOP || stack < 8 || stack >= memory || (memory | stack) & 3 != 0 { return None; }
@@ -244,29 +252,29 @@ impl Cpu {
 
     /// Enter one pending interrupt atomically, before fetching the next instruction.
     pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
-        if self.halted || self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
+        if self.halted || self.in_interrupt() || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
         if let Some(n) = self.memory.board.as_ref().and_then(Board::pending) {
-            *self = self.vector_interrupt(n,self.pc)?;
+            *self = self.vector_interrupt(n, self.pc, CAUSE_IRQ)?;
             return Ok(true)
         }
         let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
-        let mut next = self.enter_interrupt(handler, self.pc)?;
+        let mut next = self.enter_interrupt(handler, self.pc, CAUSE_DEVICE)?;
         next.memory.pending_switches.remove(&address);
         *self = next;
         Ok(true)
     }
 
-    fn vector_interrupt(&self,n:u8,resume:Word)->Result<Self,InstructionExecutionError> {
+    fn vector_interrupt(&self, n: u8, resume: Word, source: Word) -> Result<Self, InstructionExecutionError> {
         let invalid = |_| InstructionExecutionError::InvalidVector(n);
         let target = self.memory.read(4 + Word::from(n) * 4).map_err(invalid)?;
         if target==0 || target & 3 != 0 || target >= self.memory.stack_bottom() {
             return Err(InstructionExecutionError::InvalidVector(n));
         }
         self.memory.read(target).map_err(invalid)?;
-        self.enter_interrupt(target,resume)
+        self.enter_interrupt(target, resume, source | Word::from(n))
     }
-    fn enter_interrupt(&self, handler: Word, resume: Word) -> Result<Self, InstructionExecutionError> {
-        if self.in_interrupt { return Err(InstructionExecutionError::NestedInterrupt); }
+    fn enter_interrupt(&self, handler: Word, resume: Word, cause: Word) -> Result<Self, InstructionExecutionError> {
+        if self.in_interrupt() { return Err(InstructionExecutionError::NestedInterrupt); }
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
         if self.sp & 3 != 0 || !(self.memory.stack_bottom()..=self.memory.top()).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
         if self.sp < self.memory.stack_bottom() + 8 { return Err(InstructionExecutionError::StackOverflow); }
@@ -276,7 +284,7 @@ impl Cpu {
         next.sp -= 8;
         next.s &= !INTERRUPT_FLAG;
         next.pc = handler;
-        next.in_interrupt = true;
+        next.cause = cause;
         Ok(next)
     }
 }
@@ -293,6 +301,7 @@ pub enum InstructionExecutionError {
     NotInInterrupt,
     InvalidVector(u8),
     NestedInterrupt,
+    ReadOnlyRegister,
     /// Division by zero leaves the CPU state unchanged.
     DivisionByZero,
 }

@@ -1291,11 +1291,17 @@ on('next', () => {
   memory();
 });
 $('unit').onchange = $('format').onchange = memory;
+const registerNames = ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's', 'cause'] as const;
 function refresh() {
   for (const f of refreshDevices) f();
-  for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's'] as const) {
+  for (const id of registerNames) {
     const el = $('reg-' + id);
     const value = session ? String((id === 'pc' ? cpu.pc() : cpu[`register_${id}` as const]()) >>> 0) : '0';
+    if (id === 'cause') {
+      const code = Number(value);
+      const kind = ['Outside handler', 'IRQ ' + (code & 255), 'INT ' + (code & 255), 'Source device'][code >>> 8];
+      el.title = kind + ' (0x' + code.toString(16) + ')';
+    }
     el.classList.toggle('good', el.textContent !== value && !!session);
     el.textContent = value;
   }
@@ -1689,7 +1695,7 @@ window.addEventListener(
   },
   true,
 );
-for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's']) {
+for (const name of registerNames) {
   const reg = element('div', '', name.toUpperCase()),
     value = element('b', '', '0');
   value.id = 'reg-' + name;

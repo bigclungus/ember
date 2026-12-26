@@ -70,6 +70,7 @@ function frame(reason?: string, code?: number) {
     cpu.register_d(),
     cpu.register_e(),
     cpu.register_f(),
+    cpu.register_cause(),
   ];
   const result: Frame = {
     registers,

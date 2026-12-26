@@ -83,11 +83,14 @@ fn writable_vector_is_used_on_every_entry() {
     c.s = INTERRUPT_FLAG;
     c.pc = 40;
     assert!(c.service_interrupt().is_err());
+    assert_eq!(c.cause, 0);
     for dest in [20, 24] {
         c.memory.write(8, dest).unwrap();
         assert!(c.service_interrupt().unwrap());
         assert_eq!(c.pc, dest);
+        assert_eq!(c.cause, 0x101);
         c = I::InterruptReturn.execute(&c).unwrap();
         assert_eq!(c.pc, 40);
+        assert_eq!(c.cause, 0);
     }
 }

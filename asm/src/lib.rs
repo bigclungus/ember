@@ -51,7 +51,7 @@ pub const OPS: [&str; 43] = [
     "",
     "INT",
 ];
-pub const REGS: [&str; 9] = ["A", "B", "C", "S", "PC", "SP", "D", "E", "F"];
+pub const REGS: [&str; 10] = ["A", "B", "C", "S", "PC", "SP", "D", "E", "F", "CAUSE"];
 pub fn code(op: &str) -> Option<u32> {
     OPS.iter()
         .position(|x| !x.is_empty() && x.eq_ignore_ascii_case(op))
@@ -64,7 +64,7 @@ pub fn reg(s: &str) -> R<u32> {
     REGS.iter()
         .position(|x| x.eq_ignore_ascii_case(s))
         .map(|i| i as u32)
-        .ok_or("expected a register (A through F, S, PC or SP)".into())
+        .ok_or("expected a register (A through F, S, PC, SP or CAUSE)".into())
 }
 pub fn disassemble(w: u32) -> String {
     if EncodedInstruction::decode(w).is_err() {
@@ -418,6 +418,9 @@ impl Symbols {
         }
         let w = encode_instruction(c, d, v, off);
         if w == 0 {
+            if d == ember_cpu::Register::CAUSE as u32 {
+                return Err("CAUSE is read-only".into());
+            }
             return Err(format!("invalid operands for {op}"));
         }
         Ok(w)
