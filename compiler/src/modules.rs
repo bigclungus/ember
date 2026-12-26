@@ -5,6 +5,9 @@ use super::*;
 #[derive(Default)]
 struct Scope {
     root: String,
+    // Only populated on roots. The empty owner identifies the local project.
+    owner: String,
+    dependencies: Map<String, String>,
     // Declarations enter both tables. Imports and re-exports enter just one.
     names: Map<String, String>,
     exports: Map<String, String>,
@@ -14,6 +17,7 @@ struct Scope {
 pub(crate) struct Modules {
     scopes: Map<String, Scope>,
     imports: Vec<Import>,
+    loaded: Map<String, String>,
 }
 struct Import {
     scope: String,
@@ -114,59 +118,31 @@ pub(crate) fn resolve(
     let mut root = b.tokens.clone();
     root.pop();
     m.collect(b, read, "", "", "", "", root, 0)?;
-    // A local lib or a repository alias is loaded only when referenced.
-    let mut externs = Map::new();
-    for (scope, s) in &m.scopes {
-        let mut note_external = |name: &str, rooted: bool, at: Span| {
-            let start = if rooted { &m.scopes[&s.root] } else { s };
-            if start.root.is_empty() && !start.names.contains_key(name) {
-                externs.entry(name.to_string()).or_insert(at);
-            }
-        };
-        for (i, t) in s.body.iter().enumerate() {
-            if t.kind != "identifier" {
-                continue;
-            }
-            let rooted = i > 0 && root_prefix(&s.body, i - 1);
-            if rooted
-                || s.body
-                    .get(i + 1)
-                    .is_some_and(|next| next.text == "::" && !next.starts_line_after(t))
-            {
-                note_external(&t.text, rooted, t.span);
-            }
-        }
-        for i in m.imports.iter().filter(|i| i.scope == *scope) {
-            let rooted = i.path[0].is_empty();
-            if let Some(name) = i.path.get(rooted as usize) {
-                note_external(name, rooted, i.at);
-            }
-        }
-    }
+    let mut probe = vec![];
     if let Some(source) = expr {
-        let mut ts = vec![];
-        let _ = lex(source, &mut ts, false);
-        for w in ts.windows(2) {
-            if w[1].text == "::" {
-                externs.entry(w[0].text.clone()).or_insert(w[0].span);
+        let _ = lex(source, &mut probe, false);
+    }
+    // First settle local names (including renamed imports and wildcards).
+    // Only then ask the host for dependencies that are still needed. Each
+    // newly loaded library may in turn declare its own repository aliases.
+    let mut rounds = 0;
+    loop {
+        let unresolved = m.imports(b)?;
+        let requests = m.external_paths(b, &probe);
+        if requests.is_empty() {
+            for e in unresolved {
+                b.report(e);
             }
+            break;
+        }
+        rounds += 1;
+        for ((root, alias), (repo, at)) in requests {
+            if rounds > 64 || m.scopes.len() >= 1024 {
+                return Err(at.err("Library dependency limit exceeded"));
+            }
+            m.load_library(b, read, &root, &alias, &repo, at)?;
         }
     }
-    for (name, at) in externs {
-        if m.scopes[""].names.contains_key(&name) {
-            continue;
-        }
-        let repo = b.repos.get("").and_then(|r| r.get(&name)).cloned();
-        if (name != "lib" || b.library) && repo.is_none() {
-            continue;
-        }
-        let remote = repo.map_or_else(String::new, |r| format!("{r}#"));
-        let (path, body) = load(b, read, &remote, "/lib", true, at)?;
-        let tokens = source::append_module(b, &path, &body, read, at)?;
-        m.scopes[""].declare(&name, &name, at)?;
-        m.collect(b, read, &name, &name, &remote, "", tokens, 1)?;
-    }
-    let result = m.imports(b);
     for (scope, s) in &m.scopes {
         for (name, target) in s
             .exports
@@ -178,7 +154,7 @@ pub(crate) fn resolve(
             }
         }
     }
-    result?;
+    b.checkpoint()?;
     Ok(m)
 }
 
@@ -221,6 +197,114 @@ fn load(
 }
 
 impl Modules {
+    // Repository names are a fallback only at the start of an unqualified
+    // path. Never insert them in the names or exports of a source module.
+    fn first(&self, scope: &str, name: &str, at: Span) -> Result<Option<String>> {
+        let local = self.lookup(scope, scope, name, at)?;
+        let root = &self.scopes[scope].root;
+        Ok(local.or_else(|| self.scopes[root].dependencies.get(name).cloned()))
+    }
+
+    fn external_paths(&self, b: &Build, probe: &[Token]) -> Map<(String, String), (String, Span)> {
+        let mut requests = Map::new();
+        let mut note = |s: &Scope, name: &str, rooted: bool, at: Span| {
+            let root = &self.scopes[&s.root];
+            let start = if rooted { root } else { s };
+            if start.names.contains_key(name) || matches!(name, "self" | "super" | "Self") {
+                return;
+            }
+            let alias = b.repos.get(&root.owner).and_then(|table| table.get(name));
+            let repo = match alias {
+                Some(url) if !rooted && !root.dependencies.contains_key(name) => url.as_str(),
+                // The sibling lib.mbr remains a local module visible via ::lib.
+                None if name == "lib"
+                    && s.root.is_empty()
+                    && !b.library
+                    && !root.names.contains_key(name) =>
+                {
+                    ""
+                }
+                _ => return,
+            };
+            requests
+                .entry((s.root.clone(), name.to_string()))
+                .or_insert_with(|| (repo.to_string(), at));
+        };
+        for import in &self.imports {
+            let rooted = import.path[0].is_empty();
+            if let Some(name) = import.path.get(rooted as usize) {
+                note(&self.scopes[&import.scope], name, rooted, import.at);
+            }
+        }
+        for (s, ts) in self
+            .scopes
+            .values()
+            .map(|s| (s, s.body.as_slice()))
+            .chain(std::iter::once((&self.scopes[""], probe)))
+        {
+            for (i, t) in ts.iter().enumerate() {
+                if t.kind != "identifier" {
+                    continue;
+                }
+                if i > 0 && ts[i - 1].text == "::" {
+                    // Skip subsequent segments of paths like local::std::item.
+                    if t.text == "lib" && root_prefix(ts, i - 1) {
+                        note(s, &t.text, true, t.span);
+                    }
+                } else if ts
+                    .get(i + 1)
+                    .is_some_and(|n| n.text == "::" && !n.starts_line_after(t))
+                {
+                    note(s, &t.text, false, t.span);
+                }
+            }
+        }
+        requests
+    }
+
+    fn load_library(
+        &mut self,
+        b: &mut Build,
+        read: &mut impl FnMut(&str) -> Option<String>,
+        root: &str,
+        alias: &str,
+        repo: &str,
+        at: Span,
+    ) -> Result<()> {
+        let target = if !repo.is_empty() && self.loaded.contains_key(repo) {
+            self.loaded[repo].clone()
+        } else {
+            let remote = if repo.is_empty() {
+                String::new()
+            } else {
+                format!("{repo}#")
+            };
+            let (path, body) = load(b, read, &remote, "/lib", true, at)?;
+            let tokens = source::append_module(b, &path, &body, read, at)?;
+            // The AST normally uses the alias in qualified names. A local root
+            // item or a different repository can already own that spelling.
+            let target = if !repo.is_empty()
+                && (self.scopes.contains_key(alias) || self.scopes[""].names.contains_key(alias))
+            {
+                format!("{alias}#{}", self.scopes.len())
+            } else {
+                alias.to_string()
+            };
+            self.collect(b, read, &target, &target, &remote, "", tokens, 1)?;
+            if !repo.is_empty() {
+                self.loaded.insert(repo.to_string(), target.clone());
+                self.scopes[&target].owner = repo.to_string();
+            }
+            target
+        };
+        if repo.is_empty() {
+            self.scopes[""].declare(alias, &target, at)?;
+        } else {
+            self.scopes[root].dependencies.insert(alias.into(), target);
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
@@ -456,7 +540,20 @@ impl Modules {
         })
     }
 
-    fn imports(&mut self, b: &mut Build) -> Result<()> {
+    fn root_hint(&self, b: &Build, scope: &str, name: &str) -> String {
+        let root = &self.scopes[&self.scopes[scope].root];
+        if b.repos
+            .get(&root.owner)
+            .is_some_and(|aliases| aliases.contains_key(name))
+            && !self.scopes[scope].names.contains_key(name)
+        {
+            format!(". {name} is a repository alias. Remove the leading :: to use it")
+        } else {
+            String::new()
+        }
+    }
+
+    fn imports(&mut self, b: &Build) -> Result<Vec<Diagnostic>> {
         let imports = std::mem::take(&mut self.imports);
         let mut pending: Vec<_> = imports.iter().collect();
         // Revisit globs until exports stop growing so a later declaration
@@ -481,13 +578,27 @@ impl Modules {
                         next.push(import);
                         continue 'item;
                     }
-                    let Some(target) = self.lookup(&import.scope, &key, segment, import.at)? else {
+                    let target = if i == 0 {
+                        self.first(&import.scope, segment, import.at)?
+                    } else {
+                        self.lookup(&import.scope, &key, segment, import.at)?
+                    };
+                    let Some(target) = target else {
                         if unresolved.len() < MAX_ERRORS {
                             let message = self
                                 .hidden_import(&import.scope, &key, segment)
                                 .unwrap_or_else(|| {
                                     let kind = if import.export { "export" } else { "import" };
-                                    format!("Unresolved {kind} {}", import.path.join("::"))
+                                    let mut message =
+                                        format!("Unresolved {kind} {}", import.path.join("::"));
+                                    if i == 1 && import.path[0].is_empty() {
+                                        message.push_str(&self.root_hint(
+                                            b,
+                                            &import.scope,
+                                            segment,
+                                        ));
+                                    }
+                                    message
                                 });
                             unresolved.push(import.at.err(message));
                         }
@@ -507,10 +618,8 @@ impl Modules {
                 changed |= self.bind_import(import, name, &key)?;
             }
             if !changed || next.is_empty() {
-                for e in unresolved {
-                    b.report(e);
-                }
-                return b.checkpoint();
+                self.imports = imports;
+                return Ok(unresolved);
             }
             pending = next;
         }
@@ -533,7 +642,7 @@ impl Modules {
         let mut out = Vec::with_capacity(ts.len());
         let mut i = 0;
         while i < ts.len() && !b.full() {
-            match self.path(scope, ts, i) {
+            match self.path(b, scope, ts, i) {
                 Ok((token, next)) => {
                     out.push(token);
                     i = next;
@@ -553,7 +662,7 @@ impl Modules {
         out
     }
 
-    fn path(&self, scope: &str, ts: &[Token], mut i: usize) -> Result<(Token, usize)> {
+    fn path(&self, b: &Build, scope: &str, ts: &[Token], mut i: usize) -> Result<(Token, usize)> {
         let mut t = ts[i].clone();
         let rooted = root_prefix(ts, i);
         if rooted {
@@ -571,7 +680,7 @@ impl Modules {
             let mut key = if rooted {
                 self.scopes[scope].root.clone()
             } else if path && t.text != "Self" {
-                self.lookup(scope, scope, &t.text, t.span)?
+                self.first(scope, &t.text, t.span)?
                     .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
             } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                 name.clone()
@@ -596,8 +705,11 @@ impl Modules {
                             return part.span.err(message);
                         }
                         let module = if key.is_empty() { "::" } else { &key };
-                        part.span
-                            .err(format!("Unknown item {} in module {module}", part.text))
+                        let mut message = format!("Unknown item {} in module {module}", part.text);
+                        if rooted && t.text.is_empty() {
+                            message.push_str(&self.root_hint(b, scope, &part.text));
+                        }
+                        part.span.err(message)
                     })?;
                 t.text.push_str("::");
                 t.text.push_str(&part.text);

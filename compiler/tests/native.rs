@@ -847,3 +847,51 @@ fn main() {
     assert_eq!(cpu.memory.read(4000).unwrap(), 42);
     assert_eq!(cpu.memory.read(4004).unwrap(), 4);
 }
+
+#[test]
+fn repository_aliases_are_fallbacks_in_child_modules_only_for_unqualified_paths() {
+    let app = r#"!@repo(std, https://github.com/example/stdlib.git)
+mod std { fn answer() = 1; }
+mod keyboard;
+mod sibling {
+    mod std { fn answer() = 2; }
+    fn local() = std::answer();
+}
+fn main() {
+    *(4000 as *Uint) = keyboard::run() + sibling::local()
+}"#;
+    let b = compile(app, |p| {
+        Some(
+            match p {
+                "/keyboard.mbr" => {
+                    "use std::answer; fn run() = answer() + std::answer() + ::std::answer();"
+                }
+                "https://github.com/example/stdlib.git#/lib.mbr" => {
+                    "fn answer() = ::data::value(); mod data { fn value() = 20; }"
+                }
+                _ => return None,
+            }
+            .into(),
+        )
+    });
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 43);
+}
+
+#[test]
+fn dependencies_resolve_their_own_repository_aliases() {
+    let app = r#"!@repo(a, https://github.com/example/a.git)
+!@repo(data, https://github.com/example/first.git)
+fn main() { *(4000 as *Uint) = data::value() + a::get() }"#;
+    let b = compile(app, |p| {
+        Some(match p {
+        "https://github.com/example/a.git#/lib.mbr" =>
+            "!@repo(data, https://github.com/example/second.git)\nmod inner { use data::value; fn get() = value(); } export inner::get;",
+        "https://github.com/example/first.git#/lib.mbr" => "fn value() = 9;",
+        "https://github.com/example/second.git#/lib.mbr" => "fn value() = 33;",
+        _ => return None,
+    }.into())
+    });
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}

@@ -2249,7 +2249,7 @@ test('a library resolves :: against its own root even with a conflicting applica
   assert.equal(cpu.memory_read(4000),42);
   const repo='https://github.com/example/std.git';
   const remote = new Map([...files].map(([k,v])=>[repo+'@dev#'+k,v]));
-  const dep='!@repo(std, '+repo+', dev)\n'+src.replace('::lib::','::std::');
+  const dep='!@repo(std, '+repo+', dev)\n'+src.replace('::lib::','std::');
   load(dep,remote);run();
   assert.equal(cpu.memory_read(4000),42);
 });

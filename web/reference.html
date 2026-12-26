@@ -18,6 +18,7 @@ fn double(x: Uint): Uint { x + x }</pre>
             <h3>Public GitHub libraries</h3>
             <pre>!@repo(pkg, https://github.com/owner/repo.git, release/v1)
 use pkg::mem::alloc;</pre>
+            <p>Use <code>pkg::mem::alloc</code> from any module. Local declarations and imports take precedence over repository aliases. A leading <code>::</code> starts at the current application or library root, so omit it when referring to a dependency.</p>
             <p>Omit the last argument for <code>master</code>. Use <code>HEAD</code> for the default branch, or specify a branch, tag or commit SHA. The <code>@!repo</code> spelling also works. Use separate aliases for different revisions.</p>
             <p>For a textual include, write <code>@!include(pkg/std/string)</code>. Within a library, <code>/</code> starts at that repository’s root. Open files in the picker to see their commits. Reload or choose <b>Update libraries</b> to refresh moving refs. The commit link and source files show the selected revision even if the build fails. A full commit SHA keeps the same version across reloads. Only run code you trust.</p>
             <p>The default machine has 1 MiB of memory and a 64 KiB stack. Set <code>@!memory(512 KiB)</code> and <code>@!stack(32 KiB)</code> on separate lines in the entry file to use a smaller machine.</p>

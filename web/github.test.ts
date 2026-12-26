@@ -196,3 +196,46 @@ test('a fresh branch with compiler errors remains inspectable at the new commit'
   assert.match(refreshed.files.get(key)!,/missing/);
   assert.equal(commitUrl(repo,refreshed.pins.get(repo)!.commit),'https://github.com/example/ember/commit/'+head);
 });
+
+test('repo aliases work in nested files, direct paths, re-exports and the value inspector', () => {
+  const head = '!@repo(std, ' + repo + ')\n';
+  const src = head + 'mod keyboard; fn main(){ keyboard::run(); }';
+  const files = new Map([
+    ['/app/keyboard.mbr', 'use std::collections::{Vector, new}; export std::collections::Vector; fn run():Vector = new();'],
+    [repo+'#/lib.mbr', 'mod collections {struct Vector; fn new():Vector = Vector;}'],
+  ]);
+  const result = compile(src,files,undefined,'/app/main.mbr');
+  assert.ifError(result.error);
+  assert.ok(result.definitions['keyboard::Vector']);
+  assert.ok(result.included.has(repo+'#/lib.mbr'));
+  assert.ifError(compile(head+'mod nested { fn f()=std::collections::new(); }',files,undefined,'/app/lib.mbr').error);
+  assert.ifError(compile(head+'fn main(){}',files,'std::collections::new()').error);
+});
+
+test('absolute paths, qualified tails and shadowed repo aliases do not fetch dependencies', () => {
+  const head = '!@repo(std, ' + repo + ')\n';
+  for (const body of [
+    'mod std {fn local(){}} fn main(){std::local();}',
+    'mod data {fn local(){}} use data as std; fn main(){std::local();}',
+    'mod other {mod std {fn local(){}}} fn main(){other::std::local();}',
+    'mod other {mod std {fn local(){}}} use other::*; fn main(){std::local();}',
+  ]) {
+    const b = compile(head + body);
+    assert.equal(b.missing,undefined);
+    assert.ifError(b.error);
+  }
+  const files = new Map([[repo+'#/lib.mbr','fn value() = 42;']]);
+  for (const path of ['::std::value','self::std::value','super::std::value']) {
+    const b = compile(head+'mod m {use '+path+';} fn main(){std::value();}',files);
+    assert.match(b.error?.reason ?? '', /Unresolved import/);
+  }
+  const abs = compile(head+'fn main(){ ::std::value(); }');
+  assert.equal(abs.missing,undefined);
+  assert.match(abs.error?.reason ?? '', /Unknown item std.*Remove the leading ::/);
+  const rooted = compile(head+'mod keyboard { use ::std::value; } fn main(){}');
+  assert.equal(rooted.missing,undefined);
+  assert.match(rooted.error?.reason ?? '', /Unresolved import ::std::value.*Remove the leading ::/);
+  const glob = compile(head+'mod m {use ::*; export std::value;} fn main(){std::value();}',files);
+  assert.ifError(glob.error);
+  assert.match(compile(head+'fn main(){std::value();}',new Map([[repo+'#/lib.mbr','fn value() = std::value();']])).error?.reason ?? '', /Unknown module or type std/);
+});
