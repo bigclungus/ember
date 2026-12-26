@@ -193,7 +193,7 @@ export function frameInspector(
       rows.push(row);
     }
     if (frames.length === 128) rows.push(hint('Showing the first 128 frames.'));
-    if (!frames.length) rows.push(hint(!active ? 'Start debugging to see the call stack.'
+    if (!frames.length) rows.push(hint(!active ? 'Pause or step through Ember code to inspect calls.'
       : !build ? 'Assembly session. Use Registers and Stack.'
       : finished ? 'No active calls.' : 'Outside an Ember function.'));
     stack.replaceChildren(...rows);
