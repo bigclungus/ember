@@ -84,7 +84,8 @@ impl std::ops::Index<&str> for Types {
     }
 }
 pub fn value(s: &str) -> bool {
-    !matches!(s, "()" | "!" | "")
+    // Unit has one value and zero bytes. Only ! and unresolved types lack values.
+    !matches!(s, "!" | "")
 }
 impl Default for Types {
     fn default() -> Self {
@@ -105,7 +106,7 @@ impl Default for Types {
                 ..Default::default()
             };
             t.packed = t.narrow();
-            t.size = value(name) as u32;
+            t.size = u32::from(!matches!(name, "()" | "!"));
             t.bytes = if t.packed { 1 } else { t.size * 4 };
             ts.add(t);
         }

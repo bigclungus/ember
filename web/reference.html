@@ -37,6 +37,7 @@ fn main() {
   loop { pollKey(); *light = *button; }
 }</pre>
             <p>Source inputs require <code>_</code> for polling. Configure a board in Hardware for IRQs. Locals are mutable. Try <code>let p = 1000 as *Uint;</code>, <code>*p = 5;</code> or <code>while *p > 0 { *p = *p - 1; }</code>.</p>
+            <p>Unit <code>()</code> takes zero bytes. Use it as a generic argument, a parameter, or a local such as <code>let result = action()</code>. The action still runs. <code>(()) -&gt; ()</code> takes one unit argument and <code>() -&gt; ()</code> takes none.</p>
             <p>Ember infers generic arguments from inputs and the expected result. If a type is ambiguous, annotate the result or supply the type arguments explicitly. The compiler checks each requested version separately and reuses it for repeated calls. Open <b>Mono</b> to inspect the concrete functions.</p>
             <pre>fn max&lt;T&gt;(a: T, b: T): T {
   if a &gt; b { a } else { b }
@@ -93,6 +94,7 @@ fn main() {
             <p>Switch on a Uint, Byte, Int or Char variable using exact literals and a required final <code>_</code> arm. Use <code>if</code> for ranges.</p>
             <pre>let c = switch key { 4 -&gt; 'a', 40 -&gt; '\n', _ -&gt; '?' };
 let isEnter = switch c { '\n' -&gt; true, _ -&gt; false };</pre>
+            <p>Unpack tuples with <code>let (x, y) = pair</code> and fixed-size arrays with <code>let [a, _, c] = items</code>. Match the exact length and use <code>_</code> to skip positions. Nest bindings as in <code>let (id, [a, b]) = result</code>. The initializer runs once before the names enter scope. Slices cannot be unpacked.</p>
             <p>Switch on a named enum value or a pointer to one. In an enum method, <code>switch self</code> copies <code>*self</code> once and exposes fields such as <code>self.0</code> in the matching arm. Cover all variants or use a final <code>_</code> arm. Each arm gets a local copy of the selected payload. Inspect field offsets in Types and generic layouts in Mono.</p>
             <h3>Type aliases and specialized methods</h3>
             <pre>struct Vector&lt;T&gt; { first: T }

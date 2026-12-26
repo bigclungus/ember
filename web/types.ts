@@ -6,6 +6,7 @@ export interface Shape {
   tag?: number;
 }
 export function displayWord(t: Ty, word: number) {
+  if (t.kind === "()") return "()";
   if (t.kind === "int") return String(word | 0);
   if (t.kind === "bool") return word ? 'true' : 'false';
   if (t.kind === "char") {

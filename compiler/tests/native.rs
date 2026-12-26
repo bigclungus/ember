@@ -820,6 +820,46 @@ fn scalar_switch_compares_full_words_and_preserves_mutable_bindings() {
 }
 
 #[test]
+fn inline_critical_section_can_return_unit() {
+    let b = compile(
+        r#"asm fn _get_s_disable_interrupts(): Uint {
+    mov a, s
+    disableint
+    ret
+}
+asm fn _set_s(bits: Uint) {
+    mov s, a
+    ret
+}
+inline fn critical_section<T>(action: () -> T): T {
+    let s = _get_s_disable_interrupts()
+    let ret = action()
+    _set_s(s)
+    ret
+}
+fn main() {
+    asm { enableint }
+    let value = 40
+    let result: () = critical_section<()> {
+        value = value + 1
+        *(4000 as *Uint) = asm -> a { mov a, s } & 4
+    }
+    *(4004 as *Uint) = asm -> a { mov a, s } & 4
+    critical_section { value = value + 1 }
+    *(4008 as *Uint) = critical_section { value }
+    *(4012 as *Uint) = sizeOf<()>()
+    result
+}"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    for (addr, expected) in [(4000, 0), (4004, 4), (4008, 42), (4012, 0)] {
+        assert_eq!(cpu.memory.read(addr), Ok(expected));
+    }
+}
+
+#[test]
 fn switch_on_enum_receiver_narrows_self() {
     let b = compile(
         r#"enum Interrupt { Hardware(Uint), Software(Uint) }

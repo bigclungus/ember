@@ -52,8 +52,14 @@ test('inspection checks a single expression and stops on runtime errors and loop
   for (const [expr, expected] of [
     ['1; 2', /single expression/], ['unknown', /<value>.*Line 1.*Unknown variable/],
     ['1 / 0',/Division by zero/], ['forever()',/100,000 instructions/], ['fail()',/oops/],
-    ['()',/returns a value/]
+    ['panic()',/returns a value/]
   ] as const) assert.throws(()=>evaluate(main,new Map(),expr),expected);
+});
+
+test('unit expressions inspect as () with no backing bytes', () => {
+  const v = evaluate('', new Map(), '()');
+  assert.equal(v.type.bytes, 0);
+  assert.equal(describe(v, v.type, v.address).text, '()');
 });
 
 test('opaque pointers show the address without trying to expand a unit value', () => {

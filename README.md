@@ -219,6 +219,8 @@ Use `fn name(parameters): result` for declarations. Ember infers an omitted resu
 
 Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
+The unit type `()` has one value, also written `()`. It takes zero bytes and uses no argument or return registers. You can bind the result of a call returning unit with `let result = action()` and return it from a generic function. The call still executes. A function of type `(()) -> ()` takes one unit argument. A function of type `() -> ()` takes none. The opaque pointer `*()` keeps its existing restrictions.
+
 ### Structs, tuples and enums
 
 `struct Ready` defines a distinct zero-byte type. Struct and enum constructors infer type arguments from their fields, payloads and expected result type. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
@@ -246,6 +248,18 @@ fn main() {
 ```
 
 This prints `b!`. Each `let` creates a new binding after evaluating the initializer. Pointers to a previous local still point to its own slot. Inner blocks restore outer names on exit.
+
+Use `let` to unpack a tuple or fixed-size array. Match the exact shape, including skipped positions. Use `_` to skip a position and `(only,)` for a one-element tuple. A type annotation after the pattern applies to the whole initializer. Slices have a runtime length and cannot be unpacked this way.
+
+```ember
+fn main() {
+    let (vector, [first, _, last]) = (1, [10, 20, 30])
+    let [a, b]: &2 Char = "ok"
+    let (first, last) = (last, first)
+}
+```
+
+The initializer runs once, before the new locals enter scope. They follow ordinary value-copy rules, so changing a bound number leaves the original tuple or array intact. Each name can occur once per pattern.
 
 - Tuples support one to eight elements. Use `(x,)` for a singleton and `(Uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
 - Switch on a named enum value or a pointer to one. For example, `switch self` inside an enum method snapshots `*self` once, so a tuple variant can read `self.0` directly. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
@@ -293,7 +307,7 @@ Ember infers type arguments at each use from the arguments and the expected resu
 
 When a use leaves a parameter unknown, supply the type arguments or annotate the result. For example, use `Choice<Char>::none` or `let empty: Choice<Char> = Choice::none;`. Type annotations themselves still require all arguments. Inference uses the current expression, so a later use of `empty` cannot supply the missing type.
 
-Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. `main` must be concrete.
+Type arguments can be any value type, including `()`, arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. `main` must be concrete.
 
 Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 

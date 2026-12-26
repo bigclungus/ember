@@ -359,9 +359,8 @@ impl Parser<'_> {
         }
         if self.eat("*") {
             let e = self.ty()?;
-            // Unit may mark an opaque address without becoming a storable value.
-            if e != "()" && !value(&e) {
-                return Err(at.err("Expected a pointer target with storage or ()"));
+            if !value(&e) {
+                return Err(at.err("Expected a value type as the pointer target"));
             }
             return Ok(self.b.types.ptr(&e));
         }
@@ -387,7 +386,7 @@ impl Parser<'_> {
         };
         let elem = self.ty()?;
         if !value(&elem) {
-            return Err(at.err("Expected an element type with storage"));
+            return Err(at.err("Expected a value type for the element"));
         }
         if let Some(n) = length {
             let ty = self.b.types.array(&elem, n);
@@ -896,11 +895,46 @@ impl Parser<'_> {
             Err(self.expected("a newline or ;"))
         }
     }
+    fn let_pattern(&mut self, names: &mut Set<String>) -> Result<Id> {
+        let at = self.at();
+        let (kind, end) = if self.eat("(") {
+            ("TuplePattern", ")")
+        } else if self.eat("[") {
+            ("ArrayPattern", "]")
+        } else if self.eat("_") {
+            return Ok(self.node(at, "Ignore", "_", vec![]));
+        } else {
+            let name = self.name()?;
+            if !names.insert(name.clone()) {
+                return Err(at.err(format!("Duplicate binding {name} in the same let")));
+            }
+            return Ok(self.node(at, "LetName", name, vec![]));
+        };
+        self.enter()?;
+        let mut items = vec![];
+        while self.text() != end {
+            items.push(self.let_pattern(names)?);
+            if !self.eat(",") {
+                if end == ")" && items.len() == 1 && self.text() == end {
+                    return Err(at.err("Use (name,) for a one-element tuple"));
+                }
+                break;
+            }
+        }
+        self.need(end)?;
+        self.depth -= 1;
+        Ok(self.node(at, kind, "", items))
+    }
+
     fn statement(&mut self) -> Result<Id> {
         let start = self.at();
         let n = if self.eat("let") {
             self.eat("mut");
-            let id = self.name()?;
+            let (id, pattern) = if matches!(self.text(), "(" | "[" | "_") {
+                (String::new(), Some(self.let_pattern(&mut Set::new())?))
+            } else {
+                (self.name()?, None)
+            };
             let ty = if self.eat(":") {
                 self.ty()?
             } else {
@@ -909,7 +943,9 @@ impl Parser<'_> {
             self.need("=")?;
             let x = self.expr(1)?;
             self.terminator()?;
-            let n = self.node(start, "Let", id, vec![x]);
+            let mut children = vec![x];
+            children.extend(pattern);
+            let n = self.node(start, "Let", id, children);
             self.declare(n, ty)
         } else if self.eat("return") {
             let label = if !self.newline() && self.eat("@") {

@@ -19,6 +19,12 @@ function model(id: string, text: string) {
   } as unknown as Model;
 }
 
+test('nested let bindings are indexed at their own names without skips or annotations', () => {
+  const src = 'fn main(){ let (a,\n [b, _, c]): (Uint, &3 Byte) = pair(); }';
+  assert.deepEqual(symbols(model('local',src)).filter(s=>s.kind==='let').map(s=>[s.name,s.line,s.col]),
+    [['a',1,17],['b',2,3],['c',2,9]]);
+});
+
 test('full-line /// comments attach across ordinary comments, preserving Markdown and CRLF locations', () => {
   const group = '  /// One\r\n  ///\r\n  ///   two\r\n';
   const source = group + 'asm fn noop() { ret }\nfn main() { let s = "/// no" }';

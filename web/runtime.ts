@@ -235,6 +235,7 @@ export function inspectValue(
       (named ? ' }' : t.kind === 'tuple' && fields.length === 1 ? ',)' : ')')
     );
   }
+  if (t.kind === '()') return '()';
   if (!t.size) return '0 bytes';
   const word = t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address) >>> 0;
   if (t.callable)

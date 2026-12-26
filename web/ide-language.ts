@@ -87,6 +87,20 @@ export function symbols(model: Model): SymbolInfo[] {
         continue;
       let j = i + 1;
       if (ts[j]?.text === 'mut') j++;
+      if (kind === 'let' && ['(', '['].includes(ts[j]?.text)) {
+        // Only binding names are in the brackets. Stop before any type or initializer.
+        let depth = 0;
+        for (let k = j; k < ts.length; k++) {
+          const p = ts[k];
+          if (p.text === '(' || p.text === '[') depth++;
+          else if (p.text === ')' || p.text === ']') depth--;
+          else if (p.kind === 'identifier' && p.text !== '_') {
+            items.push({ model, line: p.line, col: p.col, name: p.text, kind, detail: 'let ' + p.text });
+          } else if (p.text !== ',' && p.text !== '_') break;
+          if (depth === 0) break;
+        }
+        continue;
+      }
       let owner: string | undefined;
       if (kind === 'fn') {
         let k = j + 1;

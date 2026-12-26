@@ -312,6 +312,7 @@ impl Generator<'_> {
         let n = &self.b.nodes[id];
         let t = self.ty(id);
         Ok(match n.kind {
+            "Unit" => vec![],
             "Construct" | "Tuple" => {
                 let mut words = vec!["0".to_string(); t.size as usize];
                 if let Some(tag) = self.a.tags.get(&id) {
@@ -491,7 +492,7 @@ impl Generator<'_> {
     }
     fn read(&mut self, id: Id) {
         let t = self.ty(id);
-        if t.agg() {
+        if t.size == 0 || t.agg() {
             return;
         }
         if t.is("slice") && !self.a.decay.contains_key(&id) {
@@ -739,6 +740,9 @@ impl Generator<'_> {
         for &arg in args {
             self.visit(arg)?;
             let t = self.ty(arg);
+            if t.size == 0 {
+                continue;
+            }
             self.emit(id, "mov c, sp");
             if i != 0 {
                 self.emit(id, format!("add c, {}", i * 4))
@@ -886,6 +890,7 @@ impl Generator<'_> {
             }
             "Sizeof" => out!(format!("mov a, {}", self.b.types[&n.declared].bytes)),
             "Number" => self.load_word(id, "a", n.num()),
+            "Name" if t.is("()") => {}
             "Name" | "Lambda" => {
                 if self.a.bindings.contains_key(&id) || self.a.globals.contains_key(op) {
                     self.address(id)?;
@@ -990,7 +995,10 @@ impl Generator<'_> {
             }
             "Repeat" | "Array" => {
                 let off = self.a.temps[&id];
-                if n.kind == "Repeat" {
+                if n.kind == "Repeat" && t.size == 0 {
+                    // The initializer still runs once, even when there are no bytes to copy.
+                    self.visit(x)?;
+                } else if n.kind == "Repeat" {
                     self.visit(x)?;
                     self.local(id, off, "c");
                     let again = self.label();
@@ -1021,19 +1029,25 @@ impl Generator<'_> {
             }
             "Let" => {
                 self.visit(x)?;
-                let offset = self.a.variables[&id].offset;
-                if self.a.temps.get(&x) != Some(&offset) {
+                let offset = if y == 0 {
+                    self.a.variables[&id].offset
+                } else {
+                    self.a.temps[&id]
+                };
+                if t.size != 0 && self.a.temps.get(&x) != Some(&offset) {
                     self.local(id, offset, "c");
                     self.store(id, &t)
                 }
-                if let Some(old) = self.a.variables[&id].previous
-                    && !self.plan.frames[self.context].skip(old)
-                {
-                    let old = self.plan.binding(self.context, old);
-                    self.a.variables[&old].until = self.pc
+                for name in self.b.let_bindings(id) {
+                    if let Some(old) = self.a.variables[&name].previous
+                        && !self.plan.frames[self.context].skip(old)
+                    {
+                        let old = self.plan.binding(self.context, old);
+                        self.a.variables[&old].until = self.pc
+                    }
+                    let var = self.plan.binding(self.context, name);
+                    self.a.variables[&var].from = self.pc;
                 }
-                let var = self.plan.binding(self.context, id);
-                self.a.variables[&var].from = self.pc;
             }
             "Assign" => {
                 self.address(x)?;

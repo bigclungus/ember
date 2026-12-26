@@ -188,7 +188,7 @@ impl Checker<'_> {
                 }
                 "Static" => {
                     if !value(&n.declared) {
-                        return Err(n.span.err("A static needs storage"));
+                        return Err(n.span.err("A static needs a value type"));
                     }
                     let label = if name.contains("::") {
                         format!("__global_{id}")
@@ -323,7 +323,7 @@ impl Checker<'_> {
             )));
         }
         if args.iter().any(|a| !value(a)) {
-            return Err(n.span.err("Type arguments must have storage"));
+            return Err(n.span.err("Type arguments must be value types"));
         }
         let map: Map<String, String> = params.iter().cloned().zip(args.iter().cloned()).collect();
         let def = &self.b.nodes[template];
@@ -507,7 +507,7 @@ impl Checker<'_> {
     fn declare(&mut self, id: Id, ty: &str, scope: Id, offset: Option<i32>) -> Result<()> {
         let n = self.b.nodes[id].clone();
         let previous = self.env.last().unwrap().get(&n.text).copied();
-        if previous.is_some() && n.kind != "Let" {
+        if previous.is_some() && !matches!(n.kind, "Let" | "LetName") {
             return Err(n.span.err(format!("Duplicate parameter {}", n.text)));
         }
         if !value(ty) {
@@ -534,6 +534,61 @@ impl Checker<'_> {
         self.a.bindings.insert(id, id);
         self.a.types.insert(id, ty.into());
         self.a.functions[&self.current].variables.push(id);
+        Ok(())
+    }
+    // Each name refers to part of a fresh local copy. Use the actual layout:
+    // tuple fields are word-aligned, while array elements may be packed.
+    fn bind_pattern(&mut self, id: Id, ty: &str, scope: Id, offset: i32) -> Result<()> {
+        let n = &self.b.nodes[id];
+        if n.kind == "LetName" {
+            return self.declare(id, ty, scope, Some(offset));
+        }
+        self.a.types.insert(id, ty.into());
+        if n.kind == "Ignore" {
+            return Ok(());
+        }
+        let t = &self.b.types[ty];
+        let count = n.children.len();
+        let array = n.kind == "ArrayPattern";
+        let expected = if array {
+            if !t.is("array") {
+                return Err(n.span.err(format!(
+                    "Expected a fixed-size array to destructure, got {ty}"
+                )));
+            }
+            t.length as usize
+        } else if t.is("tuple") || t.is("()") {
+            t.args.len()
+        } else {
+            return Err(n
+                .span
+                .err(format!("Expected a tuple to destructure, got {ty}")));
+        };
+        if count != expected {
+            let noun = if expected == 1 {
+                "position"
+            } else {
+                "positions"
+            };
+            let hint = if count < expected {
+                ". Use _ to skip a position"
+            } else {
+                ""
+            };
+            return Err(n.span.err(format!(
+                "Destructuring {ty} needs {expected} {noun}, got {count}{hint}"
+            )));
+        }
+        for (i, child) in n.children.clone().into_iter().enumerate() {
+            let t = &self.b.types[ty];
+            let (name, delta) = if array {
+                (t.element.clone(), self.b.types[&t.element].bytes * i as u32)
+            } else {
+                let field = &t.shapes[0].fields[i];
+                (field.ty.clone(), field.offset)
+            };
+            self.bind_pattern(child, &name, scope, offset + delta as i32)?;
+        }
         Ok(())
     }
     fn find(&self, s: &str) -> Option<Id> {
@@ -842,6 +897,7 @@ impl Checker<'_> {
                     | "Array"
                     | "Repeat"
                     | "Sizeof"
+                    | "Unit"
                     | "Number"
                     | "Char"
                     | "Bool"
@@ -894,11 +950,13 @@ impl Checker<'_> {
                             if self.b.nodes[child].kind == "Let" {
                                 // Preserve shadowing, but reuse the original error
                                 // instead of claiming a failed binding is unknown.
-                                self.env
-                                    .last_mut()
-                                    .unwrap()
-                                    .insert(self.b.nodes[child].text.clone(), child);
-                                self.failed.insert(child, e.clone());
+                                for name in self.b.let_bindings(child) {
+                                    self.env
+                                        .last_mut()
+                                        .unwrap()
+                                        .insert(self.b.nodes[name].text.clone(), name);
+                                    self.failed.insert(name, e.clone());
+                                }
                             }
                             first.get_or_insert(e);
                             if self.b.full() {
@@ -1009,9 +1067,21 @@ impl Checker<'_> {
                 } else {
                     None
                 };
-                self.declare(id, &t, scope, destination)?;
+                let offset = if y == 0 {
+                    self.declare(id, &t, scope, destination)?;
+                    self.a.variables[&id].offset
+                } else {
+                    let offset = match destination {
+                        Some(offset) => offset,
+                        None => self.reserve(id, &t)?,
+                    };
+                    self.bind_pattern(y, &t, scope, offset)?;
+                    self.a.types.insert(id, t);
+                    self.a.temps.insert(id, offset);
+                    offset
+                };
                 if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat") {
-                    self.a.temps.insert(x, self.a.variables[&id].offset);
+                    self.a.temps.insert(x, offset);
                 }
                 return Ok(result);
             }

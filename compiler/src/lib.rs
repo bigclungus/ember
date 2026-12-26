@@ -163,6 +163,25 @@ pub struct Build {
 const MAX_ERRORS: usize = 32;
 
 impl Build {
+    // A plain let is its own binding. A destructuring let has an initializer
+    // followed by a tree of names and ignored positions.
+    fn let_bindings(&self, id: Id) -> Vec<Id> {
+        let Some(&pattern) = self.nodes[id].children.get(1) else {
+            return vec![id];
+        };
+        let mut names = vec![];
+        let mut pending = vec![pattern];
+        while let Some(p) = pending.pop() {
+            let node = &self.nodes[p];
+            if node.kind == "LetName" {
+                names.push(p);
+            } else {
+                pending.extend(node.children.iter().rev().copied());
+            }
+        }
+        names
+    }
+
     fn full(&self) -> bool {
         self.diagnostics.len() >= MAX_ERRORS
     }

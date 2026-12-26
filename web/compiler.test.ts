@@ -1044,7 +1044,7 @@ test('generic diagnostics preserve file locations and reject unbounded expansion
     ['fn f<T>(){} fn main(){ f<missing>(); }',/Unknown type argument missing/],
     ['fn f<T>(){} fn main(){ f<>(); }',/Expected a type argument/],
     ['fn f<T>(){} fn main(){ f<Uint,Byte>(); }',/expects 1 type argument/],
-    ['fn f<T>(){} fn main(){ f<()>(); }',/must have storage/],
+    ['fn f<T>(){} fn main(){ f<!>(); }',/must be value types/],
     ['fn f(){} fn main(){ f<Uint>(); }',/not a generic function/],
     ['fn f<T>(x:T){} fn main(){ f<Uint>(true); }',/Expected Uint, got Bool/],
     ['fn f<T>(){ f<*T>(); } fn main(){ f<Uint>(); }',/specialization limit/],
@@ -1059,6 +1059,35 @@ test('angle lookahead leaves comparisons, dereferences and shifts intact',()=>{
   }`);
   run();
   assert.equal(cpu.memory_read(4000),7);
+});
+
+test('unit uses no slots in generic values, arrays, calls or function pointers and keeps effects', () => {
+  const b = load(`struct Pair<T> { first: Uint, tag: T, last: Uint }
+static empty: () = ()
+static pair: Pair<()> = Pair<()> { first: 20, tag: (), last: 22 }
+static flags: &3 () = [(); 3]
+fn id<T>(x: T): T = x
+fn mark() { *(4000 as *Uint) = *(4000 as *Uint) + 1 }
+fn sum(a: Uint, x: (), b: Uint, c: Uint, y: (), d: Uint): Uint = a+b+c+d
+fn main() {
+  let u = id(empty)
+  let fnPtr: (()) -> () = id<()>
+  let v = fnPtr(())
+  let mixed = (pair.first, u, pair.last)
+  let units = [mark(); 90000]
+  let view: &() = &flags
+  *(4004 as *Uint) = sum(mixed.0, mark(), mixed.2, 3, mark(), 4)
+  *(4008 as *Uint) = sizeOf<Pair<()>>() + sizeOf<(Uint, (), Uint)>()
+  *(4012 as *Uint) = sizeOf<&3 ()>() + view.size
+  *(4016 as *Uint) = units.size
+  view[1]
+}`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012,4016].map(a=>cpu.memory_read(a)), [3,49,16,3,90000]);
+  assert.equal(b.analysis!.functions.get('sum')!.slots, 4);
+  assert.equal(b.analysis!.functions.get('id<()>')!.slots, 0);
+  assert.equal(b.analysis!.main.variables.find(v=>v.node.text==='u')!.type.size, 0);
+  assert.match(compile('fn main(){ let f: () -> () = { -> () }; f(()); }').error!.message, /expects 0/i);
 });
 
 test('named and zero-sized values have concrete layouts and pass by value',()=>{
@@ -1083,6 +1112,62 @@ test('named and zero-sized values have concrete layouts and pass by value',()=>{
   assert.deepEqual([4000,4004,4008,4012].map(n=>cpu.memory_read(n)),[0,20,19,75]);
   assert.equal(b.analysis!.main.variables[0].type.size,0);
 });
+test('nested tuple and array bindings copy once, respect packed offsets, and shadow together', () => {
+  const b = load(`static calls: Uint = 0
+fn take(x: Uint): (Uint, &3 Byte) {
+  calls = calls + 1
+  (x + 1, [2, 7, 9])
+}
+inline fn flip<T>(pair: (T,T)): (T,T) {
+  let (a, b) = pair
+  (b, a)
+}
+fn main() {
+  let x = 40
+  let (x, [a, _, b]) = take(x)
+  let (a, b) = flip((a,b))
+  let bytes: &3 Byte = [1,2,3]
+  let [first, mid, last] = bytes
+  mid = 17
+  bytes[0] = 8
+  let (single,) = (42,)
+  let ((unit, y), _) = (((), 12), false)
+  *(4000 as *Uint) = calls
+  *(4004 as *Uint) = x + first as Uint
+  *(4008 as *Uint) = (a as Uint) * 10 + b as Uint
+  *(4012 as *Uint) = mid as Uint + (bytes[1] as Uint) + (last as Uint)
+  *(4016 as *Uint) = single + y
+  unit
+}`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012,4016].map(a=>cpu.memory_read(a)), [1,42,92,22,54]);
+  const vars = b.analysis!.main.variables;
+  const xs = vars.filter(v => v.node.text === 'x');
+  assert.equal(xs[0].until, xs[1].from);
+  assert.equal(vars.find(v=>v.node.text==='mid')!.offset, vars.find(v=>v.node.text==='first')!.offset + 1);
+  assert.ok(!vars.some(v => v.node.text === '_'));
+});
+
+test('destructuring accepts annotations and checks exact shape, arity and distinct names', () => {
+  load(`fn main(){
+    let [a,b,c]: &3 Char = "abc"
+    let ((), (x,)) = ((), (b,))
+    *(4000 as *Uint) = x as Uint
+  }`);
+  run();
+  assert.equal(cpu.memory_read(4000),98);
+  for (const [stmt, reason] of [
+    ['let (a,b) = (1,2,3)', /needs 3 positions, got 2/],
+    ['let [a,b] = [1]', /needs 1 position, got 2/],
+    ['let (a,b) = [1,2]', /Expected a tuple/],
+    ['let [a,b] = (1,2)', /fixed-size array/],
+    ['let [a,b] = "ab"', /fixed-size array/],
+    ['let (a,[a,b]) = (1,[2,3])', /Duplicate binding a/],
+    ['let (a) = (1,)', /one-element tuple/],
+    ['let [a,b] = [a,1]', /Unknown variable a/],
+  ] as const) assert.match(compile('fn main(){'+stmt+'}').error?.message ?? '',reason,stmt);
+});
+
 test('tuple expressions, typed singletons, generics and arrays of records',()=>{
   load(`fn swap<A,B>(p:(A,B)): (B,A) { (p.1,p.0) }
     fn main() {
@@ -1921,7 +2006,7 @@ test('sequence type syntax is separate from address expressions and array litera
     ['let bad = &3;', /addressable value/],
     ['let bad: &3 = [0;3];', /Expected a type/],
     ['let bad: &0 Byte = [0];', /Array length/],
-    ['sizeOf<&3 ()>();', /element type with storage/],
+    ['sizeOf<&3 !>();', /value type for the element/],
     ['let old: [Uint; 2] = [1,2];', /Fixed arrays use &5 T/],
     ['let old: &[Char] = "ab";', /Slice types use &T/],
     ['let bad: &3 Uint = [1,2];', /Expected &3 Uint, got &2 Uint/],
@@ -2417,7 +2502,7 @@ test('opaque pointers require a concrete pointee to access memory or offset the 
     ['let q: *Uint = p;', /Expected \*Uint, got \*\(\)/],
     ['let n = 1; let q: *() = &n;', /Expected \*\(\), got \*Uint/],
     ['let q: *! = p;', /pointer target/],
-    ['let n = ();', /must hold a value/],
+    ['let n = panic();', /must hold a value/],
   ] as const) {
     const b = compile(`fn main() { let p: *() = 4000 as *(); ${stmt} }`);
     assert.match(b.error?.message ?? '', message, stmt + ' gave ' + b.error?.message);
