@@ -20,6 +20,8 @@ Brackets link to a declaration when the IDE can resolve it. Backticks only forma
 
 Click the gutter or press F9 to toggle a breakpoint. F5 starts or resumes debugging. Step over with F10, into a call with F11 and out with Shift+F11. Use EmberASM above the editor to view generated instructions or save an editable copy. Value evaluates an expression on an isolated CPU. Memory accepts addresses and labels.
 
+In the debugger, **Call stack** lists the current function first. Select a function to inspect its parameters and locals, or select its file and line to visit the call site. The arrow stays on the executing frame. Expand a variable to see its fields, elements, or pointer target. Select an address to highlight that storage in **Memory**. **Statics** shows program-wide values separately. The **Memory** and **Stack** buttons below the registers open the live CPU views, including on phones.
+
 The IDE autosaves browser files. New browser workspaces start with your old playground drafts and ASM slots. If you already used both editors, press F1 and choose **Recover playground files** to copy a saved file without overwriting your work. Clearing site storage removes browser files. Download files you want to keep elsewhere.
 
 In browsers with a directory picker, Open local folder switches to a separate project. It reads UTF-8 Ember and assembly files up to 1 MB each, skipping hidden and build directories. Save (Ctrl+S) writes the active file explicitly and checks for external edits. Reopen the folder after reloading. Local file names and contents stay out of browser storage. Import and Download are also available without folder access.

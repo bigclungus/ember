@@ -197,10 +197,22 @@
         <details open>
           <summary>Registers</summary>
           <div id="registers"></div>
+          <div class="debug-links">
+            <button id="open-memory" data-icon="circuit-board">Memory</button>
+            <button id="open-stack" data-icon="layers">Stack</button>
+          </div>
         </details>
         <details open>
-          <summary>Locals &amp; call stack</summary>
-          <pre id="locals"></pre>
+          <summary>Call stack</summary>
+          <div id="frames"></div>
+        </details>
+        <details open>
+          <summary>Locals <span id="selected-frame"></span></summary>
+          <div id="locals"></div>
+        </details>
+        <details>
+          <summary>Statics</summary>
+          <div id="statics"></div>
         </details>
         <details open>
           <summary>Breakpoints</summary>

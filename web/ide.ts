@@ -27,7 +27,8 @@ import { Libraries, libraryName } from './github.js';
 import {board} from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
-import { mountDevices, loadImage, localRows, instructionStatus } from './runtime.js';
+import { mountDevices, loadImage, instructionStatus } from './runtime.js';
+import { frameInspector } from './ide-frames.js';
 import type { Tree } from './language.js';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -852,6 +853,7 @@ function pane(view: string) {
   }
   $('dock').hidden = false;
   closeDrawers();
+  inspected = undefined;
   panel = view;
   for (const b of document.querySelectorAll<HTMLElement>('[data-view]'))
     b.classList.toggle('selected', b.dataset.view === view);
@@ -1227,8 +1229,11 @@ function controls() {
   for (const id of ['debug', 'run', 'build']) btn(id).disabled = running;
   $('state').textContent = !session ? 'Idle' : finished ? 'Halted' : running ? 'Running' : 'Paused';
 }
+on('open-memory', () => pane('memory'));
+on('open-stack', () => pane('stack'));
+let inspected: number | undefined;
 function memory() {
-  if ($('ram').hidden) return;
+  if ($('ram').hidden || $('dock').hidden) return;
   const table = $('cells');
   table.replaceChildren();
   if (!session) {
@@ -1264,6 +1269,7 @@ function memory() {
         i === pc ? 'pc' : session.program.stackEnabled && i === sp ? 'sp' : '',
         formatWord(n, input('format').value as Parameters<typeof formatWord>[1], cpu, width),
       );
+      if (i === inspected) td.classList.add('inspected');
       td.title = 'Address ' + i + ' · ' + n;
       tr.append(td);
     }
@@ -1279,7 +1285,7 @@ $('jump').onsubmit = (e) => {
     return;
   }
   follow = false;
-  page = n;
+  page = inspected = n;
   memory();
 };
 on('previous', () => {
@@ -1293,6 +1299,20 @@ on('next', () => {
   memory();
 });
 $('unit').onchange = $('format').onchange = memory;
+const renderFrames = frameInspector(
+  mapFile,
+  show,
+  (address, bytes) => {
+    input('unit').value = bytes < 4 || address % 4 ? '1' : '4';
+    pane('memory');
+    input('address').value = String(address);
+    follow = false;
+    inspected = page = address;
+    memory();
+    const cell = $('cells').querySelector('td.inspected');
+    cell?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  },
+);
 const registerNames = ['a', 'b', 'c', 'd', 'e', 'f', 'pc', 'sp', 's', 'cause'] as const;
 function refresh() {
   for (const f of refreshDevices) f();
@@ -1307,9 +1327,8 @@ function refresh() {
     el.classList.toggle('good', el.textContent !== value && !!session);
     el.textContent = value;
   }
-  $('locals').textContent = session
-    ? localRows(cpu, session.build).join('\n') || 'No active source frame.'
-    : 'Start debugging to inspect locals.';
+  renderFrames(cpu, session?.build, !!session, running, finished);
+  $('devices').closest('details')!.hidden = !!session && !board && !session.program.devices.length;
   memory();
   controls();
 }

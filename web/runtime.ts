@@ -1,3 +1,4 @@
+import type { Binding, FunctionInfo } from './analysis.js';
 import { location, stopReason, type Build } from './compiler.js';
 import { displayWord, type Ty } from './types.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
@@ -256,48 +257,77 @@ export function inspectValue(
   return displayWord(t, word);
 }
 
-export function localRows(cpu: Cpu, snapshot?: Build) {
-  let pc = cpu.pc() >>> 0,
-    f = cpu.register_f() >>> 0;
-  const functions = snapshot?.analysis && [...snapshot.analysis.functions.values()];
-  const rows: string[] = [];
-  if (functions) {
-    const raw = functions.find(
-      (fn) => fn.entry <= pc && pc < fn.end && fn.node.children.at(-1)?.kind === 'AsmBody',
-    );
-    if (raw) rows.push(raw.node.text + '()    asm fn · arguments in registers / stack');
-    const top = snapshot?.program?.memoryBytes ?? MEMORY_BYTES;
-    const bottom = top - (snapshot?.program?.stackBytes ?? MEMORY_BYTES - STACK_BOTTOM);
-    while (f >= bottom && f <= top - 8) {
-      const fn = functions.find((fn) => fn.frame <= pc && pc < fn.exit);
-      if (!fn) break;
-      rows.push(fn.node.text + '()    F = ' + f);
-      const visible = new Map(
-        fn.variables.filter((v) => pc >= v.from && pc < v.until).map((v) => [v.node.text, v]),
-      );
-      for (const v of visible.values())
-        rows.push(
-          '  ' +
-            v.node.text +
-            ': ' +
-            v.type +
-            ' = ' +
-            inspectValue(cpu, snapshot, v.type, f + v.offset) +
-            '    ' +
-            location(v),
-        );
-      const parent = cpu.memory_read(f) >>> 0;
-      if (parent <= f) break;
-      pc = (cpu.memory_read(f + 4) >>> 0) - 4;
-      f = parent;
+export interface SourceFrame {
+  fn: FunctionInfo;
+  pc: number;
+  fp?: number;
+  raw: boolean;
+}
+
+// Only follow Ember frames. Assembly can repurpose F or use an arbitrary
+// stack layout, so guessing its caller could turn unrelated RAM into locals.
+export function sourceFrames(cpu: Cpu, build: Build, limit = 128) {
+  const frames: SourceFrame[] = [];
+  const functions = [...(build.analysis?.functions.values() ?? [])];
+  const top = build.program?.memoryBytes ?? MEMORY_BYTES;
+  const bottom = top - (build.program?.stackBytes ?? MEMORY_BYTES - STACK_BOTTOM);
+  let pc = cpu.pc() >>> 0;
+  let fp = cpu.register_f() >>> 0;
+  while (frames.length < limit) {
+    const fn = functions.find(f => f.entry <= pc && pc < f.end);
+    if (!fn) break;
+    const raw = fn.node.children.at(-1)?.kind === 'AsmBody';
+    if (raw || pc < fn.frame || pc >= fn.exit) {
+      frames.push({ fn, pc, raw });
+      break;
+    }
+    if (fp < bottom || fp > top - 8 || fp % 4) break;
+    frames.push({ fn, pc, fp, raw });
+    const parent = cpu.memory_read(fp) >>> 0;
+    if (parent <= fp) break;
+    // The saved PC points just past the four-byte CALL. Its source line
+    // and visible bindings belong to the call itself.
+    pc = (cpu.memory_read(fp + 4) >>> 0) - 4;
+    fp = parent;
+  }
+  return frames;
+}
+
+export function visibleBindings({fn, pc, fp}: SourceFrame) {
+  const visible = new Map<string, Binding>();
+  if (fp !== undefined) {
+    for (const v of fn.variables) {
+      if (pc >= v.from && pc < v.until) visible.set(v.node.text, v);
     }
   }
-  for (const [name, g] of snapshot?.analysis?.globals ?? []) {
-    const addr = snapshot?.program?.symbols.get(snapshot.analysis!.globalLabels.get(name)!.toUpperCase());
-    if (addr !== undefined)
-      rows.push(
-        'static ' + name + ': ' + g.declared + ' = ' + inspectValue(cpu, snapshot, g.declared!, addr),
-      );
+  return [...visible.values()];
+}
+
+export function staticBindings(build: Build) {
+  const values = [];
+  for (const [name, g] of build.analysis?.globals ?? []) {
+    const label = build.analysis!.globalLabels.get(name);
+    const address = label && build.program?.symbols.get(label.toUpperCase());
+    if (typeof address === 'number' && g.declared) values.push({ name, type: g.declared, address });
+  }
+  return values;
+}
+
+export function localRows(cpu: Cpu, snapshot?: Build) {
+  const rows: string[] = [];
+  if (!snapshot) return rows;
+  for (const frame of sourceFrames(cpu, snapshot)) {
+    const name = frame.fn.node.text + '()';
+    if (frame.raw) rows.push(name + '    asm fn · arguments in registers / stack');
+    if (frame.fp === undefined) continue;
+    rows.push(name + '    F = ' + frame.fp);
+    for (const v of visibleBindings(frame)) {
+      const value = inspectValue(cpu, snapshot, v.type, frame.fp + v.offset);
+      rows.push('  ' + v.node.text + ': ' + v.type + ' = ' + value + '    ' + location(v));
+    }
+  }
+  for (const { name, type, address } of staticBindings(snapshot)) {
+    rows.push('static ' + name + ': ' + type + ' = ' + inspectValue(cpu, snapshot, type, address));
   }
   return rows;
 }

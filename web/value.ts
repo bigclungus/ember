@@ -66,7 +66,8 @@ export function describe(state:State, type:Ty, at:number) {
     if (size && !valid(base,size*type.stride)) return {error:text+' · outside memory'};
     if (type.element!.kind==='char') {
       const chars = Array.from({length:Math.min(size,64)},(_,i)=>cpu.memory_byte(base+i));
-      text = JSON.stringify(String.fromCharCode(...chars))+(size>64?'…':'')+' · '+text;
+      const preview = JSON.stringify(String.fromCharCode(...chars))+(size>64?'…':'');
+      return {base,size,preview,text:preview+' · '+text};
     }
     return {base,size,text};
   }
