@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { endpoint, completion, readScope, searchDocs, replacement } from './ide-relay.js';
+import { chatDefaults, endpoint, completion, readScope, searchDocs, replacement } from './ide-relay.js';
 import { compile, sourceSpan } from './compiler.js';
 import { metadata } from './toolchain.js';
 
@@ -59,4 +59,13 @@ test('Generated ASM instruction maps back across module files', () => {
   const span = sourceSpan(build, build.lines[idx]);
   assert.equal(span.file, '/math.mbr');
   assert.equal(span.line, 2);
+});
+
+test('chat prefers the advertised Sol 6.2 ID with medium effort, else auto without an effort override', () => {
+  for (const model of ['sol-6.2', 'Sol 6.2', 'provider/sol-6.2', 'sol6.2']) {
+    assert.deepEqual(chatDefaults(['auto', 'unrelated', model]), { model, effort: 'medium' });
+  }
+  for (const ids of [[], ['other'], ['sol-6.20', 'sol-6.2-mini', 'not-sol-6.2']]) {
+    assert.deepEqual(chatDefaults(ids), { model: 'auto', effort: '' });
+  }
 });

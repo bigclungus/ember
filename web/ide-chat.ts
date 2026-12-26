@@ -4,6 +4,8 @@ import { symbols } from './ide-language.js';
 import { metadata } from './toolchain.js';
 import {
   relay,
+  chatDefaults,
+  sol62,
   endpoint,
   completion,
   readScope,
@@ -70,15 +72,29 @@ export function createChat(m: typeof M, host: Host) {
     config = el('connection');
   const model = el('chat-model') as HTMLSelectElement;
   const custom = field('custom-model');
+  const effort = field('effort');
+  let pickedModel = false,
+    pickedEffort = false;
+  effort.onchange = () => {
+    pickedEffort = true;
+  };
   model.onchange = () => {
+    pickedModel = true;
+    if (!pickedEffort) effort.value = sol62(model.value) ? 'medium' : '';
     custom.hidden = model.value !== '';
     updateModel();
   };
-  function choices(ids: string[]) {
+  function choices(ids: string[], refresh = false) {
+    const defaults = chatDefaults(ids);
+    const previous = model.value;
+    pickedModel = refresh && pickedModel && (!previous || previous === 'auto' || ids.includes(previous));
+    pickedEffort = refresh && pickedEffort;
     const models = [...new Set([...ids.filter(Boolean), 'auto'])];
     model.replaceChildren(...models.map((id) => new Option(id, id)), new Option('Custom…', ''));
-    custom.hidden = true;
-    custom.value = '';
+    model.value = pickedModel ? previous : defaults.model;
+    if (!pickedEffort) effort.value = pickedModel ? (sol62(previous) ? 'medium' : '') : defaults.effort;
+    custom.hidden = model.value !== '';
+    if (!pickedModel) custom.value = '';
   }
   choices([]);
   const phone = matchMedia('(max-width: 920px)');
@@ -444,7 +460,7 @@ export function createChat(m: typeof M, host: Host) {
       const ids: string[] = result.data
         .map((x: { id: string }) => x.id)
         .filter((s: unknown) => typeof s === 'string');
-      choices(ids);
+      choices(ids, connected === cfg.base);
       connected = cfg.base;
       label.textContent = ids.length + ' models · ' + new URL(connected).host;
       showSettings(false);

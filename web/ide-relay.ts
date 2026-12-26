@@ -1,3 +1,12 @@
+// Preserve the exact ID advertised by the relay, including a provider prefix.
+export function sol62(id: string) {
+  return /^(?:[\w.+-]+[/:])*sol[ _-]?6[._-]2$/i.test(id);
+}
+export function chatDefaults(ids: string[]) {
+  const model = ids.find(id => id.toLowerCase() === 'sol-6.2') ?? ids.find(sol62);
+  return model ? { model, effort: 'medium' } : { model: 'auto', effort: '' };
+}
+
 export interface Relay {
   base: string;
   token: string;
