@@ -147,6 +147,9 @@ fn execute(
         cpu = instruction
             .execute(&cpu)
             .map_err(|e| (pc, format!("{e:?}")))?;
+        if cpu.parked {
+            return Err((pc, "WFI cannot wake without board devices in a unit test".into()));
+        }
     }
     Err((cpu.pc, format!("Test exceeded {STEP_LIMIT} instructions")))
 }

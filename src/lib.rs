@@ -149,6 +149,13 @@ pub struct Cpu {
     pub cause: Word,
     /// HALT stops execution until the CPU is reset or replaced.
     pub halted: bool,
+    /// WFI has retired. PC points at the instruction to resume after IRET.
+    pub parked: bool,
+}
+
+/// A successful hardware interrupt entry can also retire a pending WFI.
+pub struct IrqEntry {
+    pub retired_wfi: bool,
 }
 
 impl Cpu {
@@ -171,18 +178,36 @@ impl Cpu {
 
     pub fn stack_enabled(&self) -> bool { self.memory.stack_enabled }
 
-    /// Enter one pending interrupt atomically, before fetching the next instruction.
-    pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
-        if self.halted || self.in_interrupt() || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
-        let Some(n) = self.memory.board.as_ref().and_then(Board::pending) else { return Ok(false); };
-        *self = self.vector_interrupt(n, self.pc, CAUSE_IRQ)?;
-        Ok(true)
+    fn interruptible(&self) -> bool {
+        !self.halted && !self.in_interrupt() && self.s & INTERRUPT_FLAG != 0
     }
 
-    fn vector_interrupt(&self, n: u8, resume: Word, source: Word) -> Result<Self, InstructionExecutionError> {
+    // An IRQ arriving at WFI satisfies that wait immediately. A parked CPU
+    // already advanced PC, even when the next instruction is another WFI.
+    fn at_wfi(&self) -> bool {
+        !self.parked && self.memory.read(self.pc).ok().and_then(|w| EncodedInstruction::decode(w).ok())
+            == Some(EncodedInstruction::WaitForInterrupt)
+    }
+
+    /// Enter one pending interrupt atomically, before fetching the next instruction.
+    pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
+        Ok(self.service_interrupt_in(self.memory.top())?.is_some())
+    }
+
+    /// Restrict handler targets to the loaded program and report instruction retirement.
+    pub fn service_interrupt_in(&mut self, image_end: Word) -> Result<Option<IrqEntry>, InstructionExecutionError> {
+        if !self.interruptible() { return Ok(None); }
+        let Some(n) = self.memory.board.as_ref().and_then(Board::pending) else { return Ok(None); };
+        let retired_wfi = self.at_wfi();
+        let resume = if retired_wfi { self.pc.wrapping_add(4) } else { self.pc };
+        *self = self.vector_interrupt(n, resume, CAUSE_IRQ, image_end)?;
+        Ok(Some(IrqEntry { retired_wfi }))
+    }
+
+    fn vector_interrupt(&self, n: u8, resume: Word, source: Word, image_end: Word) -> Result<Self, InstructionExecutionError> {
         let invalid = |_| InstructionExecutionError::InvalidVector(n);
         let target = self.memory.read(4 + Word::from(n) * 4).map_err(invalid)?;
-        if target==0 || target & 3 != 0 || target >= self.memory.stack_bottom() {
+        if target==0 || target & 3 != 0 || target >= image_end || target >= self.memory.stack_bottom() {
             return Err(InstructionExecutionError::InvalidVector(n));
         }
         self.memory.read(target).map_err(invalid)?;
@@ -196,6 +221,7 @@ impl Cpu {
         next.sp -= 8;
         next.s &= !INTERRUPT_FLAG;
         next.pc = target;
+        next.parked = false;
         next.cause = source | Word::from(n);
         Ok(next)
     }
@@ -329,7 +355,7 @@ pub fn encode_instruction(op: Word, dst: Word, operand: Word, offset: i32) -> Wo
         3..=8 | 12..=14 | 22..=27 | 38 | 39 if operand < 16 && i16::try_from(offset).is_ok() =>
             op | dst << 8 | operand << 12 | (offset as Word) << 16,
         18 | 19 if operand == 0 => op | dst << 8,
-        1 | 21 | 28..=31 if dst == 0 && operand == 0 => op,
+        1 | 21 | 28..=31 | 43 if dst == 0 && operand == 0 => op,
         _ => return 0,
     };
     if EncodedInstruction::decode(word).is_ok() { word } else { 0 }

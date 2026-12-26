@@ -61,6 +61,7 @@ export function instructionStatus(result: number, cpu: Cpu, length: number, buil
   if (stackErrors[result]) {
     return stackErrors[result];
   }
+  if (cpu.parked()) return 'Waiting for interrupt.';
   if (result === 0 || cpu.pc() >>> 0 >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }

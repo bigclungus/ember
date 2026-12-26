@@ -12,6 +12,7 @@ export interface Cpu {
   append(word: number): number;
   step(): number;
   retired(): number;
+  parked(): number;
   board_lines(irq:number, waiting:number):void;
   board_share(start:number,bytes:number):number;
   dma_write(address:number,value:number):number;
@@ -36,7 +37,7 @@ export interface Cpu {
 }
 
 const arities: { [K in keyof Cpu]: Parameters<Cpu[K]>['length'] } = {
-  encode: 4, valid_instruction: 1, reset: 0, configure: 2, enable_stack: 0, append: 1, step: 0, retired:0, board_lines:2, dma_write:2, board_share:2, call_depth: 0,
+  encode: 4, valid_instruction: 1, reset: 0, configure: 2, enable_stack: 0, append: 1, step: 0, retired:0, parked:0, board_lines:2, dma_write:2, board_share:2, call_depth: 0,
   register_cause: 0, register_s: 0, register_a: 0, register_b: 0, register_c: 0, register_d: 0, register_e: 0, register_f: 0, register_sp: 0, pc: 0,
   board_init:3, board_attach:5, board_input:2, board_clock:1,
   take_write: 0, memory_byte: 1, memory_read: 1,

@@ -69,6 +69,7 @@ export class BoardSession {
       'register_e',
       'register_f',
       'register_cause',
+      'parked',
     ] as const;
     const access: Partial<Cpu> = {
       memory_read: (a) => (a % 4 ? 0 : ram[a / 4] | 0),

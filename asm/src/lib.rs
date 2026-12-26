@@ -5,7 +5,7 @@ use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
 type R<T> = Result<T, String>;
-pub const OPS: [&str; 43] = [
+pub const OPS: [&str; 44] = [
     "",
     "NOP",
     "",
@@ -49,6 +49,7 @@ pub const OPS: [&str; 43] = [
     "",
     "",
     "INT",
+    "WFI",
 ];
 pub const REGS: [&str; 10] = ["A", "B", "C", "S", "PC", "SP", "D", "E", "F", "CAUSE"];
 pub fn code(op: &str) -> Option<u32> {
@@ -106,7 +107,7 @@ pub fn disassemble(w: u32) -> String {
         OPS[(c & 127) as usize]
     };
     match c {
-        1 | 21 | 28..=31 => op.into(),
+        1 | 21 | 28..=31 | 43 => op.into(),
         42 => format!("{op} {}", w >> 8),
         18 | 19 => format!("{op} {d}"),
         _ if branch(op) => format!("{op} {}", w >> 8),
@@ -297,7 +298,7 @@ impl Symbols {
         let mut c = code(op).ok_or_else(|| format!("unknown instruction {op}"))?;
         let (mut d, mut v, mut off) = (0, 0, 0);
         match c {
-            1 | 21 | 28..=31 => {
+            1 | 21 | 28..=31 | 43 => {
                 if !args.is_empty() {
                     return Err(format!("{op} takes no operands"));
                 }

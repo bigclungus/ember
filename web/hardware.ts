@@ -30,7 +30,8 @@ start:
   mov a, 1
   mov [0xE0008], a
   enableint
-wait: jmp wait
+wait: wfi
+  jmp wait
 
 keyIRQ:
   push a
@@ -64,7 +65,7 @@ fn main() {
     *(8 as *() -> ()) = keyIRQ
     *(0xE0008 as *Word) = 1
     asm { enableint }
-    loop {}
+    loop { asm { wfi } }
 }`;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
   const e = document.createElement(tag);

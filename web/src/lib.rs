@@ -38,26 +38,21 @@ impl Session {
         self.retired = false;
         if self.cpu.halted { return 12; }
         if self.cpu.pc & 3 != 0 { return 13; }
-        if self.cpu.pc as usize >= self.length { return 0; }
-        let can_interrupt = !self.cpu.in_interrupt() && self.cpu.s & ember_cpu::INTERRUPT_FLAG != 0;
-        if let Some(board)=&mut self.cpu.memory.board {
-            board.tick();
-            if can_interrupt {
-                if let Some(n)=board.pending() {
-                    if self.cpu.memory.read(4+4*n as u32).map_or(true,|addr|addr as usize>=self.length){return 14;}
-                }
-            }
-        }
-        match self.cpu.service_interrupt() {
-            Ok(true) => {
+        if !self.cpu.parked && self.cpu.pc as usize >= self.length { return 0; }
+        if let Some(board) = &mut self.cpu.memory.board { board.tick(); }
+        match self.cpu.service_interrupt_in(self.length as Word) {
+            Ok(Some(entry)) => {
+                self.retired = entry.retired_wfi;
                 self.caller_sp.push(self.cpu.sp + 8);
                 self.note_word(self.cpu.sp + 4);
                 self.note_word(self.cpu.sp);
                 return 1;
             }
-            Ok(false) => {},
+            Ok(None) => {},
             Err(error) => return error_code(error),
         }
+        // Device clocks and IRQ arbitration continue, but no fetch or retirement.
+        if self.cpu.parked { return 1; }
         let candidate = &self.cpu;
         let Ok(word) = candidate.memory.read(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
@@ -133,6 +128,8 @@ pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borro
 pub extern "C" fn step() -> u32 { SESSION.with(|s| s.borrow_mut().step()) }
 #[unsafe(no_mangle)]
 pub extern "C" fn retired() -> u32 { SESSION.with_borrow(|s| s.retired as u32) }
+#[unsafe(no_mangle)]
+pub extern "C" fn parked() -> u32 { SESSION.with_borrow(|s| s.cpu.parked as u32) }
 #[unsafe(no_mangle)]
 pub extern "C" fn board_lines(irq: Word, waiting: Word) {
     SESSION.with_borrow_mut(|s| if let Some(b) = s.cpu.memory.board.as_mut() {

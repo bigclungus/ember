@@ -264,15 +264,15 @@ function execute(mode?: StepMode) {
     const batchSize=board?Math.min(4096,Math.max(1,Math.floor(board.hz/60))):256;
     for (let i=0;i<batchSize;i++) {
       const pc = cpu.pc()>>>0;
-      if (steps && ui?.breaks.has(pc)) { message = 'Breakpoint at ' + pc + '.'; break; }
+      if (steps && !cpu.parked() && ui?.breaks.has(pc)) { message = 'Breakpoint at ' + pc + '.'; break; }
       if (arrived && steps && (arrived(pc) || steps >= 10000)) {
         message = steps >= 10000 ? 'Paused after 10,000 instructions.' :
           mode === 'out' ? 'Returned to caller.' : 'Stepped one source line.';
         break;
       }
       message = executeOne();
-      steps++;
-      if (!ready || (cpu.pc()>>>0) >= length) break;
+      steps += cpu.retired();
+      if (!ready || (cpu.parked() ? mode || !board : (cpu.pc()>>>0) >= length)) break;
       if (i===batchSize-1) { render('Running…'); setTimeout(batch,board?1000*batchSize/board.hz:0); return; }
     }
     running = false;

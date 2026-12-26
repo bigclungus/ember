@@ -31,3 +31,10 @@ test('assert also works outside tests and does not accept a runtime message', ()
   assert.deepEqual([...b.faults.values()], ['Panic: ordered']);
   assert.match(compile('fn main() { let text="hi"; assert(true,text) }').error!.message,/literal/);
 });
+
+test('a parked unit test reports that no board can wake it', () => {
+  const {input} = projectInput('@test fn wait() { asm { enableint }; asm { wfi } }', new Map(), '/lib.mbr');
+  const report = request<TestReport>(Op.Test, JSON.stringify(input), 1);
+  assert.deepEqual(report.diagnostics, []);
+  assert.match(report.cases[0].failure!.reason, /WFI cannot wake/);
+});

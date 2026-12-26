@@ -29,12 +29,14 @@ test('IRQ wrappers dispatch board input, debug peeks preserve events, resets cle
     for (let i = 0; i < n; i++) assert.equal(cpu.step(), 1, 'PC ' + cpu.pc());
   };
   step(50);
+  assert.equal(cpu.parked(), 1);
   cpu.board_input(b.base, 4);
   cpu.board_input(b.base, 4 | 256);
   assert.equal(cpu.memory_read(b.base), 4);
   assert.equal(cpu.memory_byte(b.base), 4);
   assert.equal(cpu.memory_read(b.base + 12), 2);
   step(300);
+  assert.equal(cpu.parked(), 1);
   assert.equal(cpu.memory_read(b.base + 12), 0);
   assert.equal(cpu.memory_read(0xe1010), 65);
   assert.equal(cpu.call_depth(), 1);
@@ -111,4 +113,35 @@ test('one Ember handler distinguishes INT 1 and keyboard IRQ 1 through CAUSE', (
   } finally {
     selectBoard();
   }
+});
+
+test('starter timer keeps ticking through WFI and wakes the CPU for IRQ 3', () => {
+  const p = assemble(`jmp start
+@asm:data 0, 0, 0, timer
+start:
+  mov a, 2
+  mov [0xe2108], a
+  mov a, 5
+  mov [0xe210c], a
+  enableint
+  wfi
+  mov c, 42
+  halt
+timer:
+  mov b, cause
+  mov a, 1
+  mov [0xe2110], a
+  iret`);
+  loadImage(cpu, p, undefined, starter());
+  let idle = 0;
+  for (let i = 0; i < 200; i++) {
+    const code = cpu.step();
+    if (code === 12) break;
+    assert.equal(code, 1);
+    if (cpu.parked() && !cpu.retired()) idle++;
+  }
+  assert.ok(idle > 50);
+  assert.equal(cpu.register_b(), 0x103);
+  assert.equal(cpu.register_c(), 42);
+  assert.equal(cpu.call_depth(), 0);
 });

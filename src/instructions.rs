@@ -372,6 +372,7 @@ impl Instruction for Ret {
 pub enum EncodedInstruction {
     Nop,
     Halt,
+    WaitForInterrupt,
     Binary { op: Operation, dst: Register, src: Operand },
     Load(Load),
     Store(Store),
@@ -434,6 +435,7 @@ impl EncodedInstruction {
         Ok(match self {
             Self::Nop => 1,
             Self::Halt => 31,
+            Self::WaitForInterrupt => 43,
             Self::Binary { op, dst, src: Operand::Register(src) } => pair(op as Word, dst, src, 0),
             Self::Binary { op, dst, src: Operand::Immediate(value) } => {
                 if value > 0xf_ffff {
@@ -485,7 +487,7 @@ impl EncodedInstruction {
         let second = || Register::from_bits((word >> 12) & 15);
         let offset = (word >> 16) as i16;
         let instruction = match code {
-            1 | 21 | 28..=31 => {
+            1 | 21 | 28..=31 | 43 => {
                 if word != code {
                     return Err(DecodeError::ReservedBits);
                 }
@@ -495,7 +497,8 @@ impl EncodedInstruction {
                     28 => Self::EnableInterrupts,
                     29 => Self::DisableInterrupts,
                     30 => Self::InterruptReturn,
-                    _ => Self::Halt,
+                    31 => Self::Halt,
+                    _ => Self::WaitForInterrupt,
                 }
             }
             42 => {
@@ -569,11 +572,18 @@ impl EncodedInstruction {
 }
 impl Instruction for EncodedInstruction {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        if cpu.halted {
+        if cpu.halted || cpu.parked {
             return Ok(cpu.clone());
         }
         match self {
             Self::Nop => Nop.execute(cpu),
+            Self::WaitForInterrupt => {
+                let mut next = Nop.execute(cpu)?;
+                // Don't get stuck in a context that cannot accept a hardware IRQ.
+                next.parked = cpu.interruptible()
+                    && cpu.memory.board.as_ref().and_then(crate::Board::pending).is_none();
+                Ok(next)
+            }
             Self::Halt => {
                 let mut next = cpu.clone();
                 next.halted = true;
@@ -610,7 +620,7 @@ impl Instruction for EncodedInstruction {
                 Ok(next)
             }
             Self::SoftwareInterrupt(n) => {
-                cpu.vector_interrupt(*n, cpu.pc.wrapping_add(4), crate::CAUSE_INT)
+                cpu.vector_interrupt(*n, cpu.pc.wrapping_add(4), crate::CAUSE_INT, cpu.memory.top())
             }
             Self::InterruptReturn => {
                 if !cpu.in_interrupt() {
@@ -646,6 +656,7 @@ mod tests {
         let instructions = [
             EncodedInstruction::Nop,
             EncodedInstruction::Halt,
+            EncodedInstruction::WaitForInterrupt,
             EncodedInstruction::Binary { op: Operation::Move, dst: C, src: Operand::Immediate(0xf_ffff) },
             EncodedInstruction::Binary { op: Operation::Move, dst: A, src: Operand::Register(B) },
             EncodedInstruction::Binary { op: Operation::Add, dst: B, src: Operand::Register(C) },

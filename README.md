@@ -717,7 +717,7 @@ fn main() {
     *(8 as *() -> ()) = keyIRQ
     *(0xE0008 as *Word) = 1
     asm { enableint }
-    loop {}
+    loop { asm { wfi } }
 }
 ```
 
@@ -732,7 +732,8 @@ start:
   mov a, 1
   mov [0xE0008], a
   enableint
-wait: jmp wait
+wait: wfi
+  jmp wait
 keyIRQ:
   push a
   mov a, [0xE0000]
@@ -740,6 +741,12 @@ keyIRQ:
   iret
 ```
 
+
+### Waiting for an interrupt
+
+`WFI` (opcode 43) advances PC once and parks the CPU until a hardware IRQ can be serviced. The IDE shows **Waiting**. Board clocks, timers and inputs keep working, but the CPU retires no instructions while parked. Run continues automatically on an IRQ. Stepping a parked CPU advances the board one cycle.
+
+If an IRQ is already pending at `WFI`, the CPU enters the handler immediately. In both cases `IRET` resumes at the following instruction. Acknowledge the device in the handler to prevent repeated delivery. With interrupts disabled or inside a handler, `WFI` acts like `NOP`. It never changes the interrupt mask. `HALT` still requires a reset.
 
 ### Shared interrupt handlers
 
@@ -783,10 +790,6 @@ increment:
 
 A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers choose which general registers to preserve. There is no privilege transition or built-in syscall ABI. The Ember board build reserves the table. Bare EmberASM images supply their own entries.
 
-### Planned work
-
-1. Park EmberCPU until an interrupt wakes it.
-
 ### Backlog
 
 - Build a drag-and-drop physical board editor with basic physics and snap-in slots for components. Explore Bevy and WebAssembly.
@@ -802,6 +805,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | Mnemonic | Syntax | Effect |
 | --- | --- | --- |
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
+| `WFI` | `WFI` | Wait for a hardware interrupt. Device clocks keep running. `IRET` resumes after `WFI`. With interrupts disabled or inside a handler, advance like `NOP`. |
 | `HALT` | `HALT` | Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU. |
 | `MOV` | `MOV reg, src` | Copy a register or a 20-bit immediate into a register. |
 | `MOV` | `MOV A, byte [buffer]` or `MOV byte [B + 1], A` | Read a byte with zero extension or write the low eight bits. Works with direct and register-relative addresses. Use word transfers for device registers. |
@@ -865,7 +869,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | `value` | An expression fitting a `word32`, or a string for `@asm:data` or `@asm:byte`. |
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Register names are reserved. Jumps, immediate operands, and data accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
-| Interrupts | For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
+| Interrupts | For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Enabled entry atomically pushes the resume address then S, clears S bit 2 and jumps to the handler. A pending IRQ at WFI saves PC + 4. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
 | SP / stack | PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |

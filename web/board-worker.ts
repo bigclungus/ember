@@ -71,6 +71,7 @@ function frame(reason?: string, code?: number) {
     cpu.register_e(),
     cpu.register_f(),
     cpu.register_cause(),
+    cpu.parked(),
   ];
   const result: Frame = {
     registers,
@@ -111,11 +112,20 @@ function batch() {
     while (sim.cycles < target) {
       const at = cpu.pc() >>> 0;
       const moved = sim.instructions > startAt;
-      if (stops.has(at) && (run.first || moved)) return pause('Breakpoint');
+      const parked = cpu.parked();
+      // A sleeping PC is a return address, not a fetch or a breakpoint hit.
+      if (!parked && stops.has(at) && (run.first || moved)) return pause('Breakpoint');
       if (moved && arrived?.(at)) return pause('Paused');
       if (run.mode && sim.instructions - startAt >= 100000) return pause('Step limit reached');
       const code = sim.tick();
-      if (code !== 1 || cpu.pc() >>> 0 >= limit) return pause('Stopped', code);
+      if (code !== 1 || (cpu.pc() >>> 0 >= limit && !cpu.parked())) return pause('Stopped', code);
+      // One debugger step can clock a waiting board without busy-stepping
+      // forever. Run continues ticking devices at the configured clock rate.
+      if (run.mode && cpu.parked()) return pause('Waiting for interrupt');
+      if (parked && !cpu.parked()) {
+        run.first = true;
+        if (run.mode === 'instruction') return pause('Paused');
+      }
       if (sim.cycles % 128 === 0) {
         drain();
         if (performance.now() >= end) break;

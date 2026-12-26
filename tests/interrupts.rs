@@ -133,3 +133,40 @@ fn cause_is_read_only_even_for_hand_built_instructions() {
         assert!(I::decode(op | (9 << 8)).is_err());
     }
 }
+
+#[test]
+fn wfi_parks_once_and_only_successful_entry_wakes_it() {
+    let mut c = cpu();
+    c.s |= INTERRUPT_FLAG;
+    c.pc = 128;
+    c.memory.write(132, I::WaitForInterrupt.encode().unwrap()).unwrap();
+    let mut waiting = I::WaitForInterrupt.execute(&c).unwrap();
+    assert!(waiting.parked);
+    assert_eq!(waiting.pc, 132);
+    assert_eq!(I::Halt.execute(&waiting).unwrap(), waiting);
+    assert!(!waiting.service_interrupt().unwrap());
+    waiting.memory.board.as_mut().unwrap().external_irq = Some(255);
+    let before = waiting.clone();
+    assert_eq!(waiting.service_interrupt(), Err(E::InvalidVector(255)));
+    assert_eq!(waiting, before);
+    waiting.memory.board.as_mut().unwrap().external_irq = Some(0);
+    assert!(waiting.service_interrupt().unwrap());
+    assert!(!waiting.parked);
+    assert_eq!((waiting.pc, waiting.cause), (12, 0x100));
+    waiting.memory.board.as_mut().unwrap().external_irq = None;
+    let resumed = I::InterruptReturn.execute(&waiting).unwrap();
+    assert_eq!((resumed.pc, resumed.sp, resumed.s), (132, c.sp, c.s));
+    assert!(I::WaitForInterrupt.execute(&resumed).unwrap().parked);
+}
+
+#[test]
+fn wfi_cannot_block_a_masked_or_nested_context() {
+    let mut c = cpu();
+    assert_eq!(I::WaitForInterrupt.execute(&c), I::Nop.execute(&c));
+    c.s |= INTERRUPT_FLAG;
+    c.memory.board.as_mut().unwrap().external_irq = Some(0);
+    assert!(c.service_interrupt().unwrap());
+    c.memory.board.as_mut().unwrap().external_irq = None;
+    c = I::EnableInterrupts.execute(&c).unwrap();
+    assert_eq!(I::WaitForInterrupt.execute(&c), I::Nop.execute(&c));
+}

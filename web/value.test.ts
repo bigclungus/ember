@@ -76,3 +76,8 @@ test('inspect raw words as eight hex digits', () => {
     assert.equal(describe(v, v.type, v.address).text, expected);
   }
 });
+
+test('a parked value expression reports that no board can wake it', () => {
+  const main = 'fn wait(): Uint { asm { enableint }; asm { wfi }; 1 }';
+  assert.throws(() => evaluate(main, new Map(), 'wait()'), /WFI cannot wake/);
+});

@@ -217,3 +217,30 @@ test('a fresh board is empty and text display wiring errors are actionable', () 
   t.banks![0].bytes = 7200;
   assert.throws(() => validate(t), /14,400/);
 });
+
+test('a clocked TypeScript peripheral can wake WFI without any CPU polling', async () => {
+  const b = textBoard();
+  b.nodes![0].source = '/counter.ts';
+  b.nodes![0].ports = {};
+  b.hz = 100;
+  const specs = await definitions(b, new Map([['/counter.ts', counterSource]]));
+  const sim = machine(b, assemble(`jmp start
+@asm:data 0, irq
+start:
+  enableint
+  wfi
+  halt
+irq:
+  mov a, [0xe0004]
+  mov [0xe0008], a
+  iret`), specs);
+  advance(sim, 10);
+  assert.equal(sim.instructions, 3);
+  assert.equal(sim.cpu.parked(), 1);
+  assert.equal(sim.devices[0].irq, true);
+  advance(sim, 14);
+  assert.equal(sim.cpu.parked(), 0);
+  assert.equal(sim.devices[0].irq, false);
+  assert.equal(sim.cpu.register_a(), 1);
+  assert.equal(sim.tick(), 12);
+});

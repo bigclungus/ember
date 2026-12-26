@@ -1486,7 +1486,7 @@ function controls() {
   btn('out').disabled = !paused || !cpu.call_depth();
   const canBuild = !running && hasProjectFiles();
   for (const id of ['debug', 'run', 'build']) btn(id).disabled = !canBuild;
-  $('state').textContent = !session ? 'Idle' : finished ? 'Halted' : running ? 'Running' : 'Paused';
+  $('state').textContent = !session ? 'Idle' : finished ? 'Halted' : running ? (cpu.parked() ? 'Waiting' : 'Running') : 'Paused';
 }
 on('open-memory', () => pane('memory'));
 on('open-stack', () => pane('stack'));
@@ -1626,7 +1626,7 @@ function resume(mode?: StepMode | 'instruction', first = false) {
   running = true;
   controls();
   execution.clear();
-  status('Running');
+  status(cpu.parked() ? 'Waiting for interrupt' : 'Running');
   if(simulation){simulation.resume(stops,first,mode);return;}
   const token = ++tick;
   function batch() {
@@ -1638,7 +1638,8 @@ function resume(mode?: StepMode | 'instruction', first = false) {
       if (steps > start && (single || arrived?.(at))) return pause('Paused');
       if (mode && steps - start >= 100000) return pause('Step limit reached');
       const code = cpu.step();
-      steps++;
+      steps += cpu.retired();
+      if (cpu.parked()) return pause('Waiting for interrupt. No board connected.');
       if (code !== 1 || cpu.pc() >>> 0 >= limit) {
         finished = true;
         const reason =
@@ -1668,7 +1669,13 @@ function start(run: boolean, reset = false) {
     if(board){
       simulation=new BoardSession(cpu,board,s.program,s.build,p=>files.get(p)?.getValue(),f=>{
         steps=f.instructions;
-        if(!f.reason){refresh();return;}
+        if (!f.reason) {
+          if (running && ($('state').textContent === 'Waiting') !== !!cpu.parked()) {
+            status(cpu.parked() ? 'Waiting for interrupt' : 'Running');
+          }
+          refresh();
+          return;
+        }
         simulation?.paused();
         if(f.code===undefined)return pause(f.reason);
         finished=true;

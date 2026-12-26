@@ -22,6 +22,7 @@ export function evaluate(main:string, files:Map<string,string>, expression:strin
     // Pause immediately after storing the result, while its frame is live.
     if (cpu.pc()===result.from) return {cpu,build,type:result.type,address:cpu.register_f()+result.offset,steps};
     const status = cpu.step();
+    if (cpu.parked()) throw Error('WFI cannot wake without board devices in the value inspector');
     if (status!==1) throw Error(stopReason(build,cpu) ?? faults[status] ?? 'Execution stopped');
   }
   throw Error('Expression exceeded 100,000 instructions');
