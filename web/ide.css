@@ -847,6 +847,9 @@ dialog::backdrop {
 }
 @media (max-width: 920px) {
   body {
+    /* A keyboard can pan the visual viewport as well as shrink it. */
+    position: fixed;
+    inset: var(--visible-top, 0px) 0 auto;
     height: var(--visible-height, 100dvh);
   }
   #center {
@@ -1838,15 +1841,16 @@ dialog::backdrop {
   .editing main {
     grid-row: 2;
   }
-  .editing #center {
-    grid-template-rows: minmax(0, 1fr) auto;
+  body.editing #center {
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .editing #touchbar {
+    grid-row: 1;
     display: flex;
     background: #1e2430;
     min-width: 0;
     align-items: center;
-    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
   }
   .editing #touchbar > button {
     display: inline-flex;
@@ -1860,6 +1864,9 @@ dialog::backdrop {
   }
   .editing #symbols button {
     flex: none;
+  }
+  .editing #edit-definition {
+    border-left: 1px solid #394457;
   }
   #done-edit {
     color: var(--accent);
@@ -1876,6 +1883,38 @@ dialog::backdrop {
   }
   .editing #edit-chat {
     border-left: 1px solid #394457;
+  }
+  .editing #edit-text {
+    font-weight: 600;
+    color: #9ac7fe;
+  }
+  .editing #touchbar.readonly :is(#edit-undo, #symbols button:not(#edit-docs)),
+  .editing #touchbar:has(#edit-text[aria-pressed='true']) :is(#symbols, #edit-undo, #edit-definition) {
+    display: none;
+  }
+  .editing #select-text {
+    margin-right: auto;
+  }
+  #editors:has(#native-text:not([hidden])) #editor {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  #native-text {
+    grid-area: 1 / 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    resize: none;
+    border: none;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 12px;
+    font: 16px/1.45 var(--mono);
+    tab-size: 2;
+    -webkit-user-select: text;
+    user-select: text;
   }
 }
 

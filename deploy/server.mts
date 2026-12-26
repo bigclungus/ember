@@ -32,6 +32,7 @@ const files: Record<string, [string, string]> = {
   '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],
   '/ide.js': ['ide.js', 'text/javascript; charset=utf-8'],
   '/ide-language.js': ['ide-language.js', 'text/javascript; charset=utf-8'],
+  '/ide-text.js': ['ide-text.js', 'text/javascript; charset=utf-8'],
   '/ide-files.js': ['ide-files.js', 'text/javascript; charset=utf-8'],
   '/runtime.js': ['runtime.js', 'text/javascript; charset=utf-8'],
   '/codicon.css': ['codicon.css', 'text/css; charset=utf-8'],

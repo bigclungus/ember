@@ -97,6 +97,8 @@
         </div>
         <div id="editors">
           <div id="editor"><span id="loading">Starting Monaco…</span></div>
+          <textarea id="native-text" aria-label="Plain text editor" spellcheck="false"
+            autocorrect="off" autocapitalize="off" autocomplete="off" hidden></textarea>
           <section id="assembly" hidden>
             <div class="bar">
               <h2>Live EmberASM</h2>
@@ -111,6 +113,8 @@
           <button id="edit-undo" data-icon="discard" aria-label="Undo"></button>
           <div id="symbols"></div>
           <button id="edit-definition" data-icon="go-to-file" aria-label="Go to definition" title="Go to definition"></button>
+          <button id="edit-text" aria-label="Use native text selection, copy and paste" aria-pressed="false">Text</button>
+          <button id="select-text" hidden>Select all</button>
           <button id="edit-chat" data-icon="sparkle" aria-label="Ask about selection"></button>
           <button id="done-edit">Done</button>
         </div>

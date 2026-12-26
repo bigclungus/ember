@@ -1,4 +1,5 @@
 import type { StdLibrary } from './ide-stdlib.js';
+import { nativeEditor } from './ide-text.js';
 import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
 import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
@@ -404,6 +405,7 @@ function show(path: string, line?: number, col = 1) {
     if (!tabs.includes(path)) tabs.push(path);
     editor.setModel(model);
     editor.updateOptions({ readOnly: !writable(path) });
+    $('touchbar').classList.toggle('readonly', !writable(path));
     if (views.has(path)) editor.restoreViewState(views.get(path)!);
     drawFiles();
     persist();
@@ -1464,8 +1466,18 @@ function closeDrawers() {
   if (compact.matches) $('inspector').hidden = true;
   updateToggles();
 }
+const plainText = nativeEditor(m, editor);
+let editorHeight = editor.getLayoutInfo().height;
+editor.onDidLayoutChange(({ height }) => {
+  const shrank = height < editorHeight;
+  editorHeight = height;
+  if (shrank && compact.matches && editor.hasTextFocus()) {
+    const cursor = editor.getPosition();
+    if (cursor) editor.revealPosition(cursor, m.editor.ScrollType.Immediate);
+  }
+});
 editor.onDidFocusEditorText(() => {
-  if (compact.matches && writable(active)) {
+  if (compact.matches) {
     endMenu();
     $('dock').hidden = true;
     // Monaco resolves the initial tap using the pre-focus editor coordinates.
@@ -1481,6 +1493,7 @@ function endMenu() {
   $('file-menu').setAttribute('aria-expanded', 'false');
 }
 function endEditing() {
+  plainText.close();
   document.body.classList.remove('editing');
   if (editor.hasTextFocus()) (document.activeElement as HTMLElement)?.blur();
 }
