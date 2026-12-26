@@ -51,6 +51,14 @@ export function part(kind: Kind, base: number, irq = 256): Part {
     y: kind === 'Display' ? 12 : 0,
   };
 }
+export const emptyBoard = (): Board => ({
+  version: 1,
+  base: 0xe0000,
+  hz: 50000,
+  parts: [],
+  nodes: [],
+  banks: [],
+});
 export const starter = (): Board => ({
   version: 1,
   base: 0xe0000,
@@ -140,6 +148,12 @@ export function validate(b: Board) {
       throw Error('Check peripheral paths and connect ports to existing banks.');
     if (!between(n.irq, 0, 256) || lines.has(n.irq)) throw Error('Check SDK interrupt wiring.');
     if (n.irq < 256) lines.add(n.irq);
+    if (n.source === 'Text720') {
+      if (n.bytes < 128) throw Error('Text720 needs 128 bytes for its registers.');
+      const video = banks.find((m) => m.name === n.ports.vram);
+      if (!video || video.bytes < 14400)
+        throw Error('Connect Text720.vram to a bank of at least 14,400 bytes.');
+    }
     ranges.push(n);
   }
   end = b.base;

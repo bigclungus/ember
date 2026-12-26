@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { Bus, Master } from './bus.js';
 import { Machine } from './machine.js';
 import { textBoard, demo720 } from './text720.js';
-import { definitions, driver, counterSource } from './sdk-loader.js';
+import { definitions, driver, counterSource, declaredPorts, counterDemo } from './sdk-loader.js';
 import { assemble, type Program } from './assembler.js';
 import { compile } from './compiler.js';
 import { cpuExports } from './cpu.js';
 import { cpuModule } from './toolchain.js';
 import { loadImage } from './runtime.js';
-import { validate, type Board } from './board.js';
+import { validate, emptyBoard, selectBoard, type Board } from './board.js';
 import { clock, ro32, rw32, type DeviceSpec } from './sdk.js';
 
 function machine(b: Board, p: Program, specs: DeviceSpec[]) {
@@ -30,7 +30,12 @@ function advance(sim: Machine, end: number) {
 
 test('720p packed cells, flip at blank, IRQ service, acknowledgement and independent clocks', async () => {
   const b = textBoard();
-  const sim = machine(b, assemble(demo720()), await definitions(b, new Map()));
+  Object.defineProperty(globalThis, 'localStorage', { value: { setItem() {}, removeItem() {} } });
+  selectBoard(b);
+  const built = compile(demo720());
+  selectBoard();
+  assert.ok(built.program, built.error?.message);
+  const sim = machine(b, built.program, await definitions(b, new Map()));
   const d = sim.devices[0];
   advance(sim, 431999);
   assert.equal(d.peek().status, 2);
@@ -39,7 +44,7 @@ test('720p packed cells, flip at blank, IRQ service, acknowledgement and indepen
   assert.equal(d.peek().irqStatus, 1);
   assert.equal(d.irq, true);
   advance(sim, 450000);
-  assert.equal(sim.cpu.register_c(), 1);
+  assert.equal(sim.cpu.memory_read(built.program.symbols.get('__VAR_FRAMES')!), 1);
   assert.equal(d.peek().irqStatus, 0);
   assert.equal(d.peek().status, 4);
   assert.ok(sim.instructions < sim.cycles);
@@ -170,4 +175,45 @@ test('ordinary shared RAM participates in arbitration and preserves byte lanes',
   assert.equal(sim.cpu.register_c(), 17);
   assert.equal(sim.instructions, 5);
   assert.equal(sim.cycles, 11);
+});
+
+test('the counter example acknowledges ticks through the configured address', async () => {
+  const b = textBoard();
+  b.hz = 10000;
+  b.nodes = [{ source: '/counter.ts', base: 0xe0200, bytes: 12, irq: 256, ports: {} }];
+  b.banks = [];
+  const build = compile(counterDemo(0xe0200));
+  assert.ok(build.program, build.error?.message);
+  const sim = machine(b, build.program, await definitions(b, new Map([['/counter.ts', counterSource]])));
+  advance(sim, 2500);
+  assert.equal(sim.cpu.memory_read(build.program.symbols.get('__VAR_TICKS')!), 2);
+  assert.equal(sim.devices[0].peek().pending, 0);
+  sim.input(0, 0);
+  assert.equal(sim.devices[0].snapshot(2500).state.taps, 1);
+});
+
+test('discover literal memory ports without executing workspace modules', async () => {
+  const ports = await declaredPorts(
+    "throw Error('must not run'); export default definePeripheral({ports:{vram:ramPort(16,14_400), dma:ramPort(32)}})",
+  );
+  assert.deepEqual(
+    [...ports],
+    [
+      ['vram', 14400],
+      ['dma', 4],
+    ],
+  );
+  assert.equal((await declaredPorts(counterSource)).size, 0);
+});
+
+test('a fresh board is empty and text display wiring errors are actionable', () => {
+  const b = emptyBoard();
+  validate(b);
+  assert.deepEqual([b.parts, b.nodes, b.banks], [[], [], []]);
+  const t = textBoard();
+  t.nodes![0].ports = {};
+  assert.throws(() => validate(t), /Text720.vram/);
+  t.nodes![0].ports = { vram: 'video' };
+  t.banks![0].bytes = 7200;
+  assert.throws(() => validate(t), /14,400/);
 });

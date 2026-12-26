@@ -1428,15 +1428,24 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
-hardware($('hardware'),demo=>{
-  invalidate();
-  if(demo){
-    const path=availablePath(files,board?.nodes?.length?'/text720.asm':'/keyboard.asm');
-    add(path,demo);
+hardware(
+  $('hardware'),
+  (demo, file) => {
+    invalidate();
+    if (!demo || !file) return check(true);
+    const path = availablePath(files, file);
+    if (!isAsm(path)) entry = path;
+    add(path, demo);
     start(true);
-  }else check(true);
-},()=>[...files.keys()].filter(p=>writable(p)&&isPeripheral(p)),
-  text=>add(availablePath(files,'/counter.ts'),text));
+  },
+  () => [...files.keys()].filter(p => writable(p) && isPeripheral(p)),
+  (path, text, program) => {
+    entry = availablePath(files, '/counter.mbr');
+    add(entry, program);
+    add(path, text);
+  },
+  path => files.get(path)?.getValue(),
+);
 on('run', () => start(true));
 on('debug', () => start(false));
 on('reset', () => start(false, true));

@@ -132,38 +132,64 @@ export const text720 = definePeripheral({
 });
 
 export function demo720() {
-  const lines = ['jmp start', '@asm:data 0, vblank', 'start:'];
-  const data: string[] = [];
-  function store(address: number, value: number) {
-    const label = 'word' + data.length;
-    data.push(label + ': @asm:data ' + (value >>> 0));
-    lines.push('  mov a, [' + label + ']', '  mov [0x' + address.toString(16) + '], a');
-  }
-  function print(row: number, col: number, text: string, color: number) {
-    for (let i = 0; i < text.length; i += 2) {
-      const cell = (j: number) => (text.charCodeAt(j) || 32) | (color << 8);
-      store(0xe1000 + 7200 + (row * 80 + col + i) * 2, cell(i) | (cell(i + 1) << 16));
+  return `// Text720 • 80 columns, 45 rows, two pages in video RAM.
+// Each 16-bit cell holds an ASCII character and a foreground palette index.
+static frames: Uint = 0;
+
+fn cell(ch: Char, color: Uint): Uint {
+    (color << 8) | (ch as Uint)
+}
+
+/// Write to page 1 while the display is still showing page 0.
+/// The CPU writes two cells at a time, starting at an even column.
+fn print(row: Uint, column: Uint, text: &Char, color: Uint) {
+    let backPage = 0xE1000 + 7200;
+    let address = backPage + (row * 80 + column) * 2;
+    let i = 0;
+    while i < text.size {
+        let left = cell(text[i], color);
+        let right = cell(' ', color);
+        if i + 1 < text.size {
+            right = cell(text[i + 1], color);
+        }
+        *(address as *Uint) = left | (right << 16);
+        address = address + 4;
+        i = i + 2;
     }
-  }
-  print(18, 28, 'E M B E R   /   7 2 0 P', 10);
-  print(21, 28, '80 x 45   TEXT DISPLAY', 15);
-  print(23, 28, 'PAGE 1    IRQ 1    60 Hz', 9);
-  print(26, 28, 'READY >', 14);
-  store(0xe0008, 26 * 80 + 36);
-  store(0xe0000, 3);
-  store(0xe000c, 1);
-  store(0xe0010, 1);
-  lines.push(
-    '  enableint',
-    'work: add b, 1',
-    '  jmp work',
-    'vblank:',
-    '  push a',
-    '  mov a, 1',
-    '  mov [0xE0014], a',
-    '  add c, 1',
-    '  pop a',
-    '  iret',
-  );
-  return lines.concat(data).join('\n');
+}
+
+/// Acknowledge the display interrupt by writing a one to its pending bit.
+fn onVblank() {
+    *(0xE0014 as *Uint) = 1;
+    frames = frames + 1;
+}
+
+// Interrupt entry must preserve the interrupted registers and return with IRET.
+asm fn vblankIRQ() {
+    @asm:push a, b, c, d, e, f
+    call onVblank
+    @asm:pop f, e, d, c, b, a
+    iret
+}
+
+fn main() {
+    print(18, 28, "E M B E R   /   7 2 0 P", 10);
+    print(21, 28, "80 x 45   TEXT DISPLAY", 15);
+    print(23, 28, "PAGE 1    IRQ 1    60 Hz", 9);
+    print(26, 28, "READY >", 14);
+
+    *(0xE0008 as *Uint) = 26 * 80 + 36;  // Cursor cell
+    *(0xE0000 as *Uint) = 3;             // Enable display and cursor
+
+    // IRQ 1 uses vector address 4 + 4 * 1. Switch pages at the next vblank.
+    *(8 as *() -> ()) = vblankIRQ;
+    *(0xE0010 as *Uint) = 1;
+    *(0xE000C as *Uint) = 1;
+    asm { enableint }
+
+    // The CPU can keep working while the display fetches the page.
+    let work = 0;
+    loop { work = work + 1; }
+}
+`;
 }

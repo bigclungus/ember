@@ -3,6 +3,10 @@ import {
   selectBoard,
   validate,
   starter,
+  emptyBoard,
+  type Bank,
+  type Connection,
+  type Part,
   part,
   size,
   hex,
@@ -13,7 +17,8 @@ import {
 } from './board.js';
 
 import { textBoard, demo720 } from './text720.js';
-import { counterSource } from './sdk-loader.js';
+import { availablePath } from './ide-files.js';
+import { counterSource, counterDemo, declaredPorts } from './sdk-loader.js';
 const count = (b: Board) => b.parts.length + (b.nodes?.length ?? 0);
 const asmExample = `jmp start
 @asm:data 0, keyIRQ
@@ -82,440 +87,928 @@ function button(title: string, action: () => void, cls = '') {
   e.onclick = action;
   return e;
 }
+type Device = Part | Connection;
+type Item = Device | Bank;
+type Page = 'overview' | 'settings' | 'add' | 'examples' | 'files' | Item;
+const deviceName = (d: Device) => ('kind' in d ? d.kind : d.source);
+const name = (i: Item) => ('name' in i ? i.name : deviceName(i));
+const icon = (id: string) => el('i', '', 'codicon codicon-' + id);
+const glyph = (i: Item) =>
+  'name' in i
+    ? 'database'
+    : 'source' in i
+      ? i.source === 'Text720'
+        ? 'device-desktop'
+        : 'file-code'
+      : {
+          Keyboard: 'keyboard',
+          Display: 'device-desktop',
+          Timer: 'watch',
+          RTC: 'history',
+          Speaker: 'unmute',
+          GPIO: 'settings',
+        }[i.kind];
+const summary: Record<Kind, string> = {
+  Keyboard: 'Queue key presses and releases for the CPU.',
+  Display: 'Draw characters and colors in a grid.',
+  Timer: 'Count virtual time and schedule interrupts.',
+  RTC: 'Read wall time and set an alarm.',
+  Speaker: 'Play a square wave at a programmed frequency.',
+  GPIO: 'Read switches and drive 32 digital pins.',
+};
+const range = (start: number, bytes: number) => hex(start) + ' … ' + hex(start + bytes - 1);
+function select(label: string, choices: string[], index: number, set: (index: number) => void) {
+  const s = el('select');
+  s.setAttribute('aria-label', label);
+  choices.forEach((c, i) => s.add(new Option(c, String(i))));
+  s.selectedIndex = index;
+  s.onchange = () => set(s.selectedIndex);
+  return s;
+}
+
 export function hardware(
   trigger: HTMLElement,
-  onApply: (demo?: string) => void,
+  onApply: (demo?: string, file?: string) => void,
   paths: () => string[] = () => [],
-  create?: (source: string) => void,
+  create?: (file: string, source: string, program: string) => void,
+  source?: (p: string) => string | undefined,
 ) {
   const badge = () => {
-    trigger.title = board ? 'Hardware · ' + count(board) + ' connected' : 'Hardware · Source devices';
+    trigger.title = board ? 'Hardware · ' + count(board) + ' devices' : 'Hardware · Source devices';
     trigger.classList.toggle('hw-on', !!board);
   };
   badge();
   trigger.addEventListener('click', () => {
-    const dialog = el('dialog', '', 'hw');
-    dialog.setAttribute('aria-label', 'Board hardware');
-    dialog.onclose = () => dialog.remove();
-    const head = el('div', '', 'hw-head'),
-      body = el('div', '', 'hw-body'),
+    const dialog = el('dialog', '', 'hw'),
+      head = el('div', '', 'hw-head'),
       foot = el('div', '', 'hw-foot'),
-      msg = el('div', '', 'hw-status');
-    msg.setAttribute('role', 'status');
-    let draft = board ? structuredClone(board) : starter(),
-      active = !!board;
-    function attempt(f: () => void) {
+      body = el('div', '', 'hw-body'),
+      list = el('div', '', 'hw-list'),
+      mobile = el('div', '', 'hw-mobile'),
+      panel = el('div', '', 'hw-panel'),
+      status = el('div', '', 'hw-status');
+    dialog.setAttribute('aria-label', 'Hardware');
+    // Mobile keyboards can shrink the visual viewport without changing 100dvh.
+    const viewport = window.visualViewport;
+    const fit = () => {
+      if (!viewport) return;
+      const keyboard = window.innerHeight - viewport.height > 120 && viewport.scale === 1;
+      dialog.classList.toggle('hw-keyboard', keyboard);
+      dialog.style.setProperty('--hw-height', viewport.height + 'px');
+      dialog.style.setProperty('--hw-top', viewport.offsetTop + 'px');
+      if (keyboard && panel.contains(document.activeElement))
+        document.activeElement?.scrollIntoView({ block: 'nearest' });
+    };
+    viewport?.addEventListener('resize', fit);
+    dialog.onclose = () => {
+      viewport?.removeEventListener('resize', fit);
+      dialog.remove();
+    };
+    status.setAttribute('role', 'status');
+    let active = !!board,
+      draft = board ? structuredClone(board) : emptyBoard(),
+      page: Page = 'overview';
+    const counter = availablePath(new Set(paths()), '/counter.ts');
+    const discovered = new Map<string, Map<string, number>>([['Text720', new Map([['vram', 14400]])]]);
+    const nodes = () => (draft.nodes ??= []),
+      banks = () => (draft.banks ??= []),
+      devices = (): Device[] => [...draft.parts, ...nodes()];
+    const all = () => [...devices(), ...banks()];
+    const findBank = (key: string) => banks().find((m) => m.name === key);
+    let pendingCounter: Connection | undefined;
+    function required(n: Connection) {
+      return discovered.get(n.source) ?? new Map<string, number>();
+    }
+    function message(e: unknown) {
+      status.textContent = String(e).replace(/^Error: /, '');
+      status.classList.add('invalid');
+    }
+    function attempt(fn: () => void) {
       try {
-        f();
+        fn();
       } catch (e) {
-        msg.textContent = String(e).replace(/^Error: /, '');
-        msg.classList.add('invalid');
+        message(e);
       }
     }
-    function apply(demo?: string) {
+    const apply = button('Apply', () => commit(), 'accent');
+    function check() {
+      status.classList.remove('invalid');
+      status.textContent = '';
+      apply.disabled = false;
+      if (!active) return;
+      try {
+        validate(draft);
+        for (const n of nodes()) {
+          if (n === pendingCounter && n.bytes < 12)
+            throw Error('The counter needs 12 bytes for three registers.');
+          if (n.source !== 'Text720' && n !== pendingCounter && !paths().includes(n.source))
+            throw Error('Missing workspace file ' + n.source);
+          for (const [key, bytes] of required(n)) {
+            if ((findBank(n.ports[key])?.bytes ?? 0) < bytes)
+              throw Error(
+                'Connect ' + n.source + '.' + key + ' to at least ' + bytes.toLocaleString() + ' bytes.',
+              );
+          }
+        }
+      } catch (e) {
+        apply.disabled = true;
+        message(e);
+      }
+    }
+    function commit(demo?: { file: string; code: string }) {
       attempt(() => {
         selectBoard(active ? draft : undefined);
         badge();
         dialog.close();
-        onApply(demo);
+        if (active && pendingCounter && nodes().includes(pendingCounter))
+          create?.(counter, counterSource, counterDemo(pendingCounter.base));
+        onApply(demo?.code, demo?.file);
       });
     }
-    head.append(
-      el('h2', 'Hardware'),
-      button('Close', () => dialog.close()),
-    );
-    const mode = el('div', '', 'hw-actions');
-    const host = el('div');
+    function replace(next: Board, demo?: string) {
+      active = true;
+      draft = next;
+      pendingCounter = undefined;
+      if (demo) commit({ file: next.nodes?.length ? '/text720.mbr' : '/keyboard.asm', code: demo });
+      else go('overview');
+    }
     const upload = el('input');
     upload.type = 'file';
     upload.accept = '.json';
     upload.hidden = true;
     upload.onchange = async () => {
       try {
-        const file = upload.files?.[0];
-        if (!file) return;
-        if (file.size > 32768) throw Error('Board files must be smaller than 32 KiB.');
-        draft = validate(JSON.parse(await file.text()));
-        active = true;
-        render();
-      } catch {
-        msg.textContent = 'Could not import this board. Check the JSON and device map.';
+        const f = upload.files?.[0];
+        if (!f) return;
+        if (f.size > 32768) throw Error('Board files must be smaller than 32 KiB.');
+        replace(validate(JSON.parse(await f.text())));
+        discover();
+      } catch (e) {
+        message(e);
       } finally {
         upload.value = '';
       }
     };
-    const save = button('Export JSON', () =>
+    function save() {
       attempt(() => {
-        const link = el('a');
-        link.download = 'breadboard.json';
-        link.href = URL.createObjectURL(
+        const a = el('a');
+        a.download = 'board.json';
+        a.href = URL.createObjectURL(
           new Blob([JSON.stringify(validate(draft), null, 2)], { type: 'application/json' }),
         );
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      }),
-    );
-    const enable = button('Board', () => {
-      active = true;
-      render();
-    });
-    const off = button('Source devices', () => {
-      active = false;
-      render();
-    });
-    mode.append(
-      enable,
-      off,
-      button('Starter preset', () => {
-        active = true;
-        draft = starter();
-        render();
-      }),
-      button('Text 720p', () => {
-        active = true;
-        draft = textBoard();
-        render();
-      }),
-      button(
-        'Run 720p demo',
-        () => {
-          active = true;
-          draft = textBoard();
-          apply(demo720());
-        },
-        'hw-primary',
-      ),
-      button('Import JSON', () => upload.click()),
-      upload,
-      save,
-    );
-    const demo = el('details', '', 'hw-demo');
-    const copy = button('Copy example', () => {
-      navigator.clipboard
-        .writeText(example)
-        .then(() => (copy.textContent = 'Copied'))
-        .catch(() => (copy.textContent = 'Select the code to copy'));
-    });
-    demo.append(
-      el('summary', 'Keyboard driver example'),
-      el(
-        'p',
-        'This Ember example uses the starter preset. Focus the keyboard and press A through Z to write a letter to the display. Running the ASM demo below replaces your board with the starter preset.',
-      ),
-      el('pre', example),
-      copy,
-      button(
-        'Run starter ASM demo',
-        () => {
-          active = true;
-          draft = starter();
-          apply(asmExample);
-        },
-        'hw-primary',
-      ),
-    );
-    const applyBtn = button('Apply', () => apply(), 'hw-primary');
-    foot.append(
-      msg,
-      button('Cancel', () => dialog.close()),
-      applyBtn,
-    );
-    body.append(mode, host, demo);
-    dialog.append(head, body, foot);
-    document.body.append(dialog);
-    function check() {
-      msg.classList.remove('invalid');
-      msg.textContent = active
-        ? count(draft) + ' devices · Applies to the next load'
-        : 'Use @io or io declarations on the next load';
-      if (active) attempt(() => validate(draft));
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      });
     }
-    function field(label: string, value: string, change: (n: number) => void, hint = '') {
-      const wrap = el('label', label),
-        i = el('input');
-      i.value = value;
+    function tool(label: string, id: string, fn: () => void) {
+      const b = button('', fn);
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.append(icon(id));
+      return b;
+    }
+    const mode = select('Hardware mode', ['Board', 'Source devices'], active ? 0 : 1, (i) => {
+      active = i === 0;
+      go('overview');
+    });
+    const examples = button('Examples', () => go(page === 'examples' ? 'overview' : 'examples'));
+    head.append(
+      icon('circuit-board'),
+      el('strong', 'Hardware'),
+      mode,
+      el('span', '', 'space'),
+      examples,
+      tool('Board files', 'folder-opened', () => go(page === 'files' ? 'overview' : 'files')),
+      tool('Close', 'close', () => dialog.close()),
+    );
+    const clear = button('Clear board', () => replace(emptyBoard()), 'hw-clear');
+    foot.append(
+      clear,
+      status,
+      button('Cancel', () => dialog.close(), 'hw-cancel'),
+      apply,
+    );
+    body.append(list, panel);
+    dialog.append(head, mobile, body, foot, upload);
+    document.body.append(dialog);
+    function go(p: Page) {
+      page = p;
+      render();
+      panel.scrollTop = 0;
+    }
+    function discover() {
+      for (const file of new Set(nodes().map((n) => n.source))) {
+        const code = source?.(file);
+        if (!code || discovered.has(file)) continue;
+        declaredPorts(code)
+          .then((ports) => {
+            discovered.set(file, ports);
+            if (!dialog.isConnected) return;
+            if (typeof page === 'object' && 'source' in page && page.source === file) wiring(page);
+            if (page === 'overview') render();
+            else check();
+          })
+          .catch(() => {
+            /* Manual connections remain available. */
+          });
+      }
+    }
+    function navigation() {
+      list.replaceChildren();
+      mobile.replaceChildren();
+      list.hidden = mobile.hidden = !active;
+      body.classList.toggle('hw-single', !active);
+      if (!active) return;
+      const pages: Page[] = ['overview', 'settings', ...all(), 'add', 'examples', 'files'];
+      const titles = pages.map((p) =>
+        typeof p === 'string'
+          ? {
+              overview: 'Overview',
+              settings: 'CPU & bus',
+              add: 'Add hardware',
+              examples: 'Examples',
+              files: 'Board files',
+            }[p]
+          : name(p),
+      );
+      function row(p: Page, id: string, extra = '') {
+        const title = titles[pages.indexOf(p)];
+        const b = button('', () => go(p), 'hw-tree');
+        b.title = title;
+        b.append(icon(id), el('span', title));
+        if (extra) b.append(el('small', extra));
+        b.setAttribute('aria-current', String(p === page));
+        list.append(b);
+      }
+      row('overview', 'type-hierarchy');
+      row('settings', 'chip');
+      row('add', 'add');
+      for (const [label, items] of [
+        ['Devices', devices()],
+        ['Memory', banks()],
+      ] as const) {
+        list.append(el('div', label + '  ·  ' + items.length, 'hw-label'));
+        for (const d of items) row(d, glyph(d), d.base === null ? 'Private' : hex(d.base));
+      }
+      const labels = titles.map((t, i) => {
+        const item = pages[i];
+        return typeof item === 'object' && titles.indexOf(t) !== titles.lastIndexOf(t)
+          ? t + ' · ' + (item.base === null ? 'Private' : hex(item.base))
+          : t;
+      });
+      const add = button('Add', () => go('add'), 'hw-add');
+      add.setAttribute('aria-label', 'Add hardware');
+      mobile.append(
+        select('Component', labels, pages.indexOf(page), (i) => go(pages[i])),
+        add,
+      );
+    }
+    function heading(title: string, help = '', action?: HTMLElement) {
+      const bar = el('div', '', 'hw-heading');
+      bar.append(el('h3', title));
+      if (action) bar.append(action);
+      panel.append(bar);
+      if (help) panel.append(el('p', help));
+    }
+    function section(label: string) {
+      panel.append(el('div', label, 'hw-label'));
+    }
+    function choice(title: string, description: string, id: string, fn: () => void) {
+      const b = button('', fn, 'hw-choice'),
+        copy = el('span');
+      copy.append(el('strong', title), el('small', description));
+      b.append(icon(id), copy, icon('chevron-right'));
+      panel.append(b);
+    }
+    function field(label: string, input: HTMLElement, help: string, host: HTMLElement = panel) {
+      const wrap = el('label', '', 'hw-field'),
+        text = el('span');
+      text.append(el('strong', label), el('small', help));
+      wrap.append(text, input);
+      host.append(wrap);
+    }
+    function numeric(
+      label: string,
+      value: number,
+      set: (v: number) => void,
+      help: string,
+      format: 'hex' | 'irq' | 'decimal' = 'decimal',
+      host: HTMLElement = panel,
+    ) {
+      const i = el('input');
+      i.setAttribute('aria-label', label);
       i.spellcheck = false;
-      i.placeholder = hint;
+      i.autocomplete = 'off';
+      i.autocapitalize = 'none';
+      i.inputMode = format === 'hex' ? 'text' : 'numeric';
+      i.value = format === 'hex' ? hex(value) : format === 'irq' && value === 256 ? '' : String(value);
+      if (format === 'irq') i.placeholder = 'Polling';
       i.oninput = () => {
-        const v = i.value.trim();
-        change(v === '' && hint ? 256 : /^(0x[0-9a-f]+|[0-9]+)$/i.test(v) ? Number(v) : NaN);
+        const s = i.value.trim();
+        set(format === 'irq' && !s ? 256 : /^(0x[0-9a-f]+|[0-9]+)$/i.test(s) ? Number(s) : NaN);
         check();
+        navigation();
+        if (typeof page === 'object') route(page);
       };
-      wrap.append(i);
-      return wrap;
+      field(label, i, help, host);
+    }
+    function details(title: string, text: string) {
+      const d = el('details');
+      d.append(el('summary', title), el('p', text));
+      panel.append(d);
     }
     function nextBase() {
+      const used = all().filter(
+        (i) => i.base !== null && Number.isFinite(i.base) && Number.isFinite('kind' in i ? size(i) : i.bytes),
+      );
       return (
         Math.ceil(
           Math.max(
-            draft.base,
-            ...draft.parts.map((p) => p.base + size(p)),
-            ...(draft.nodes ?? []).map((n) => n.base + n.bytes),
-            ...(draft.banks ?? []).map((m) => (m.base === null ? 0 : m.base + m.bytes)),
+            Number.isFinite(draft.base) ? draft.base : 0xe0000,
+            ...used.map((i) => i.base! + ('kind' in i ? size(i) : i.bytes)),
           ) / 256,
         ) * 256
       );
     }
-    function option(label: string, values: string[], value: string, set: (v: string) => void) {
-      const wrap = el('label', label),
-        picker = el('select');
-      for (const v of values) picker.append(el('option', v));
-      picker.value = value;
-      picker.onchange = () => {
-        set(picker.value);
-        render();
+    function addMemory(prefix = 'ram', bytes = 16384) {
+      let id = 1,
+        key = prefix;
+      while (findBank(key)) key = prefix + ++id;
+      const m: Bank = {
+        name: key,
+        base: nextBase(),
+        system: false,
+        bytes,
+        latency: 1,
+        lanes: prefix === 'video' ? 2 : 1,
+        interval: 1,
+        policy: 'round-robin',
       };
-      wrap.append(picker);
-      return wrap;
+      banks().push(m);
+      return m;
     }
-    function stringField(label: string, value: string, set: (v: string) => void) {
-      const wrap = el('label', label),
-        input = el('input');
-      input.value = value;
-      input.onchange = () => {
-        set(input.value.trim());
-        render();
+    function addNode(path: string) {
+      const n: Connection = {
+        source: path,
+        bytes: path === counter ? 12 : 128,
+        base: nextBase(),
+        irq: 256,
+        ports: {},
       };
-      wrap.append(input);
-      return wrap;
+      if (path === counter) pendingCounter = n;
+      nodes().push(n);
+      if (path === 'Text720') {
+        const unused = banks().filter(
+          (b) =>
+            !b.system &&
+            b.base !== null &&
+            b.bytes >= 14400 &&
+            !nodes().some((d) => Object.values(d.ports).includes(b.name)),
+        );
+        n.ports.vram = (unused.length === 1 ? unused[0] : addMemory('video', 14400)).name;
+      }
+      go(n);
+      discover();
     }
-    function sdk() {
-      const nodes = (draft.nodes ??= []),
-        banks = (draft.banks ??= []);
-      const actions = el('div', '', 'hw-actions'),
-        pick = el('select');
-      pick.setAttribute('aria-label', 'Workspace peripheral');
-      for (const path of [...paths(), 'Text720']) pick.append(el('option', path));
-      const download = el('a', 'SDK types');
-      download.href = 'sdk.txt';
-      download.download = 'sdk.ts';
-      actions.append(
-        pick,
-        button('Connect', () => {
-          const source = pick.value;
-          nodes.push({
-            source,
-            base: nextBase(),
-            bytes: 128,
-            irq: 256,
-            ports: source === 'Text720' ? { vram: banks[0]?.name ?? 'video' } : {},
-          });
-          render();
-        }),
-        button('New counter.ts', () => {
-          dialog.close();
-          create?.(counterSource);
-        }),
-        button('Add memory', () => {
-          let name = 'ram',
-            id = 1;
-          while (banks.some((m) => m.name === name)) name = 'ram' + ++id;
-          banks.push({
-            name,
-            base: nextBase(),
-            bytes: 16384,
-            lanes: 1,
-            latency: 1,
-            interval: 1,
-            policy: 'round-robin',
-            system: false,
-          });
-          render();
-        }),
-        download,
+    function remove(i: Item) {
+      if ('name' in i) {
+        draft.banks = banks().filter((m) => m !== i);
+        for (const n of nodes())
+          for (const [k, v] of Object.entries(n.ports)) if (v === i.name) delete n.ports[k];
+      } else if ('kind' in i) draft.parts = draft.parts.filter((p) => p !== i);
+      else draft.nodes = nodes().filter((p) => p !== i);
+      go('overview');
+    }
+    function catalog() {
+      heading('Add hardware', 'Select a component to configure it on this board.');
+      section('Memory');
+      choice('Memory bank', 'Map RAM for the CPU, share system RAM or keep it private.', 'database', () =>
+        go(addMemory()),
       );
-      host.append(el('h3', 'Peripheral SDK'), actions);
-      const help = el('details', '', 'hw-demo');
-      help.append(
-        el('summary', 'Wiring and register guide'),
-        el(
-          'p',
-          'Connect a workspace .ts file exporting definePeripheral from ./sdk. Run asks before executing local code. The debugger shows live registers, memory and Ember bindings.\n\n' +
-            'Mapped banks have CPU windows above I/O start. Shared banks alias system RAM below I/O start for DMA. Private banks have no CPU window. Each lane grants one port beat every Interval cycles. Latency is in CPU cycles. Connect named ports to banks below.\n\n' +
-            'Text720 uses vram (14,400 bytes). Control +0 bits 0 display, 1 cursor. Status +4 bits 0 vblank, 1 pending, 2 front page, 3 missed fetch. Cursor +8 cell index. Write page +12 to queue a flip. IRQ enable +16, pending +20 (write 1 to clear), frame count +24. Palette +64..124 RGB888. Each page packs 3,600 cells, two per word, low cell first. Cell bits 0..7 glyph, 8..11 foreground, 12..15 background.',
+      section('Workspace');
+      for (const path of paths()) choice(path, 'TypeScript peripheral', 'file-code', () => addNode(path));
+      if (!paths().length)
+        panel.append(el('p', 'Open a workspace .ts peripheral or create a counter in Examples.'));
+      section('Built in');
+      choice(
+        'Text720',
+        '80 × 45 text. Uses an available mapped bank or adds video RAM.',
+        'device-desktop',
+        () => addNode('Text720'),
+      );
+      for (const k of kinds)
+        choice(k, summary[k], glyph(part(k, 0)), () => {
+          let irq = 1;
+          while (devices().some((d) => d.irq === irq)) irq++;
+          const p = part(k, nextBase(), wired(k) ? irq : 256);
+          draft.parts.push(p);
+          go(p);
+        });
+    }
+    function files() {
+      heading(
+        'Board files',
+        'The IDE saves one board in this browser. JSON stores settings and connections. Workspace code stays in its own files.',
+      );
+      choice('Import JSON', 'Load a board into the editor for review.', 'folder-opened', () =>
+        upload.click(),
+      );
+      if (active) choice('Export JSON', 'Download the current configuration.', 'save', save);
+      choice(
+        'Download SDK types',
+        'Save sdk.ts beside your peripheral for an external TypeScript editor.',
+        'file-code',
+        () => {
+          const a = el('a');
+          a.href = 'sdk.txt';
+          a.download = 'sdk.ts';
+          a.click();
+        },
+      );
+    }
+    function demos() {
+      heading(
+        'Examples',
+        'Load a preset to inspect it first. Running a demo applies its preset and opens a new program file.',
+      );
+      function sample(title: string, text: string, next: () => Board, run: string, code: () => string) {
+        const box = el('div', '', 'hw-sample');
+        box.append(
+          el('strong', title),
+          el('small', text),
+          button('Load preset', () => replace(next())),
+          button(run, () => replace(next(), code()), 'hw-run'),
+        );
+        panel.append(box);
+      }
+      if (create)
+        sample(
+          '720p text display',
+          'Ember · Double buffering, cursor and vblank interrupts.',
+          textBoard,
+          'Run 720p demo',
+          demo720,
+        );
+      sample(
+        'Keyboard and display',
+        'Assembly · Type letters into the starter board keyboard.',
+        starter,
+        'Run keyboard demo',
+        () => asmExample,
+      );
+      const copy = el('details');
+      copy.append(
+        el('summary', 'Ember keyboard driver'),
+        el('pre', example),
+        button('Copy code', () =>
+          navigator.clipboard.writeText(example).catch(() => message('Select the code to copy it.')),
         ),
       );
-      host.append(help);
-      nodes.forEach((n, i) => {
-        const card = el('section', '', 'hw-card'),
-          row = el('div', '', 'hw-actions');
-        row.append(
-          el('strong', n.source),
-          field('Base', hex(n.base), (v) => (n.base = v)),
-          field('Bytes', String(n.bytes), (v) => (n.bytes = v)),
-          field('IRQ', n.irq === 256 ? '' : String(n.irq), (v) => (n.irq = v), 'Off'),
-          button(
-            'Remove',
-            () => {
-              nodes.splice(i, 1);
-              render();
-            },
-            'hw-remove',
-          ),
-        );
-        card.append(row);
-        for (const [key, bank] of Object.entries(n.ports)) {
-          const port = el('div', '', 'hw-actions');
-          port.append(
-            el('strong', key + ' →'),
-            option(
-              'Memory bank',
-              [...new Set([...banks.map((m) => m.name), bank])],
-              bank,
-              (v) => (n.ports[key] = v),
-            ),
-            button('Disconnect', () => {
-              delete n.ports[key];
-              render();
-            }),
-          );
-          card.append(port);
-        }
-        const link = el('div', '', 'hw-actions'),
-          input = el('input'),
-          dest = el('select');
-        input.placeholder = 'Port name';
-        input.setAttribute('aria-label', 'Port name');
-        dest.setAttribute('aria-label', 'Connect to memory');
-        for (const m of banks) dest.append(el('option', m.name));
-        if (banks.length)
-          link.append(
-            input,
-            dest,
-            button('Wire port', () => {
-              if (!/^[a-zA-Z]\w*$/.test(input.value)) return input.focus();
-              n.ports[input.value] = dest.value;
-              render();
-            }),
-          );
-        card.append(link);
-        host.append(card);
-      });
-      banks.forEach((m, i) => {
-        const card = el('section', '', 'hw-card'),
-          row = el('div', '', 'hw-actions');
-        row.append(
-          stringField('Bank', m.name, (v) => {
-            for (const node of nodes)
-              for (const [key, bank] of Object.entries(node.ports)) if (bank === m.name) node.ports[key] = v;
-            m.name = v;
-          }),
-          option(
-            'CPU access',
-            ['Mapped', 'Shared', 'Private'],
-            m.system ? 'Shared' : m.base === null ? 'Private' : 'Mapped',
-            (v) => {
-              m.system = v === 'Shared';
-              m.base = m.system ? 0 : v === 'Private' ? null : nextBase();
-            },
-          ),
-        );
-        if (m.base !== null) row.append(field('Base', hex(m.base), (v) => (m.base = v)));
-        row.append(
-          field('Bytes', String(m.bytes), (v) => (m.bytes = v)),
-          button(
-            'Remove',
-            () => {
-              banks.splice(i, 1);
-              render();
-            },
-            'hw-remove',
-          ),
-        );
-        const timing = el('div', '', 'hw-actions');
-        timing.append(
-          option('Lanes', ['1', '2'], String(m.lanes), (v) => (m.lanes = +v)),
-          field('Latency', String(m.latency), (v) => (m.latency = v)),
-          field('Interval', String(m.interval), (v) => (m.interval = v)),
-          option(
-            'Arbitration',
-            ['round-robin', 'priority'],
-            m.policy,
-            (v) => (m.policy = v as typeof m.policy),
-          ),
-        );
-        card.append(row, timing);
-        host.append(card);
-      });
+      panel.append(copy);
+      if (!create) return;
+      section('Workspace example');
+      choice(
+        'Counter in TypeScript',
+        'Add a 10 Hz counter. Apply creates ' + counter + ' with a matching Ember program.',
+        'file-code',
+        () => {
+          active = true;
+          const found = pendingCounter && nodes().includes(pendingCounter) ? pendingCounter : undefined;
+          if (found) go(found);
+          else addNode(counter);
+        },
+      );
     }
-    function render() {
-      host.replaceChildren();
-      enable.setAttribute('aria-pressed', String(active));
-      off.setAttribute('aria-pressed', String(!active));
-      save.disabled = !active;
-      check();
+    function endpoint(title: string, detail: string, fn: () => void, id: string) {
+      const b = button('', fn, 'hw-end'),
+        words = el('span');
+      words.append(el('strong', title), el('small', detail));
+      b.append(icon(id), words);
+      return b;
+    }
+    function wire(host: HTMLElement, left: HTMLElement, label: string, right: HTMLElement) {
+      const row = el('div', '', 'hw-wire');
+      row.append(left, el('span', label, 'hw-edge'), right);
+      host.append(row);
+    }
+    function overview() {
       if (!active) {
-        host.append(
+        heading(
+          'Source devices',
+          'Use io or @io declarations in your program, or choose a board below for a program without those declarations.',
+        );
+        section('Start a board');
+        choice('Empty board', 'Start with a CPU and no connections.', 'add', () => replace(emptyBoard()));
+        choice('Starter board', 'Keyboard, display, timer, GPIO, speaker and RTC.', 'circuit-board', () =>
+          replace(starter()),
+        );
+        choice('Text720 board', 'Inspect a display connected to video memory.', 'device-desktop', () =>
+          replace(textBoard()),
+        );
+        choice('Import JSON', 'Open a saved board configuration.', 'folder-opened', () => upload.click());
+        return;
+      }
+      heading('Board overview', 'Select a component to edit its settings and connections.');
+      const cpu = () => endpoint('CPU', draft.hz.toLocaleString() + ' Hz', () => go('settings'), 'chip');
+      if (!all().length) {
+        panel.append(cpu());
+        section('No devices or memory');
+        panel.append(el('p', 'Apply saves this empty board. Source files stay in your workspace.'));
+        choice('Add hardware', 'Connect a device or allocate memory.', 'add', () => go('add'));
+        choice('Browse examples', 'Start from a working board.', 'circuit-board', () => go('examples'));
+        return;
+      }
+      section('CPU address map');
+      const map = el('div', '', 'hw-map');
+      for (const i of all().sort((a, b) => (a.base ?? Infinity) - (b.base ?? Infinity))) {
+        const row = button('', () => go(i), 'hw-maprow');
+        const bytes = 'kind' in i ? size(i) : i.bytes;
+        const label = el('span', name(i));
+        label.prepend(icon(glyph(i)));
+        row.append(
+          label,
+          el('code', i.base === null ? 'Private' : range(i.base, bytes)),
+          el('small', 'irq' in i ? (i.irq === 256 ? '' : 'IRQ ' + i.irq) : i.system ? 'Shared' : 'Memory'),
+        );
+        map.append(row);
+      }
+      panel.append(map);
+      const links = nodes().flatMap((n) =>
+        [...new Set([...Object.keys(n.ports), ...required(n).keys()])].map((k) => ({ n, k })),
+      );
+      if (links.length) {
+        section('Memory connections');
+        for (const { n, k } of links) {
+          const m = findBank(n.ports[k]);
+          wire(
+            panel,
+            endpoint(n.source, 'Port · ' + k, () => go(n), glyph(n)),
+            'uses',
+            endpoint(
+              m?.name ?? 'Connect',
+              m ? m.bytes.toLocaleString() + ' bytes' : 'Choose memory',
+              () => go(m ?? n),
+              'database',
+            ),
+          );
+          if (n.source === 'Text720' && m)
+            panel.append(
+              el(
+                'p',
+                m.base === null
+                  ? 'Only connected devices can fill this private bank.'
+                  : 'The CPU writes characters at ' +
+                      hex(m.base) +
+                      '. Text720 reads them through its vram port.',
+              ),
+            );
+        }
+      }
+      const interrupts = devices().filter((d) => d.irq < 256);
+      if (interrupts.length) {
+        section('Interrupts');
+        panel.append(
           el(
             'p',
-            'Source devices use io and @io declarations with polled inputs. Choose Board to connect hardware independently of your program. The starter preset includes a keyboard on IRQ 1, display, GPIO, timer, speaker and RTC.',
+            'When a device signals its IRQ, the CPU reads the handler address from the vector shown below.',
+          ),
+        );
+        for (const d of interrupts)
+          wire(
+            panel,
+            endpoint(deviceName(d), 'Interrupt output', () => go(d), glyph(d)),
+            'IRQ ' + d.irq,
+            endpoint('CPU', 'Vector ' + hex(4 + 4 * d.irq), () => go('settings'), 'chip'),
+          );
+      }
+    }
+    function settings() {
+      heading('CPU & bus', 'Addresses are in bytes. Use decimal or 0x hexadecimal notation.');
+      numeric(
+        'CPU clock',
+        draft.hz,
+        (v) => (draft.hz = v),
+        'Virtual cycles per second (Hz). Sets the time scale for devices and RAM waits.',
+      );
+      numeric(
+        'I/O start',
+        draft.base,
+        (v) => (draft.base = v),
+        'First address reserved for devices. The Ember heap ends here. Choose a multiple of 4 below the stack.',
+        'hex',
+      );
+      details(
+        'How the CPU reaches devices',
+        'Reading or writing a device address accesses its registers. The CPU transfers one aligned 32-bit word at a time. Unmapped slots between I/O start and the stack fault. A device can also signal an IRQ to request attention.',
+      );
+    }
+    const preview = el('div', '', 'hw-preview'),
+      ports = el('div');
+    function route(i: Item) {
+      preview.replaceChildren();
+      const cpu = () => endpoint('CPU', 'Bus settings', () => go('settings'), 'chip');
+      const bytes = 'kind' in i ? size(i) : i.bytes;
+      const target = () => endpoint(name(i), bytes.toLocaleString() + ' bytes', () => go(i), glyph(i));
+      if (i.base !== null) wire(preview, cpu(), hex(i.base), target());
+      if ('irq' in i && i.irq < 256)
+        wire(
+          preview,
+          target(),
+          'IRQ ' + i.irq,
+          endpoint('CPU', 'Vector ' + hex(4 + 4 * i.irq), () => go('settings'), 'chip'),
+        );
+      if ('name' in i) {
+        for (const n of nodes())
+          for (const [k, v] of Object.entries(n.ports))
+            if (v === i.name)
+              wire(
+                preview,
+                endpoint(n.source, 'Port · ' + k, () => go(n), glyph(n)),
+                'uses',
+                target(),
+              );
+        if (!preview.childElementCount)
+          preview.append(
+            el('p', 'Private bank with no connections. Select a device to connect a memory port.'),
+          );
+      }
+    }
+    function wiring(n: Connection) {
+      ports.replaceChildren();
+      const known = required(n);
+      if (n === pendingCounter) {
+        ports.append(
+          el(
+            'p',
+            'This counter only uses registers. Apply creates ' +
+              counter +
+              ' and selects a matching Ember program. Press Run to try it.',
           ),
         );
         return;
       }
-      const settings = el('div', '', 'hw-actions');
-      settings.append(
-        field('I/O start', hex(draft.base), (v) => (draft.base = v)),
-        field('Virtual CPU Hz', String(draft.hz), (v) => (draft.hz = v)),
-      );
-      const picker = el('select');
-      picker.setAttribute('aria-label', 'Device type');
-      for (const k of kinds) picker.append(el('option', k));
-      const add = button('Add device', () => {
-        const kind = picker.value as Kind;
-        const used = new Set(draft.parts.map((p) => p.irq));
-        let irq = 1;
-        while (used.has(irq)) irq++;
-        const next = nextBase();
-        draft.parts.push(part(kind, Math.ceil(next / 256) * 256, wired(kind) ? irq : 256));
-        render();
-        host.lastElementChild?.scrollIntoView({ block: 'nearest' });
-      });
-      settings.append(picker, add);
-      host.append(
-        settings,
-        el(
-          'p',
-          'Word registers · byte offsets · decimal or hex. The area from I/O start to the stack is reserved. Unmapped slots fault. For IRQ 1, the CPU reads the handler address stored at byte address 8 and jumps there. For IRQ n, store the handler address at 4 + 4 × n. Leave IRQ blank for polling. Clocks advance during CPU waits. RTC follows wall time.',
-        ),
-      );
-      sdk();
-      if (!count(draft)) host.append(el('p', 'Empty board. Add a device above.'));
-      for (const [index, p] of draft.parts.entries()) {
-        const card = el('section', '', 'hw-card');
-        const row = el('div', '', 'hw-actions');
-        row.append(
-          el('strong', p.kind),
-          field('Base', hex(p.base), (v) => (p.base = v)),
-        );
-        if (wired(p.kind))
-          row.append(field('IRQ', p.irq === 256 ? '' : String(p.irq), (v) => (p.irq = v), 'Off'));
-        if (p.kind === 'Keyboard' || p.kind === 'Timer' || p.kind === 'Display')
-          row.append(
-            field(
-              p.kind === 'Keyboard' ? 'FIFO' : p.kind === 'Timer' ? 'Ticks / sec' : 'Columns',
-              String(p.x),
-              (v) => (p.x = v),
-            ),
-          );
-        if (p.kind === 'Display') row.append(field('Rows', String(p.y), (v) => (p.y = v)));
-        const remove = button(
-          'Remove',
-          () => {
-            draft.parts.splice(index, 1);
+      const keys = [...new Set([...known.keys(), ...Object.keys(n.ports)])];
+      for (const k of keys) {
+        const requiredBytes = known.get(k) ?? 4;
+        const names = banks().map((m) => m.name);
+        const picker = select(
+          'Bank for ' + k,
+          ['Unconnected', ...names, 'New bank…'],
+          names.indexOf(n.ports[k]) + 1,
+          (index) => {
+            if (!index) delete n.ports[k];
+            else
+              n.ports[k] =
+                index > names.length
+                  ? addMemory(
+                      n.source === 'Text720' ? 'video' : 'ram',
+                      Math.max(requiredBytes, n.source === 'Text720' ? 14400 : 16384),
+                    ).name
+                  : names[index - 1];
             render();
           },
-          'hw-remove',
         );
-        remove.setAttribute('aria-label', 'Remove ' + p.kind);
-        row.append(remove);
-        const docs = el('details');
-        docs.append(el('summary', 'Registers and wiring'), el('p', guide[p.kind]));
-        card.append(row, docs);
-        host.append(card);
+        const bank = findBank(n.ports[k]);
+        field(
+          k,
+          picker,
+          n.source === 'Text720'
+            ? 'Reads both text pages from this bank. Needs 14,400 bytes.'
+            : 'Memory port on ' + n.source + '. Minimum ' + requiredBytes.toLocaleString() + ' bytes.',
+          ports,
+        );
+        if (bank) {
+          wire(
+            ports,
+            endpoint(n.source, 'Port · ' + k, () => go(n), glyph(n)),
+            'uses',
+            endpoint(
+              bank.name,
+              bank.base === null ? 'Private' : 'CPU ' + hex(bank.base),
+              () => go(bank),
+              'database',
+            ),
+          );
+        }
       }
+      if (n.source === 'Text720') return;
+      if (!keys.length)
+        ports.append(el('p', 'No memory ports detected. Register-only devices need no bank.'));
+      const more = el('details'),
+        row = el('div', '', 'hw-inline'),
+        input = el('input');
+      input.placeholder = 'Port name';
+      input.autocapitalize = 'none';
+      input.spellcheck = false;
+      input.setAttribute('aria-label', 'Port name');
+      const dest = select(
+        'Destination bank',
+        banks().map((m) => m.name),
+        0,
+        () => {},
+      );
+      more.append(
+        el('summary', 'Connect a port by name'),
+        el(
+          'p',
+          'Use the exact key from the ports object in your TypeScript file, for example pixels in pixels: ramPort(16).',
+        ),
+      );
+      if (!banks().length) more.append(button('Add memory bank', () => go(addMemory())));
+      else {
+        row.append(
+          input,
+          dest,
+          button('Connect', () => {
+            const key = input.value.trim();
+            if (!/^[a-zA-Z]\w*$/.test(key)) return message('Enter a port name starting with a letter.');
+            n.ports[key] = banks()[dest.selectedIndex].name;
+            render();
+          }),
+        );
+        more.append(row);
+      }
+      ports.append(more);
+    }
+    function memory(m: Bank) {
+      const id = el('input');
+      id.value = m.name;
+      id.autocapitalize = 'none';
+      id.spellcheck = false;
+      id.setAttribute('aria-label', 'Bank name');
+      id.oninput = () => {
+        const value = id.value.trim();
+        if (!/^[a-zA-Z]\w*$/.test(value) || banks().some((b) => b !== m && b.name === value)) {
+          apply.disabled = true;
+          message('Use a unique bank name starting with a letter.');
+          return;
+        }
+        for (const n of nodes())
+          for (const [k, v] of Object.entries(n.ports)) if (v === m.name) n.ports[k] = value;
+        m.name = value;
+        check();
+        route(m);
+        navigation();
+        panel.querySelector('h3')!.textContent = value;
+      };
+      field('Bank name', id, 'Devices select this name in their port settings. Renaming keeps links intact.');
+      const access = m.system ? 1 : m.base === null ? 2 : 0;
+      field(
+        'CPU access',
+        select('CPU access', ['Mapped', 'Shared', 'Private'], access, (i) => {
+          m.system = i === 1;
+          m.base = i === 2 ? null : i === 1 ? Math.max(0, draft.base - m.bytes) : nextBase();
+          render();
+        }),
+        [
+          'Dedicated memory in the I/O window, such as video RAM.',
+          'Uses existing system RAM. Reserve this region in your program so DMA cannot overwrite other data.',
+          'Only devices with a connected port can access this bank.',
+        ][access],
+      );
+      if (m.base !== null)
+        numeric(
+          'Base address',
+          m.base,
+          (v) => (m.base = v),
+          m.system
+            ? 'First shared byte in system RAM, below I/O start.'
+            : 'First CPU address for this bank, at or above I/O start.',
+          'hex',
+        );
+      numeric(
+        'Capacity',
+        m.bytes,
+        (v) => (m.bytes = v),
+        'Total bytes available to all connected ports. Use a multiple of 4.',
+      );
+      const advanced = el('details');
+      advanced.append(el('summary', 'Timing and arbitration'));
+      panel.append(advanced);
+      field(
+        'Lanes',
+        select('Lanes', ['1', '2'], m.lanes - 1, (i) => (m.lanes = i + 1)),
+        'Number of independent requests that can start together.',
+        advanced,
+      );
+      numeric(
+        'Latency',
+        m.latency,
+        (v) => (m.latency = v),
+        'CPU cycles from accepting a transfer to completing it.',
+        'decimal',
+        advanced,
+      );
+      numeric(
+        'Interval',
+        m.interval,
+        (v) => (m.interval = v),
+        'Minimum CPU cycles between transfers on each lane. 1 allows a new transfer every cycle.',
+        'decimal',
+        advanced,
+      );
+      field(
+        'Arbitration',
+        select(
+          'Arbitration',
+          ['Round robin', 'Fixed priority'],
+          m.policy === 'priority' ? 1 : 0,
+          (i) => (m.policy = i ? 'priority' : 'round-robin'),
+        ),
+        'Round robin takes turns. Fixed priority serves the CPU first, then devices in connection order.',
+        advanced,
+      );
+    }
+    function inspector(i: Item) {
+      heading(
+        name(i),
+        '',
+        button('Remove', () => remove(i), 'hw-remove'),
+      );
+      route(i);
+      panel.append(preview);
+      if ('name' in i) return memory(i);
+      section('CPU connection');
+      numeric(
+        'Base address',
+        i.base,
+        (v) => (i.base = v),
+        'Address of the first register. Add each register’s byte offset to this value.',
+        'hex',
+      );
+      if ('source' in i)
+        numeric(
+          'Register space',
+          i.bytes,
+          (v) => (i.bytes = v),
+          'Bytes reserved for registers, including gaps. Memory banks have their own addresses.',
+        );
+      if ('source' in i || wired(i.kind))
+        numeric(
+          'IRQ line',
+          i.irq,
+          (v) => (i.irq = v),
+          'Interrupt number (0 to 255). Leave blank to poll registers. Vector address = 4 + 4 × IRQ.',
+          'irq',
+        );
+      if ('kind' in i) {
+        if (i.kind === 'Keyboard')
+          numeric(
+            'Input queue',
+            i.x,
+            (v) => (i.x = v),
+            'Maximum buffered key events (1 to 1,024). New events are dropped when full.',
+          );
+        if (i.kind === 'Timer')
+          numeric(
+            'Timer rate',
+            i.x,
+            (v) => (i.x = v),
+            'Timer ticks per virtual second (Hz). At 1,000 Hz one tick takes 1 ms.',
+          );
+        if (i.kind === 'Display') {
+          numeric(
+            'Columns',
+            i.x,
+            (v) => (i.x = v),
+            'Characters per row (1 to 160). Each cell uses four bytes.',
+          );
+          numeric(
+            'Rows',
+            i.y,
+            (v) => (i.y = v),
+            'Text rows on screen (1 to 80). More rows reserve more addresses.',
+          );
+        }
+        details('Register reference', guide[i.kind]);
+        return;
+      }
+      section('Memory ports');
+      panel.append(ports);
+      wiring(i);
+      if (i.source === 'Text720')
+        details(
+          'Register reference',
+          '+0 Control · bit 0 display, bit 1 cursor\n+4 Status · bits 0 to 3 blanking, queued flip, active page, missed fetch\n+8 Cursor cell index\n+12 Page · write 0 or 1 to flip at vblank\n+16 Enable vblank interrupt\n+20 Pending · write 1 to clear\n+24 Frame count\n+64 to +124 Palette · 16 RGB888 colors\n\nEach page has 3,600 cells. Bits 0 to 7 select the glyph, 8 to 11 foreground, 12 to 15 background. Pack the earlier cell in the low half of each word.',
+        );
+    }
+    function render() {
+      panel.replaceChildren();
+      mode.selectedIndex = active ? 0 : 1;
+      clear.hidden = !active;
+      panel.classList.toggle('hw-component', active && page !== 'overview');
+      examples.setAttribute('aria-pressed', String(page === 'examples'));
+      navigation();
+      if (page === 'examples') demos();
+      else if (page === 'files') files();
+      else if (page === 'overview') overview();
+      else if (page === 'settings') settings();
+      else if (page === 'add') catalog();
+      else inspector(page);
+      check();
     }
     render();
+    discover();
     dialog.showModal();
   });
 }
