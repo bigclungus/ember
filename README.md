@@ -580,6 +580,7 @@ Open **Hardware** using the circuit board icon. Select **Board** to configure ha
 
 - **Overview** shows CPU addresses, device memory ports and interrupt lines. Select a row or either end of a connection to edit it. On phones, the component picker above the editor replaces the sidebar.
 - **Add hardware** lists built-in devices, memory and workspace peripherals. Select a device to assign its register address and optional interrupt line. Connect each memory port to a bank by name. The CPU writes a mapped bank at its base address. The device sees the same bytes starting at offset zero.
+- **Register reference** shows the byte offset, CPU address, access mode and function of each register on the selected device. Expand rows for bit fields and reset values. The Text720 reference also shows the palette and both page addresses. The IDE reads literal TypeScript register declarations and their trailing comments without running the file.
 - **Apply** saves one board in this browser. **Clear board → Apply** starts over with an empty board and default CPU settings. **Cancel** discards the draft. Switching to **Source devices** and applying removes the saved board. Neither operation deletes source files. Use the **Board files** folder to import or export JSON.
 - **Examples** lets you inspect a preset or run it immediately. **Run keyboard demo** creates an assembly file and loads the starter board. Focus the keyboard and type letters. Esc releases focus.
 

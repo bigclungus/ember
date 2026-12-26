@@ -7,6 +7,7 @@ const files: Record<string, [string, string]> = {
   '/mono-license.txt': ['mono-license.txt', 'text/plain; charset=utf-8'],
   '/hardware.css': ['hardware.css', 'text/css; charset=utf-8'],
   '/hardware.js': ['hardware.js', 'text/javascript; charset=utf-8'],
+  '/register-reference.js': ['register-reference.js', 'text/javascript; charset=utf-8'],
   '/peripherals.js': ['peripherals.js', 'text/javascript; charset=utf-8'],
   '/sdk.js': ['sdk.js', 'text/javascript; charset=utf-8'],
   '/sdk-loader.js': ['sdk-loader.js', 'text/javascript; charset=utf-8'],

@@ -148,34 +148,61 @@ export function driver(b: Board, specs: DeviceSpec[]) {
   return lines.join('\n') + '\n';
 }
 
-// Read literal port declarations for the editor without evaluating workspace code.
-// Dynamic definitions can still be wired by name.
-export async function declaredPorts(code: string) {
+// Extract the literal object from the syntax tree. Never evaluate workspace code here.
+async function declaration(code: string, key: 'registers' | 'ports') {
   const ts = await compiler();
   const file = ts.createSourceFile('device.ts', code, ts.ScriptTarget.Latest, true);
-  const ports = new Map<string, number>();
-  function visit(node: import('typescript').Node) {
+  function visit(node: import('typescript').Node): import('typescript').ObjectLiteralExpression | undefined {
     if (ts.isCallExpression(node) && node.expression.getText(file) === 'definePeripheral') {
       const spec = node.arguments[0];
       if (!spec || !ts.isObjectLiteralExpression(spec)) return;
       for (const prop of spec.properties) {
         if (
-          !ts.isPropertyAssignment(prop) ||
-          prop.name.getText(file) !== 'ports' ||
-          !ts.isObjectLiteralExpression(prop.initializer)
+          ts.isPropertyAssignment(prop) &&
+          (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+          prop.name.text === key &&
+          ts.isObjectLiteralExpression(prop.initializer)
         )
-          continue;
-        for (const p of prop.initializer.properties) {
-          if (!ts.isPropertyAssignment(p) || !ts.isCallExpression(p.initializer)) continue;
-          if (!ts.isIdentifier(p.name) && !ts.isStringLiteral(p.name)) continue;
-          const call = p.initializer;
-          if (call.expression.getText(file) !== 'ramPort') continue;
-          const bytes = call.arguments[1];
-          ports.set(p.name.text, bytes && ts.isNumericLiteral(bytes) ? Number(bytes.text) : 4);
-        }
+          return prop.initializer;
       }
-    } else ts.forEachChild(node, visit);
+      return;
+    }
+    return ts.forEachChild(node, visit);
   }
-  visit(file);
+  const properties = visit(file)?.properties ?? [];
+  const entries = properties.flatMap((p) => {
+    if (!ts.isPropertyAssignment(p) || !ts.isCallExpression(p.initializer)) return [];
+    if (!ts.isIdentifier(p.name) && !ts.isStringLiteral(p.name)) return [];
+    const call = p.initializer;
+    const args = call.arguments.map((a) => (ts.isNumericLiteral(a) ? Number(a.text) : undefined));
+    const comment = /^[ \t]*,?[ \t]*\/\/[ \t]*([^\r\n]*)/.exec(code.slice(p.end, p.end + 512))?.[1]?.trim();
+    return [{ name: p.name.text, fn: call.expression.getText(file), args, comment }];
+  });
+  return { entries, total: properties.length };
+}
+
+export async function declaredPorts(code: string) {
+  const { entries } = await declaration(code, 'ports');
+  const ports = new Map<string, number>();
+  for (const { fn, args, name } of entries) if (fn === 'ramPort') ports.set(name, args[1] ?? 4);
   return ports;
+}
+
+export async function declaredRegisters(code: string) {
+  const { entries, total } = await declaration(code, 'registers');
+  const modes = new Map<string, sdk.Register['access']>([
+    ['ro32', 'ro'],
+    ['rw32', 'rw'],
+    ['wo32', 'wo'],
+    ['w1c32', 'w1c'],
+  ]);
+  const rows = entries.flatMap(({ name, fn, args, comment }) => {
+    const access = modes.get(fn),
+      offset = args[0];
+    if (!access || offset === undefined || !Number.isSafeInteger(offset) || offset % 4) return [];
+    const reset = args.length < 2 ? 0 : args[1];
+    return [{ name, access, offset, reset, description: comment || '' }];
+  });
+  rows.sort((a, b) => a.offset - b.offset);
+  return { rows, partial: rows.length !== total };
 }

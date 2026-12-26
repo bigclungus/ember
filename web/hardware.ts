@@ -16,6 +16,7 @@ import {
   type Board,
 } from './board.js';
 
+import { registerReference } from './register-reference.js';
 import { textBoard, demo720 } from './text720.js';
 import { availablePath } from './ide-files.js';
 import { counterSource, counterDemo, declaredPorts } from './sdk-loader.js';
@@ -63,18 +64,6 @@ fn main() {
     asm { enableint }
     loop {}
 }`;
-export const guide: Record<Kind, string> = {
-  Keyboard:
-    'Read +0 to pop an event. +4 status bits 0 ready, 1 overflow. Write +8 control bits 0 IRQ enable, 1 clear overflow, 2 flush. +12 queued count. Full queues drop new events. IRQ stays high until drained.\n\nEvent bits 0..7 are USB keyboard usage IDs (A..Z = 4..29, 1..0 = 30..39, Enter 40, Backspace 42, Tab 43, Space 44, arrows → ← ↓ ↑ = 79..82). Bit 8 release, 9 Shift, 10 Ctrl, 11 Alt, 12 Meta, 13 repeat. Esc releases focus.',
-  Display:
-    'Read +0 columns and +4 rows. +8 cursor cell index, +12 bit 0 cursor visible. +16 onwards one readable word per cell, row first. Bits 0..7 ASCII, 8..15 foreground and 16..23 background in RGB332 (zero uses the default), 24 inverse, 25 underline.',
-  GPIO: '32 pins. +0 read pin levels, +4 output latch, +8 direction (1 output lamp, 0 input switch), +12 IRQ mask, +16 pending (write ones to clear), +20 rising and +24 falling edge masks. Enable edges and IRQ mask to request an interrupt.',
-  Timer:
-    'Read +0 and +4 for low and high ticks since reset. +8 interval in timer ticks. +12 bit 0 run, 1 repeat, 2 IRQ. Write interval before control. Both restart timing. +16 pending, write 1 to acknowledge. Missed periods coalesce. For 10 ms at 1000 Hz write 10 then 7.',
-  Speaker:
-    'Write +0 frequency in Hz and +4 bit 0 enable. 440 Hz at reset. Enable audio in the debugger to hear the square wave. Use a timer or your driver to turn it off.',
-  RTC: 'Unix seconds, initialized from the browser clock. +0 low, +4 high. Set an absolute alarm at +8 low, +12 high. +16 bit 0 arm and enable IRQ. +20 pending, write 1 to disarm. Setting the clock affects this board only.',
-};
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
   const e = document.createElement(tag);
   e.className = cls;
@@ -919,12 +908,35 @@ export function hardware(
         advanced,
       );
     }
-    function inspector(i: Item) {
-      heading(
-        name(i),
-        '',
-        button('Remove', () => remove(i), 'hw-remove'),
-      );
+    function inspector(i: Item, reference = false) {
+      const removeButton = button('Remove', () => remove(i), 'hw-remove');
+      heading(name(i), '', 'name' in i ? removeButton : undefined);
+      if (!('name' in i)) {
+        const bar = el('div', '', 'reg-nav');
+        function switchView(show: boolean) {
+          panel.replaceChildren();
+          inspector(i, show);
+          panel.scrollTop = 0;
+          panel
+            .querySelector<HTMLButtonElement>('.reg-nav [aria-pressed=true]')
+            ?.focus({ preventScroll: true });
+        }
+        const settings = button('Settings', () => switchView(false));
+        const registers = button('Register reference', () => switchView(true));
+        settings.setAttribute('aria-pressed', String(!reference));
+        registers.setAttribute('aria-pressed', String(reference));
+        bar.append(settings, registers);
+        if (!reference) bar.append(removeButton);
+        panel.append(bar);
+        if (reference) {
+          const view = el('div');
+          panel.append(view);
+          const file =
+            'source' in i ? (i === pendingCounter ? counterSource : source?.(i.source)) : undefined;
+          void registerReference(view, i, 'source' in i ? findBank(i.ports.vram) : undefined, file);
+          return;
+        }
+      }
       route(i);
       panel.append(preview);
       if ('name' in i) return memory(i);
@@ -980,17 +992,11 @@ export function hardware(
             'Text rows on screen (1 to 80). More rows reserve more addresses.',
           );
         }
-        details('Register reference', guide[i.kind]);
         return;
       }
       section('Memory ports');
       panel.append(ports);
       wiring(i);
-      if (i.source === 'Text720')
-        details(
-          'Register reference',
-          '+0 Control · bit 0 display, bit 1 cursor\n+4 Status · bits 0 to 3 blanking, queued flip, active page, missed fetch\n+8 Cursor cell index\n+12 Page · write 0 or 1 to flip at vblank\n+16 Enable vblank interrupt\n+20 Pending · write 1 to clear\n+24 Frame count\n+64 to +124 Palette · 16 RGB888 colors\n\nEach page has 3,600 cells. Bits 0 to 7 select the glyph, 8 to 11 foreground, 12 to 15 background. Pack the earlier cell in the low half of each word.',
-        );
     }
     function render() {
       panel.replaceChildren();
