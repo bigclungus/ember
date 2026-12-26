@@ -332,7 +332,12 @@ impl Checker<'_> {
             if n.open_owner && !methods::overlaps(&self.b.types, &n.owner, &owner) {
                 return Err(n.span.err(format!("Expected {}, got {owner}", n.owner)));
             }
-            format!("{owner}::{}", op.rsplit_once("::").unwrap().1)
+            let mut key = format!("{owner}::{}", op.rsplit_once("::").unwrap().1);
+            let method = &args[def.impl_params..];
+            if !method.is_empty() {
+                key.push_str(&format!("<{}>", method.join(", ")));
+            }
+            key
         } else {
             format!("{op}<{}>", args.join(", "))
         };
@@ -1006,7 +1011,7 @@ impl Checker<'_> {
                 result = if let Some(&template) =
                     self.a.templates.get(op).filter(|_| binding.is_none())
                 {
-                    let args = if n.type_args.is_empty() {
+                    let args = if n.type_args.is_empty() || !n.owner.is_empty() {
                         self.infer_function(id, template, scope, hint, None)?
                     } else {
                         n.type_args.clone()
@@ -1161,7 +1166,7 @@ impl Checker<'_> {
                         self.a.types.insert(x, ty.clone());
                         ty
                     } else {
-                        match self.method(x, scope)? {
+                        match self.method(x, scope, hint, &n.children[1..])? {
                             Some(ty) => ty,
                             None => self.expr(x, scope, "")?,
                         }
@@ -1524,6 +1529,12 @@ impl Checker<'_> {
                 }
             }
             "Field" => {
+                if !n.type_args.is_empty() {
+                    return Err(n
+                        .field
+                        .unwrap_or(n.span)
+                        .err(format!("Expected a generic method call for {op}")));
+                }
                 let name = match self.a.types.get(&x) {
                     Some(ty) => ty.clone(),
                     None => self.check(x, scope, "", Address)?,

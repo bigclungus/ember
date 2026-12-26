@@ -515,6 +515,8 @@ impl Parser<'_> {
         raw: bool,
         name: String,
     ) -> Result<Id> {
+        let impl_params = self.params.len();
+        self.parameters()?;
         let mut args = vec![];
         self.need("(")?;
         while self.text() != ")" {
@@ -592,7 +594,9 @@ impl Parser<'_> {
         if infix {
             self.b.nodes[n].form = "infix";
         }
+        self.b.nodes[n].impl_params = impl_params;
         self.b.nodes[n].type_params = self.params.clone();
+        self.params.truncate(impl_params);
         Ok(self.declare(n, ret))
     }
     // Parse against the same record and type tables, but in a separate
@@ -812,9 +816,7 @@ impl Parser<'_> {
                 self.need(".")?;
                 format!("{owner}::{}", self.name()?)
             } else {
-                let name = self.global_name()?;
-                self.parameters()?;
-                name
+                self.global_name()?
             };
             decls.push(self.function(at, inline, infix, raw, name)?);
         }
@@ -1191,7 +1193,9 @@ impl Parser<'_> {
                 {
                     e.push((f, "size".into()))
                 }
+                let args = self.call_type_args()?;
                 v = self.node(at, "Field", id, vec![v]);
+                self.b.nodes[v].type_args = args;
                 self.b.nodes[v].field = Some(f);
             } else if self.eat("[") {
                 let lo = if self.text() == ".." {
@@ -1478,7 +1482,9 @@ impl Parser<'_> {
             if self.text() == "." || self.text() == "::" && !variant {
                 self.next();
                 let method = self.name()?;
+                let args = self.call_type_args()?;
                 let n = self.node(at, "Name", format!("{ty}::{method}"), vec![]);
+                self.b.nodes[n].type_args = args;
                 self.b.nodes[n].owner = ty;
                 self.b.nodes[n].open_owner = open;
                 return Ok(n);
@@ -1531,6 +1537,14 @@ impl Parser<'_> {
             }
             return Ok(self.declare(n, ty));
         }
+        let args = self.call_type_args()?;
+        let id = self.node(at, "Name", token.text, vec![]);
+        self.b.nodes[id].global = token.global;
+        self.b.nodes[id].type_args = args;
+        Ok(id)
+    }
+    // Share the comparison-vs-type-argument lookahead across f, T::f and x.f.
+    fn call_type_args(&mut self) -> Result<Vec<String>> {
         let mut args = vec![];
         if self.text() == "<" {
             let first = &self.tokens[self.i + 1];
@@ -1557,10 +1571,7 @@ impl Parser<'_> {
                 }
             }
         }
-        let id = self.node(at, "Name", token.text, vec![]);
-        self.b.nodes[id].global = token.global;
-        self.b.nodes[id].type_args = args;
-        Ok(id)
+        Ok(args)
     }
 }
 

@@ -346,7 +346,28 @@ The [Vec example](examples/vec.ember) prints `ok`. Inside an `impl<T> Vec<T>` bl
 
 Call a constructor with `let v = Vec::new(storage[..]);`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
-The example uses caller-supplied storage. For dynamically allocated storage, call the matching library cleanup function after the last use, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
+Associated functions can introduce type parameters after their own name. In `impl<T> Cell<T>`, every method sees `T`. Each method can also declare its own `U`. For a standalone declaration, write `fn Cell<T>.map<U>(...)`.
+
+```ember
+struct Something {}
+impl Something {
+    fn bytes<T>(): Uint = sizeOf<T>()
+}
+struct Cell<T> { value: T }
+impl<T> Cell<T> {
+    fn map<U>(self, f: (T) -> U): Cell<U> = Cell<U> { value: f(self.value) }
+}
+fn main() {
+    let n = Something::bytes<Uint>()
+    let a = Cell { value: n }
+    let b = a.map<Byte> { it as Byte }
+    let c = a.map { it > 0 }
+}
+```
+
+Here `b` is a `Cell<Byte>` and `c` is a `Cell<Bool>`. The receiver supplies `T`. Supply the method's type arguments together or omit them for inference. An explicit qualified call such as `Cell<Uint>::map<Byte>(a) { it as Byte }` works too. Method type parameters cannot shadow those of the enclosing implementation.
+
+The Vec example uses caller-supplied storage. For dynamically allocated storage, call the matching library cleanup function after the last use, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
 ### Infix methods
 

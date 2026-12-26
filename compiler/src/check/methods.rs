@@ -81,14 +81,9 @@ impl Checker<'_> {
         defs.push(id);
         Ok(())
     }
-    // A concrete target binds every implementation parameter. With omitted
-    // arguments the ordinary call checker supplies the remaining evidence.
-    fn select_method(
-        &self,
-        owner: &str,
-        method: &str,
-        at: Span,
-    ) -> Result<Option<(Id, Vec<String>)>> {
+    // Receiver type alone selects an impl. Its parameters and the method's
+    // parameters are solved together by inference after selection.
+    fn select_method(&self, owner: &str, method: &str, at: Span) -> Result<Option<Id>> {
         let Some(defs) = self.methods.get(method) else {
             return Ok(None);
         };
@@ -96,12 +91,11 @@ impl Checker<'_> {
         let mut found = None;
         for &id in defs {
             let n = &self.b.nodes[id];
-            let mut u = Unifier::default();
             if !ty.params.is_empty() {
                 if self.b.types[&n.owner].base != owner {
                     continue;
                 }
-            } else if !u.unify(&self.b.types, (false, &n.owner), (true, owner)) {
+            } else if !overlaps(&self.b.types, &n.owner, owner) {
                 continue;
             }
             if found.is_some() {
@@ -109,13 +103,7 @@ impl Checker<'_> {
                     "Ambiguous {owner}::{method}. Specify the receiver type arguments"
                 )));
             }
-            let args = n
-                .type_params
-                .iter()
-                .map(|p| u.resolve((false, p)).1.to_string())
-                .collect::<Vec<_>>();
-            let partial = args.iter().any(|arg| self.b.types[arg].symbolic);
-            found = Some((id, if partial { vec![] } else { args }));
+            found = Some(id);
         }
         Ok(found)
     }
@@ -126,14 +114,33 @@ impl Checker<'_> {
             return Ok(());
         }
         let method = n.text.rsplit_once("::").unwrap().1;
-        let (decl, args) = self
+        let decl = self
             .select_method(&n.owner, method, n.span)?
             .ok_or_else(|| {
                 n.span
                     .err(format!("Unknown associated function {}::{method}", n.owner))
             })?;
         self.b.nodes[id].text = self.b.nodes[decl].text.clone();
-        self.b.nodes[id].type_args = args;
+        self.check_method_args(id, decl)?;
+        Ok(())
+    }
+
+    fn check_method_args(&self, site: Id, decl: Id) -> Result<()> {
+        let f = &self.b.nodes[decl];
+        let n = &self.b.nodes[site];
+        let count = f.type_params.len() - f.impl_params;
+        if !n.type_args.is_empty() && n.type_args.len() != count {
+            let at = n.field.unwrap_or(n.span);
+            if count == 0 {
+                return Err(at.err(format!("{} is not a generic method", f.text)));
+            }
+            return Err(at.err(format!(
+                "{} expects {count} method type argument{}, got {}",
+                f.text,
+                if count == 1 { "" } else { "s" },
+                n.type_args.len()
+            )));
+        }
         Ok(())
     }
 
@@ -150,7 +157,13 @@ impl Checker<'_> {
         Ok(())
     }
 
-    pub(super) fn method(&mut self, field: Id, scope: Id) -> Result<Option<String>> {
+    pub(super) fn method(
+        &mut self,
+        field: Id,
+        scope: Id,
+        hint: &str,
+        inputs: &[Id],
+    ) -> Result<Option<String>> {
         let n = self.b.nodes[field].clone();
         if n.kind != "Field" {
             return Ok(None);
@@ -162,7 +175,7 @@ impl Checker<'_> {
         if indirect {
             selected = self.select_method(&self.b.types[&name].element, &n.text, n.span)?;
         }
-        let Some((decl, args)) = selected else {
+        let Some(decl) = selected else {
             if n.form == "infix" {
                 return Err(n
                     .field
@@ -171,6 +184,7 @@ impl Checker<'_> {
             }
             return Ok(None);
         };
+        self.check_method_args(field, decl)?;
         let def = &self.b.nodes[decl];
         if n.form == "infix" && def.form != "infix" {
             return Err(n.field.unwrap_or(n.span).err(format!(
@@ -190,6 +204,12 @@ impl Checker<'_> {
             self.a.targets.insert(field, key.clone());
             self.function_type(&key, field)?
         } else {
+            self.b.nodes[field].owner = if indirect {
+                self.b.types[&name].element.clone()
+            } else {
+                name.clone()
+            };
+            let args = self.infer_function(field, decl, scope, hint, Some(inputs))?;
             self.specialize(field, decl, args)?
         };
         self.a.types.insert(field, ty.clone());

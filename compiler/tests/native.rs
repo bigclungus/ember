@@ -193,6 +193,93 @@ fn cli_reports_all_diagnostics_and_preserves_previous_output() {
 }
 
 #[test]
+fn receiver_and_method_parameters_specialize_independently() {
+    let b = compile(
+        r#"
+struct Something {}
+impl Something {
+    fn doThing<T>(): Uint = sizeOf<T>()
+    fn identity<U>(x: U): U = x
+}
+fn Something.standalone<T>(): Uint = Self::doThing<T>()
+
+struct Vector<T> { item: T }
+impl<T> Vector<T> {
+    inline fn map<U>(self, f: (T) -> U): Vector<U> = Vector<U> {item: f(self.item)}
+    fn get(self): T = self.item
+    fn new<U>(x: T, unused: U): Self = Self { item: x }
+}
+fn Vector<T>.pick<U>(self, other: U): U = other
+fn main() {
+    let a = Something::doThing<Uint>()
+    let b = Something::standalone<Byte>()
+    let f: (Uint) -> Uint = Something::identity
+    let v = Vector::new<Bool>(f(35), true)
+    let extra = 2
+    let w = v.map<Uint> { it + extra }
+    let z = (&w).map { it as Byte }
+    let x = Vector<Byte>::pick<Uint>(z, z.get() as Uint)
+    *(4000 as *Uint) = x + a + b
+}
+"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let a = b.analysis.unwrap();
+    for name in [
+        "Something::doThing<Uint>",
+        "Something::doThing<Byte>",
+        "Something::identity<Uint>",
+        "Vector<Uint>::new<Bool>",
+        "Vector<Uint>::map<Uint>",
+        "Vector<Uint>::map<Byte>",
+        "Vector<Byte>::pick<Uint>",
+    ] {
+        assert!(a.functions.contains_key(name), "{name}");
+    }
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn method_type_parameters_are_local_and_have_their_own_arity() {
+    for (src, msg) in [
+        (
+            "struct A<T> impl<T> A<T>{fn f<T>(){}} fn main(){}",
+            "Duplicate type parameter T",
+        ),
+        (
+            "struct A{} impl A{fn f<T>(){} fn g(x:T){} } fn main(){}",
+            "Expected a type, found T",
+        ),
+        (
+            "struct A{} impl A{fn f<T>(){}} fn main(){A::f()}",
+            "A::f<T>",
+        ),
+        (
+            "struct A{} impl A{fn f<T>(){}} fn main(){A::f<Uint,Byte>()}",
+            "expects 1 method type argument",
+        ),
+        (
+            "struct A<T>{x:T} fn A<T>.f<U>(self){} fn main(){let a=A{x:1}; a.f<Byte,Uint>()}",
+            "expects 1 method type argument",
+        ),
+        (
+            "struct A<T>{x:T} fn A<T>.f(self){} fn main(){let a=A{x:1}; a.f<Byte>()}",
+            "not a generic method",
+        ),
+        (
+            "struct A<T>{x:T} fn A<T>.f<U>(self){} fn main(){let a=A{x:1}; a.f()}",
+            "A<T>::f<U>",
+        ),
+    ] {
+        let err = compile(src, |_| None)
+            .error
+            .unwrap_or_else(|| panic!("accepted {src}"));
+        assert!(err.reason.contains(msg), "{src} => {err}");
+    }
+}
+
+#[test]
 fn typed_methods_with_caller_storage() {
     let program = include_str!("../../examples/vec.ember")
         .replace("io display: TextOut = textOut(2);", "")

@@ -105,9 +105,10 @@ typealias IntMap&lt;V&gt; = Map&lt;Int, V&gt;;
 impl String { fn code(self) = self.first as Uint; }
 impl&lt;V&gt; IntMap&lt;V&gt; { fn read(self) = self.value; }
 impl Uint { fn bump(self) { *self = *self + 1; } }</pre>
-            <p>Aliases share the underlying type’s layout and methods. <code>impl String</code> also extends <code>Vector&lt;Char&gt;</code>. Declare free parameters after <code>impl</code>. Two implementations may share a method name only when no concrete receiver could match both. Inspect alias definitions in Types.</p>
+            <p>Aliases share the underlying type’s layout and methods. <code>impl String</code> also extends <code>Vector&lt;Char&gt;</code>. Declare receiver parameters after <code>impl</code>. Two implementations may share a method name only when no concrete receiver could match both. Inspect alias definitions in Types.</p>
             <h3>Associated functions and cleanup</h3>
             <p>Declare several functions with <code>impl</code> or one with <code>fn Vec&lt;T&gt;.last</code>. Inside a method, <code>Self</code> is the associated type and a first parameter named <code>self</code> is a <code>*Self</code>. Both <code>v.first()</code> and <code>Vec::first(v)</code> pass the original receiver by address.</p>
+            <p>Give a method its own type parameters after its name. For example, <code>impl Something { fn bytes&lt;T&gt;(): Uint = sizeOf&lt;T&gt;() }</code> allows <code>Something::bytes&lt;Byte&gt;()</code>. In <code>fn Vec&lt;T&gt;.map&lt;U&gt;(self, f: (T) -&gt; U)</code>, the receiver supplies <code>T</code>. Pass <code>U</code> with <code>v.map&lt;Byte&gt; { it as Byte }</code> or let the compiler infer it from the callback.</p>
             <pre>io display: TextOut = textOut(2);
 
 struct Vec&lt;T&gt; { elements: &amp;T, size: Uint }

@@ -102,6 +102,9 @@ pub struct Node {
     pub children: Vec<Id>,
     pub declared: String,
     pub annotation: String,
+    // A method's type parameters follow those bound by its impl.
+    #[serde(skip)]
+    pub(crate) impl_params: usize,
     pub type_params: Vec<String>,
     pub type_args: Vec<String>,
     pub value: String,

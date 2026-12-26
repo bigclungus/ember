@@ -51,16 +51,17 @@ impl Solution {
         params: &[String],
         name: &str,
         span: Span,
-        records: &Map<String, Id>,
+        impl_params: usize,
     ) -> Result<Vec<String>> {
         let mut args = Vec::with_capacity(params.len());
         for param in params {
             let Some(ty) = self.0.get(param) else {
-                let (owner, suffix) = name
-                    .rsplit_once("::")
-                    .filter(|(base, _)| records.contains_key(*base))
-                    .map_or((name, String::new()), |(o, m)| (o, format!("::{m}")));
-                let example = format!("{owner}<{}>{suffix}", params.join(", "));
+                // A method name already includes the receiver's parameters.
+                let example = if impl_params == params.len() {
+                    name.to_owned()
+                } else {
+                    format!("{name}<{}>", params[impl_params..].join(", "))
+                };
                 return Err(span.err(format!("Cannot infer {param} for {name}. Specify type arguments for {example} or provide an expected type")));
             };
             args.push(ty.clone());
@@ -87,7 +88,7 @@ impl Checker<'_> {
     pub(super) fn implicit_template(&self, node: &Node) -> Option<Id> {
         let name = node.global.as_ref().unwrap_or(&node.text);
         if node.kind != "Name"
-            || !node.type_args.is_empty()
+            || (!node.type_args.is_empty() && node.owner.is_empty())
             || !node.absolute && self.env.iter().any(|frame| frame.contains_key(&node.text))
         {
             return None;
@@ -104,14 +105,27 @@ impl Checker<'_> {
         call: Option<&[Id]>,
     ) -> Result<Vec<String>> {
         let f = self.b.nodes[template].clone();
-        let params = &f.children[..f.children.len() - 1];
-        let at = self.b.nodes[id].span;
+        let site = &self.b.nodes[id];
+        let skip = usize::from(site.kind == "Field");
+        let params = &f.children[skip..f.children.len() - 1];
+        let at = site.field.unwrap_or(site.span);
         let mut solution = Solution::default();
-        if !f.owner.is_empty() && self.b.nodes[id].open_owner {
-            solution.learn(&self.b.types, &f.owner, &self.b.nodes[id].owner, at)?;
+        if !f.owner.is_empty() {
+            solution.learn(&self.b.types, &f.owner, &site.owner, at)?;
+            for (param, arg) in f.type_params[f.impl_params..].iter().zip(&site.type_args) {
+                solution.0.insert(param.clone(), arg.clone());
+            }
+            // Fully specified calls use ordinary argument checking and coercions.
+            if solution.0.len() == f.type_params.len() {
+                return Ok(f
+                    .type_params
+                    .iter()
+                    .map(|p| solution.0[p].clone())
+                    .collect());
+            }
         }
         if let Some(args) = call {
-            self.mark_callbacks(template, args, 0);
+            self.mark_callbacks(template, args, skip);
             if params.len() != args.len() {
                 return Err(at.err(format!("{} expects {} arguments", f.text, params.len())));
             }
@@ -137,7 +151,7 @@ impl Checker<'_> {
             }
             solution.learn(&self.b.types, &f.declared, &sig.result, at)?;
         }
-        solution.finish(&f.type_params, &f.text, at, &self.a.records)
+        solution.finish(&f.type_params, &f.text, at, f.impl_params)
     }
 
     pub(super) fn infer_record(&mut self, n: &Node, scope: Id, hint: &str) -> Result<String> {
@@ -186,7 +200,7 @@ impl Checker<'_> {
 
         solution.learn(&self.b.types, &pattern, hint, n.span)?;
         self.infer_inputs(scope, &mut solution, inputs)?;
-        let args = solution.finish(&params, &n.declared, n.span, &self.a.records)?;
+        let args = solution.finish(&params, &n.declared, n.span, 0)?;
         let bindings = params.into_iter().zip(args).collect();
         let ty = self.b.types.substitute(&pattern, &bindings, n.span)?;
         self.b.types.layout(&ty, n.span)?;

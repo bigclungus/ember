@@ -1944,6 +1944,60 @@ test('generic callbacks, implicit it, typed lambdas and generic function referen
     assert.ok(b.analysis!.functions.has(name),name);
 });
 
+test('method type arguments work on concrete types, qualified aliases and standalone declarations',()=>{
+  const b=load(`mod data {
+      struct Something {}
+      impl Something {
+        fn doThing<T>() {}
+        fn identity<T>(x:T):T = x
+        fn ptr<T>():*T = 12 as *T
+      }
+      struct Cell<T>{value:T}
+      typealias NumberCell=Cell<Uint>
+      impl<T> Cell<T> {
+        fn map<U>(self, f:(T)->U): Cell<U> = Cell<U>{ value:f(self.value) }
+      }
+      fn Cell<T>.useOther<U>(self, v:U):U = v
+    }
+    use data::{Something,NumberCell,Cell};
+    fn main(){
+      Something::doThing<Uint>()
+      let p:*Uint = Something::ptr()
+      let f = Something::identity<Uint>
+      let c=NumberCell{value:f(30)}
+      let a=c.map<Byte>{it as Byte}
+      let b=NumberCell::map(c){it+1}
+      let d=b.useOther<Cell<Byte>>(a)
+      *(4000 as *Uint)=d.value as Uint + (p as Uint)
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),42);
+  for (const name of ['data::Something::doThing<Uint>','data::Something::ptr<Uint>',
+    'data::Cell<Uint>::map<Byte>','data::Cell<Uint>::map<Uint>','data::Cell<Uint>::useOther<data::Cell<Byte>>'])
+    assert.ok(b.analysis!.functions.has(name),name);
+});
+
+test('inline generic methods infer from captures and evaluate a receiver once',()=>{
+  const b=load(`struct Box<T>{v:T}
+    static calls:Uint=0
+    fn next():Box<Uint>{calls=calls+1;Box{v:40}}
+    impl<T> Box<T> {
+      inline fn apply<U>(self, f:(T)->U):U = f(self.v)
+      fn before(self,x:T)=self.v < x
+    }
+    fn main(){
+      let delta=2
+      let n=next().apply { it+delta }
+      let x=Box{v:n}
+      let b=(&x).apply<Bool>{ it == 42 }
+      if b && x.before(43){*(4000 as *Uint)=n+calls}
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000),43);
+  assert.ok(b.analysis!.functions.has('Box<Uint>::apply<Uint>'));
+  assert.ok(b.analysis!.functions.has('Box<Uint>::apply<Bool>'));
+});
+
 test('infer generic records and associated functions inside another specialization',()=>{
   const b=load(`struct Box<T> { item:T }
     struct Flag<T>
