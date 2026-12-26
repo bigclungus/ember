@@ -14,7 +14,6 @@ function load(source: string) {
   for (const word of p.words) assert.equal(cpu.append(word), 1);
   for (const d of p.devices) {
     for (let i = 0; i < (d.width || 1); i++) assert.equal(cpu.device_add(d.address + i, kinds[d.kind]), 1);
-    if (d.handler !== undefined) assert.equal(cpu.device_handler(d.address, d.handler), 1);
   }
   return p;
 }
@@ -57,29 +56,19 @@ test('fetch failures do not consume input; wrong directions fault', () => {
   assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 3);
 });
 
-test('interrupts service switch and text input, preserve return state, and stop at end', () => {
-  load(`@io:switch button, 100, on_switch
-@io:textin keys, 101, on_key
-ENABLEINT
-loop: JMP loop
-on_switch: MOV A, 7
-IRET
-on_key: MOV B, keys
-MOV C, byte [B]
-IRET`);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
+test('direct interrupt declarations point to board IRQs, polling still works without a stack', () => {
+  for (const input of ['switch', 'textin']) {
+    assert.throws(() => assemble('@io:' + input + ' key, 100, cb\ncb: iret'), /polling only.*board IRQ/);
+  }
+  load('@conf:noStack\n@io:switch button, 100\n@io:textin keys, 101\nenableint\nmov a, byte [button]\nmov b, byte [keys]');
+  assert.equal(cpu.step(), 1);
   assert.equal(cpu.device_set_switch(100, 1), 1);
-  assert.equal(send(101, 'X'), 1);
   assert.equal(send(101, 'Q'), 1);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 8);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.register_a(), 7);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 16);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.step(), 1); assert.equal(cpu.register_c(), 81);
-  assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
-  assert.equal(cpu.register_sp(), 1048576); assert.equal(cpu.step(), 1); assert.equal(cpu.pc(), 4);
-  load('@io:switch x, 100, 0\nENABLEINT');
-  assert.equal(cpu.step(), 1); assert.equal(cpu.device_set_switch(100, 1), 1); assert.equal(cpu.step(), 0);
+  assert.equal(cpu.step(), 1);
+  assert.equal(cpu.step(), 1);
+  assert.equal(cpu.register_cause(), 0);
+  assert.equal(cpu.register_a(), 1);
+  assert.equal(cpu.register_b(), 81);
 });
 
 test('assembler validates cell ranges and interrupt declarations', () => {
@@ -90,8 +79,8 @@ test('assembler validates cell ranges and interrupt declarations', () => {
     '@io:switch x, 100, 101\nNOP', '@io:lamp x, 100, 0\nNOP',
     '@asm:interrupt x, 0\nNOP', 'EI', 'DI', 'CP'
   ]) assert.throws(() => assemble(src), /Line/);
-  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7, handler\nhandler: IRET');
-  assert.deepEqual(p.devices, [{kind:'textout',name:'x',address:5,width:2}, {kind:'textin',name:'y',address:7,handler:0}]);
+  const p = assemble('@io:textout x, 5, 2\n@io:textin y, 7\nhalt');
+  assert.deepEqual(p.devices, [{kind:'textout',name:'x',address:5,width:2}, {kind:'textin',name:'y',address:7}]);
 });
 
 test('direct MOV uses mapped devices, consumes input once and respects read/write faults', () => {
@@ -115,20 +104,18 @@ mov a, byte [screen]`);
 });
 
 test('keyboard driver appends packed characters through an aligned end pointer', () => {
-  const p = load(`@io:textin key, 1000, key_int
+  const p = load(`@io:textin key, 1000
 @io:textout display, 1001, 256
-enableint
-entry: call print_buf
-jmp entry
-key_int:
-  @asm:push a, b
+entry:
   mov a, byte [key]
+  cmp a, 0
+  je entry
   mov b, [buf_end]
   mov byte [b], a
   add b, 1
   mov [buf_end], b
-  @asm:pop b, a
-  iret
+  call print_buf
+  jmp entry
 print_buf:
   @asm:push a, b, c
   mov a, buf

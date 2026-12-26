@@ -28,7 +28,6 @@ export interface Port {
   node: Tree;
   address: number;
   width: number;
-  handler?: FunctionInfo;
 }
 export interface Analysis {
   main: FunctionInfo;
@@ -48,7 +47,7 @@ export interface WireAnalysis {
   variables: Record<string, Omit<Binding,'type'|'scope'|'node'|'previous'> & {node:number;scope:number;ty:string;previous:number|null}>;
   functions: Record<string, Omit<FunctionInfo,'type'|'node'|'template'|'variables'|'sites'> &
     {node:number;template:number|null;ty:string;variables:number[];sites:number[]}>;
-  ports: Record<string, {node:number;address:number;width:number;handler:string|null}>;
+  ports: Record<string, {node:number;address:number;width:number}>;
   types: Record<string,string>;
   bindings: IDs;
   records: IDs;
@@ -75,6 +74,5 @@ export function analysis(a: WireAnalysis, nodes: Tree[], types: Map<string,Ty>):
     records:trees(a.records),templates:trees(a.templates),globals:trees(a.globals),globalLabels:new Map(Object.entries(a.global_labels)),
     bindings:new Map(Object.entries(a.bindings).map(([id,v])=>[nodes[+id],variables.get(v)!])),
     types:new Map(Object.entries(a.types).map(([id,t])=>[nodes[+id],types.get(t)!])),
-    ports:new Map(Object.entries(a.ports).map(([name,p])=>[name,{...p,node:nodes[p.node],
-      handler:p.handler ? functions.get(p.handler) : undefined}]))};
+    ports:new Map(Object.entries(a.ports).map(([name,p])=>[name,{...p,node:nodes[p.node]}]))};
 }

@@ -70,7 +70,6 @@ pub struct Port {
     pub node: Id,
     pub address: u32,
     pub width: u32,
-    pub handler: Option<String>,
 }
 struct Checker<'a> {
     b: &'a mut Build,
@@ -235,7 +234,6 @@ impl Checker<'_> {
                             node: id,
                             address: addr,
                             width,
-                            handler: None,
                         },
                     );
                 }
@@ -243,19 +241,12 @@ impl Checker<'_> {
         }
         self.a.limit = addr & !3;
         if !self.b.library && !self.a.functions.contains_key(PROBE) {
-            self.entry("main", root, true)?;
-        }
-        for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
-            let arg = self.b.nodes[self.a.ports[&name].node].x();
-            let x = self.b.nodes[arg].clone();
-            if x.kind == "Name" && x.text != "_" {
-                self.entry(&x.text, arg, false)?;
-                self.a.ports[&name].handler = Some(x.text.clone());
-            }
+            self.check_main(root)?;
         }
         Ok(())
     }
-    fn entry(&mut self, name: &str, at: Id, main: bool) -> Result<()> {
+    fn check_main(&mut self, at: Id) -> Result<()> {
+        let name = "main";
         if let Some(&id) = self.a.templates.get(name) {
             return Err(self.err(id, format!("{name} cannot be a generic entry point")));
         }
@@ -269,7 +260,7 @@ impl Checker<'_> {
             self.set_result(id, "()".into());
         }
         let n = &self.b.nodes[id];
-        if n.children.len() != 1 || !(n.declared == "()" || main && n.declared == "!") {
+        if n.children.len() != 1 || !matches!(n.declared.as_str(), "()" | "!") {
             return Err(n
                 .span
                 .err(format!("{name} must have no parameters and return ()")));

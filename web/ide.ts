@@ -1299,7 +1299,7 @@ function refresh() {
     const value = session ? String((id === 'pc' ? cpu.pc() : cpu[`register_${id}` as const]()) >>> 0) : '0';
     if (id === 'cause') {
       const code = Number(value);
-      const kind = ['Outside handler', 'IRQ ' + (code & 255), 'INT ' + (code & 255), 'Source device'][code >>> 8];
+      const kind = ['Outside handler', 'IRQ ' + (code & 255), 'INT ' + (code & 255)][code >>> 8];
       el.title = kind + ' (0x' + code.toString(16) + ')';
     }
     el.classList.toggle('good', el.textContent !== value && !!session);

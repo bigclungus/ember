@@ -22,7 +22,6 @@ export function evaluate(main:string, files:Map<string,string>, expression:strin
     for (let i=0;i<(d.width || 1);i++) {
       if (!cpu.device_add(d.address+i,{lamp:1,switch:2,textout:3,textin:4}[d.kind])) throw Error('Cannot map IO');
     }
-    if (d.handler!==undefined) cpu.device_handler(d.address,d.handler);
   }
   for (let steps=0;steps<100000;steps++) {
     // Pause immediately after storing the result, while its frame is live.

@@ -115,10 +115,9 @@ impl Generator<'_> {
                 ),
             );
         }
-        let mut wrappers = Map::new();
         for name in self.a.ports.keys().cloned().collect::<Vec<_>>() {
             let p = &self.a.ports[&name];
-            let (node, addr, width, handler) = (p.node, p.address, p.width, p.handler.clone());
+            let (node, addr, width) = (p.node, p.address, p.width);
             let upper = name.to_ascii_uppercase();
             let symbol = if name.contains("::") {
                 format!("__port_{node}")
@@ -128,9 +127,7 @@ impl Generator<'_> {
                 name.clone()
             };
             let kind = self.b.nodes[node].annotation.clone();
-            let extra = if let Some(h) = handler {
-                format!(", {}", wrappers.entry(h).or_insert_with(|| self.label()))
-            } else if kind == "textout" {
+            let extra = if kind == "textout" {
                 format!(", {width}")
             } else {
                 String::new()
@@ -148,33 +145,12 @@ impl Generator<'_> {
             self.pc = 1028;
             self.emit(main, format!("{start}:"));
         }
-        if !wrappers.is_empty() {
-            self.emit(main, "enableint")
-        }
         emit!(
             self,
             main,
             format!("call {}", self.a.functions[entry].label),
             "halt"
         );
-        for (target, label) in wrappers {
-            let id = self.a.functions[&target].node;
-            emit!(
-                self,
-                id,
-                format!("; === interrupt wrapper for {target} ==="),
-                format!("{label}:"),
-                "push a",
-                "push b",
-                "push c",
-                format!("call {}", self.a.functions[&target].label),
-                "pop c",
-                "pop b",
-                "pop a",
-                "iret",
-                format!("; end interrupt wrapper for {target}")
-            );
-        }
         let original = self.a.functions.clone();
         for (name, f) in &original {
             if !self.a.standalone.contains(&f.node) {

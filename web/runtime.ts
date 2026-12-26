@@ -158,8 +158,6 @@ export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConf
       if (!cpu.device_add(device.address + i, { lamp: 1, switch: 2, textout: 3, textin: 4 }[device.kind]))
         throw new Error('Could not map I/O device.');
     }
-    if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler))
-      throw new Error('Could not configure interrupt handler.');
   }
   if (build?.analysis) {
     const symbols = new Map(assembled.symbols);

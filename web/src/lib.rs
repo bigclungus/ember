@@ -223,10 +223,6 @@ pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
     SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.map_device(address, device)))
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn device_handler(address: Word, handler: Word) -> u32 {
-    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_interrupt_handler(address, handler)))
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn device_set_switch(address: Word, value: u32) -> u32 {
     SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_switch(address, value != 0)))
 }
@@ -275,16 +271,17 @@ mod tests {
     fn stepping_tracks_interrupts_and_returns_without_counting_saved_registers() {
         let mut s = Session::default();
         assert!(s.cpu.enable_stack());
-        assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
-        assert!(s.cpu.memory.set_interrupt_handler(100, 8));
-        let program = ember_asm::assemble("enableint\nhalt\ncall handler\niret\nhandler: push a\npop a\nret").unwrap();
+        s.cpu.memory.board = ember_cpu::Board::new(0xe0000, ember_cpu::STACK_BOTTOM, 50000, 0);
+        let program = ember_asm::assemble("jmp start\n@asm:data entry\nstart: enableint\nhalt\nentry: call handler\niret\nhandler: push a\npop a\nret").unwrap();
         for word in program.words { assert!(s.append(word)); }
         assert_eq!(s.step(), 1);
-        assert!(s.cpu.memory.set_switch(100, true));
+        assert_eq!(s.step(), 1);
+        s.cpu.memory.board.as_mut().unwrap().external_irq = Some(0);
         for depth in [1, 2, 2, 2, 1, 0] {
             assert_eq!(s.step(), 1);
             assert_eq!(s.caller_sp.len(), depth);
         }
+        s.cpu.memory.board.as_mut().unwrap().external_irq = None;
         assert_eq!(s.step(), 12);
     }
     #[test]
@@ -292,12 +289,10 @@ mod tests {
         let mut s = Session::default();
         assert!(s.cpu.enable_stack());
         assert!(s.cpu.memory.map_device(100, Device::Switch(false)));
-        assert!(s.cpu.memory.set_interrupt_handler(100, 4));
-        assert!(s.append(28)); // enableint
-        assert!(s.append(encode_instruction(37, 0, 100, 0))); // mov [100], a
+        let program = ember_asm::assemble("jmp start\n@asm:data handler\nstart: int 0\nhandler: mov [100], a").unwrap();
+        for word in program.words { assert!(s.append(word)); }
         assert_eq!(s.step(), 1);
         assert!(s.writes.is_empty());
-        assert!(s.cpu.memory.set_switch(100, true));
         assert_eq!(s.step(), 1);
         assert_eq!(s.writes, [1048572, 1048573, 1048574, 1048575, 1048568, 1048569, 1048570, 1048571]);
         assert_eq!(s.step(), 3);

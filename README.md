@@ -194,22 +194,22 @@ Expand fields to follow pointers or view array and slice elements. Addresses are
 ### Ember example
 
 ```ember
-io key: TextIn = textIn(onKey);
+io key: TextIn = textIn(_);
 io display: TextOut = textOut(32);
 io button: Switch = switch(_);
 io light: Lamp;
 
-fn onKey() {
+fn pollKey() {
     let c = *key;
     if c as Uint >= 32 && c as Uint < 127 { display[0] = c; }
 }
 
 fn main() {
-    loop { *light = *button; }
+    loop { pollKey(); *light = *button; }
 }
 ```
 
-- Declare IO first. Allocation proceeds down from the stack boundary (983040 by default) in bytes. A display reserves its width. Inputs require a handler name or `_` for polling. Handlers take no arguments and return unit. The compiler generates interrupt entry code and preserves registers. Reading text input consumes a character. The example filters control keys because the display accepts printable ASCII and zero.
+- Declare IO first. Allocation proceeds down from the stack boundary (983040 by default) in bytes. A display reserves its width. Use `textIn(_)` and `switch(_)` to poll inputs. Configure a board in Hardware for IRQs. Reading text input consumes a character. The example filters control keys because the display accepts printable ASCII and zero.
 
 ### Functions and values
 
@@ -217,7 +217,7 @@ Use PascalCase for types and camelCase for functions and fields. The compiler ch
 
 Use `fn name(parameters): result` for declarations. Ember infers an omitted result from the final expression and explicit returns. A body without a value returns `()`. Write `fn someFun() = 0;` as shorthand for `fn someFun(): Uint { 0 }`. A newline, a closing brace or the end of the file also ends an expression body. See [optional semicolons](docs/optional-semicolons.md).
 
-Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points, interrupt handlers and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
+Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
 ### Structs, tuples and enums
 
@@ -293,7 +293,7 @@ Ember infers type arguments at each use from the arguments and the expected resu
 
 When a use leaves a parameter unknown, supply the type arguments or annotate the result. For example, use `Choice<Char>::none` or `let empty: Choice<Char> = Choice::none;`. Type annotations themselves still require all arguments. Inference uses the current expression, so a later use of `empty` cannot supply the missing type.
 
-Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. Entry points (`main` and IO handlers) must be concrete.
+Type arguments can be any type with storage, including arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. `main` must be concrete.
 
 Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
@@ -667,7 +667,6 @@ Multiple vector entries can point to the same function. Read `CAUSE` to tell whi
 | Ordinary execution | `0` |
 | Board IRQ n | `0x100 + n` |
 | Software INT n | `0x200 + n` |
-| Source device with a direct handler | `0x300` (no vector) |
 
 For example, IRQ 1 produces `0x101` and `int 1` produces `0x201`. Both use the handler address at byte 8. This wrapper passes the full value in A to an ordinary Ember function named `dispatch(reason: Uint)`.
 
@@ -762,16 +761,16 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | --- | --- | --- |
 | `@pp:define` | `@pp:define name, text` | Replace `%name` outside quotes with the text following the first comma. Bare names stay unchanged. Definitions can precede I/O and nest. Define all dependencies before use. Duplicate names, missing names and cycles are errors. |
 | `@conf:memory` | `@conf:memory bytes, stackBytes` | Set memory and stack sizes in bytes before devices and code. Both are multiples of four, up to 1 MiB total. The stack is enabled by default. |
-| `@conf:noStack` | `@conf:noStack` | Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions and INT fault, and device handlers are unavailable. |
+| `@conf:noStack` | `@conf:noStack` | Disable the stack and make its bytes available for code, data or devices. Use once before code, labels or data. SP starts at 0. Stack instructions, INT and board IRQ entry fault. |
 | `@asm:push` | `@asm:push reg, ...` | Emit a PUSH for each register from left to right. Requires at least one register. |
 | `@asm:pop` | `@asm:pop reg, ...` | Emit a POP for each register from left to right. To undo `@asm:push A, B`, use `@asm:pop B, A`. Each instruction steps separately. |
 | `@asm:address` | `@asm:address expr` or `#expr` | Set the next byte address (0 to 1048575). Use numbers and already resolvable labels. Cannot move backwards. Gaps are zero-filled. Emits no words. |
 | `@asm:byte` | `@asm:byte "hi", 0, 0` | Emit packed bytes from values 0 through 255 or ASCII strings. Add padding before a word or instruction to align it to four bytes. |
 | `@asm:data` | `@asm:data value, ...` | Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. `WORD` is not supported. |
 | `@io:lamp` | `@io:lamp name, device_addr` | Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC. |
-| `@io:switch` | `@io:switch name, device_addr[, handler]` | Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault. |
+| `@io:switch` | `@io:switch name, device_addr` | Poll the read-only switch for 0 or 1. Writes fault. |
 | `@io:textout` | `@io:textout name, device_addr, width` | Write-only fixed display of `width` cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault. |
-| `@io:textin` | `@io:textin name, device_addr[, handler]` | Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault. Interrupt pending while unread if a handler is specified. |
+| `@io:textin` | `@io:textin name, device_addr` | Focus the keyboard pad to send ASCII keys. Esc releases it. The latest key replaces any unread key. Enter sends 10, Tab 9, Backspace 8, Delete 127, and left, right, up, down send 28 through 31. Ctrl+A through Ctrl+Z send 1 through 26 when available. Reading consumes it or returns 0 when empty, writes fault. |
 
 ## Term definitions
 
@@ -789,7 +788,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Register names are reserved. Jumps, immediate operands, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data` or `@asm:byte`. `\0` and `\n` represent ASCII 0 and 10. Other backslashes are literal; quotes cannot be escaped and protect commas and semicolons. Empty and non-ASCII literals are errors. |
 | `device_addr` | Address expression using numbers and labels, from 0 to 1048575. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. All devices require byte access. Fetches and word transfers touching a device fault. Failed instructions do not consume input. |
-| Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, outside device memory. Handlers require a stack. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
+| Interrupts | Source devices are polled. For hardware interrupts, configure a board and store the handler address at byte 4 + 4 × n. The lowest pending IRQ wins. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry takes one CPU cycle. The handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
 | SP / stack | PUSH subtracts four and POP adds four. The stack is enabled by default and grows downward. SP starts at the memory size (1048576 by default). With the default layout a push at 983040 overflows and a pop at 1048576 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 1,048,576 bytes by default, shared by program and data. Stores can overwrite code. Instruction fetches and 32-bit transfers require addresses divisible by four. Words are little-endian. Ordinary instructions write their result then advance PC by four, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |

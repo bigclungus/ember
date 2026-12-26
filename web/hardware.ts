@@ -448,7 +448,7 @@ export function hardware(
         host.append(
           el(
             'p',
-            'Source devices uses existing io and @io declarations. Choose Board to connect hardware independently of your program. The starter preset includes a keyboard on IRQ 1, display, GPIO, timer, speaker and RTC.',
+            'Source devices use io and @io declarations with polled inputs. Choose Board to connect hardware independently of your program. The starter preset includes a keyboard on IRQ 1, display, GPIO, timer, speaker and RTC.',
           ),
         );
         return;

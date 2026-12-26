@@ -35,11 +35,6 @@ pub fn validate(b: &Build, a: &Analysis) -> Result<Set<Id>> {
     if let Some(f) = a.functions.get(a.entry_name()) {
         required.insert(f.node);
     }
-    for port in a.ports.values() {
-        if let Some(name) = &port.handler {
-            required.insert(a.functions[name].node);
-        }
-    }
     for f in a.functions.values() {
         let mut pending = vec![b.nodes[f.node].last()];
         while let Some(id) = pending.pop() {

@@ -1,16 +1,16 @@
-use ember_cpu::{Cpu, DecodeError, Device, EncodedInstruction, Instruction, INTERRUPT_FLAG};
+use ember_cpu::{Board, Cpu, DecodeError, EncodedInstruction, Instruction, INTERRUPT_FLAG};
 
 #[test]
 fn halt_is_terminal_and_interrupts_cannot_wake_it() {
     let mut cpu = Cpu { a: 42, pc: 7, s: INTERRUPT_FLAG, ..Cpu::default() };
     assert!(cpu.enable_stack());
-    assert!(cpu.memory.map_device(100, Device::Switch(false)));
-    assert!(cpu.memory.set_interrupt_handler(100, 12));
+    cpu.memory.board = Board::new(0xe0000, ember_cpu::STACK_BOTTOM, 50000, 0);
+    cpu.memory.write(4, 12).unwrap();
     let halted = EncodedInstruction::Halt.execute(&cpu).unwrap();
     assert!(halted.halted);
     assert_eq!((halted.a, halted.pc, halted.s, halted.sp), (42, 7, INTERRUPT_FLAG, cpu.sp));
     let mut pending = halted.clone();
-    assert!(pending.memory.set_switch(100, true));
+    pending.memory.board.as_mut().unwrap().external_irq = Some(0);
     let before = pending.clone();
     assert_eq!(pending.service_interrupt(), Ok(false));
     assert_eq!(pending, before);

@@ -3,9 +3,8 @@ import { request, Op, metadata } from './toolchain.js';
 
 export type LineAddresses = ({ start: number; end: number } | undefined)[];
 export type Device = { name: string; address: number } & (
-  | { kind: 'lamp'; width?: never; handler?: never }
-  | { kind: 'switch' | 'textin'; width?: never; handler?: number }
-  | { kind: 'textout'; width: number; handler?: never }
+  | { kind: 'lamp' | 'switch' | 'textin'; width?: never }
+  | { kind: 'textout'; width: number }
 );
 export interface Program {
   memoryBytes: number;

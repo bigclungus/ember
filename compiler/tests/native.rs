@@ -257,7 +257,7 @@ fn only_file_scope_can_request_an_include() {
 
 #[test]
 fn function_comments_preserve_addresses_and_map_to_declarations() {
-    let source = r#"io button: Switch = switch(on_press);
+    let source = r#"io button: Switch = switch(_);
 fn on_press() {}
 asm fn identity(n: Uint): Uint { ret }
 fn id<T>(x: T): T { x }
@@ -268,7 +268,7 @@ fn main() { let x = id<Uint>(identity(42)); }"#;
     let rows: Vec<_> = build.assembly.as_ref().unwrap().lines().collect();
     assert_eq!(rows.len(), build.lines.len());
     assert_eq!(rows.len(), program.addresses.len());
-    assert!(rows.contains(&"; === interrupt wrapper for on_press ==="));
+    assert!(!rows.iter().any(|row| row.contains("interrupt wrapper")));
     assert!(rows.contains(&"; === asm fn identity(n: Uint): Uint ==="));
     assert!(rows.contains(&"; === fn id<Uint>(x: Uint): Uint ==="));
     for (name, f) in build.analysis.unwrap().functions {

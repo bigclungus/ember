@@ -138,8 +138,6 @@ pub struct Device {
     pub address: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub handler: Option<u32>,
 }
 fn at<T>(i: usize, r: R<T>) -> R<T> {
     r.map_err(|e| format!("Line {}: {e}.", i + 1))
@@ -504,11 +502,10 @@ pub fn assemble(source: &str) -> R<Program> {
                         return Err("I/O declarations must appear before code, labels and assembler directives".into());
                     }
                     let kind = op[4..].to_ascii_lowercase();
-                    if !match kind.as_str() {
-                        "lamp" => args.len() == 2,
-                        "textout" => args.len() == 3,
-                        _ => matches!(args.len(), 2 | 3),
-                    } {
+                    if matches!(kind.as_str(), "switch" | "textin") && args.len() == 3 {
+                        return Err("Source devices are polling only. Remove the handler argument or configure a board IRQ in Hardware".into());
+                    }
+                    if args.len() != if kind == "textout" { 3 } else { 2 } {
                         return Err("invalid I/O declaration arguments".into());
                     }
                     labels.define(&args[0], None, &args[1])?;
@@ -620,20 +617,10 @@ pub fn assemble(source: &str) -> R<Program> {
             *line,
             (|| {
                 let address = labels.eval(&args[0], 0, MAX, true)?;
-                let mut width = None;
-                let mut handler = None;
-                if let Some(extra) = args.get(2) {
-                    if kind == "textout" {
-                        width = Some(labels.eval(extra, 0, MAX + 1, true)?)
-                    } else {
-                        if !p.stack_enabled {
-                            return Err(
-                                "interrupt handlers require a stack. Remove @conf:noStack".into()
-                            );
-                        }
-                        handler = Some(labels.eval(extra, 0, MAX, true)?);
-                    }
-                }
+                let width = args
+                    .get(2)
+                    .map(|w| labels.eval(w, 0, MAX + 1, true))
+                    .transpose()?;
                 let n = width.unwrap_or(1);
                 if n == 0 || address + n > p.memory_bytes {
                     return Err("device range outside memory".into());
@@ -658,18 +645,9 @@ pub fn assemble(source: &str) -> R<Program> {
                     kind: kind.clone(),
                     address,
                     width,
-                    handler,
                 })
             })(),
         )?);
-    }
-    for (d, (line, _, _)) in p.devices.iter().zip(decls) {
-        if let Some(h) = d.handler {
-            let a = h as usize;
-            if !a.is_multiple_of(4) || a >= cursor || occupied[a..a + 4].contains(&usize::MAX) {
-                return at(line,Err("interrupt handler must be four-byte aligned and in loaded memory outside I/O".into()));
-            }
-        }
     }
     for Statement {
         line,
@@ -730,12 +708,11 @@ mod tests {
     use super::*;
     #[test]
     fn default_stack_and_opt_out() {
-        let src = "@io:switch key, 100, handler\nhandler: iret";
-        assert!(assemble(src).unwrap().stack_enabled);
+        assert!(assemble("@io:switch key, 100\nhalt").unwrap().stack_enabled);
         assert!(
-            assemble(&format!("@conf:noStack\n{src}"))
+            assemble("@io:switch key, 100, handler\nhandler: iret")
                 .unwrap_err()
-                .contains("require a stack")
+                .contains("board IRQ")
         );
         let p = assemble("@conf:noStack\nstart: halt").unwrap();
         assert!(!p.stack_enabled);

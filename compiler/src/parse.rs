@@ -657,12 +657,10 @@ impl Parser<'_> {
                     let width = self.next().text;
                     args.push(self.node(loc, "Number", width, vec![]));
                 } else {
-                    let handler = if self.eat("_") {
-                        "_".into()
-                    } else {
-                        self.global_name()?
-                    };
-                    args.push(self.node(loc, "Name", handler, vec![]));
+                    if !self.eat("_") {
+                        return Err(loc.err(format!("Source devices are polling only. Use {constructor}(_) or configure a board IRQ in Hardware")));
+                    }
+                    args.push(self.node(loc, "Name", "_", vec![]));
                 }
                 self.need(")")?;
             }

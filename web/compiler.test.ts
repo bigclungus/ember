@@ -17,7 +17,6 @@ function load(source: string, files?: Map<string,string>) {
   for (const word of p.words) assert.equal(cpu.append(word), 1);
   for (const d of p.devices) {
     for (let i = 0; i < (d.width || 1); i++) assert.equal(cpu.device_add(d.address+i, {lamp:1,switch:2,textout:3,textin:4}[d.kind]), 1);
-    if (d.handler !== undefined) assert.equal(cpu.device_handler(d.address,d.handler), 1);
   }
   return result;
 }
@@ -71,25 +70,24 @@ test('explicit returns, mutable variables, pointer arithmetic, large constants a
   run();
   assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)>>>0),[35,4294967295,2,6]);
 });
-test('automatic IO, ignored switch interrupt and preserving interrupted expression', () => {
-  const b = load(`io key: TextIn = textIn(keyInt);
+test('source inputs stay polled even with interrupts enabled', () => {
+  const b = load(`io key: TextIn = textIn(_);
 io button: Switch = switch(_);
 io display: TextOut = textOut(32);
-fn keyInt() { display[0] = *key; }
-fn main() { let a = 0; loop { a = a + 1; *(1000 as *Uint) = a; } }`);
+fn main() {
+  asm { enableint }
+  loop { if *button { let c = *key; if c as Uint != 0 { display[0] = c; } } }
+}`);
   const [key,button,display] = b.program!.devices;
-  assert.equal(button.handler,undefined);
   assert.equal(display.address,983006);
-  for (let i=0;i<24;i++) assert.equal(cpu.step(),1);
-  const state = () => [cpu.pc(),cpu.register_f(),cpu.register_sp(),cpu.register_s(),cpu.register_a(),cpu.register_b(),cpu.register_c()];
-  const before = state();
   cpu.text_stage_clear();
   cpu.text_stage_push(75);
   assert.equal(cpu.text_submit(key.address),1);
-  assert.equal(cpu.step(),1);
-  assert.equal(cpu.pc(),key.handler);
-  for (let i=0;i<100 && cpu.pc()!==before[0];i++) assert.equal(cpu.step(),1);
-  assert.deepEqual(state(),before);
+  assert.equal(cpu.device_set_switch(button.address,1),1);
+  for (let i=0;i<150;i++) {
+    assert.equal(cpu.step(),1);
+    assert.equal(cpu.register_cause(),0);
+  }
   assert.equal(cpu.text_byte(display.address,0),75);
 });
 test('multiple type errors keep source locations without cascading through failed lets or calls',()=>{
@@ -173,7 +171,8 @@ test('errors retain earlier stages and never return runnable output', () => {
     ['fn main(){ return 42; }', /Expected \(\)/],
     ['fn main(){ foo(); }', /Unknown function/],
     ['fn main(){ let x = 0; { let y = x; } x = y; }', /Unknown variable/],
-    ['io key: Switch = switch(bad); fn bad(x:Uint) {} fn main(){}', /no parameters/],
+    ['io key: Switch = switch(bad); fn bad(x:Uint) {} fn main(){}', /polling only.*board IRQ/],
+    ['io key: TextIn = textIn(driver::onKey); mod driver { fn onKey(){} } fn main(){}', /textIn\(_\).*board IRQ/],
     ['io out: TextOut = textOut(983040); fn main(){}', /exceeds available memory/i],
   ] as const) {
     const build = compile(source);
@@ -337,15 +336,16 @@ test('arrays crossing all argument registers are contiguous, passed by value, an
   assert.equal(cpu.memory_read(3004),3);
 });
 
-test('interrupt handler shares a static buffer and heap with a diverging main', () => {
-  const b=load(String.raw`io key: TextIn = textIn(onKey);
+test('polling function shares a static buffer and heap with a diverging main', () => {
+  const b=load(String.raw`io key: TextIn = textIn(_);
     static buf: &16 Char = ['\0'; 16];
     fn onKey(): () {
       let p = heap().ptr as *Char;
-      p[0] = *key; buf[1] = p[0];
+      p[0] = *key; if p[0] as Uint != 0 { buf[1] = p[0]; }
     }
     fn main(): ! {
       loop {
+        onKey();
         let p = heap()[4..8];
         p[0] = 1;
       }
@@ -2137,11 +2137,9 @@ test('module diagnostics reject missing, duplicate, ambiguous and leaked names',
   assert.equal(err.at.line,2);
 });
 
-test('qualified enum arms, module handlers and imports work in the expression inspector',()=>{
-  const src=`io key: Switch = switch(driver::handler);
-    mod driver {
+test('qualified enum arms and imports work in the expression inspector',()=>{
+  const src=`mod driver {
       enum Choice<T> {none, one(T)}
-      fn handler(){}
       fn answer():Choice<Uint>{Choice::one(42)}
     }
     use driver::answer;

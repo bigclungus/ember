@@ -17,11 +17,11 @@ Keep a single 32-bit word for each scalar, pointer, argument and local. Unit has
 | `*T` | A word address, one level of indirection per star | `*char @ 31712` |
 
 ```ember
-io key: textin = textin(on_key);
+io key: textin = textin(_);
 io display: textout = textout(32);
 io light: lamp;
 
-fn on_key() {
+fn poll_key() {
     let c: char = *key;
     *light = c == '\n';
     *display = if c == '\n' { ' ' } else { c };
@@ -31,7 +31,7 @@ fn main() {
     let delta: int = -7 / 2;
     let negative: bool = delta < 0;
     *light = negative;
-    loop {}
+    loop { poll_key(); }
 }
 ```
 

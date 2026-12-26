@@ -13,7 +13,6 @@ pub type Word = u32;
 /// CAUSE is zero outside interrupt service. Vectored sources carry n in bits 0..7.
 pub const CAUSE_IRQ: Word = 0x100;
 pub const CAUSE_INT: Word = 0x200;
-pub const CAUSE_DEVICE: Word = 0x300;
 
 pub const CHUNK_COUNT: usize = 256;
 pub const WORDS_PER_CHUNK: usize = 1024;
@@ -50,8 +49,6 @@ pub struct Memory {
     devices: BTreeMap<Word, Device>,
     text: BTreeMap<Word, Option<u8>>,
     stack_enabled: bool,
-    interrupt_handlers: BTreeMap<Word, Word>,
-    pending_switches: std::collections::BTreeSet<Word>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,28 +97,11 @@ impl Memory {
 
     pub fn set_switch(&mut self, address: Word, value: bool) -> bool {
         if let Some(Device::Switch(state)) = self.devices.get_mut(&address) {
-            if *state != value && self.interrupt_handlers.contains_key(&address) { self.pending_switches.insert(address); }
             *state = value; true
         } else { false }
     }
 
-    pub fn set_interrupt_handler(&mut self, address: Word, handler: Word) -> bool {
-        if !self.stack_enabled || handler >= self.top() || handler & 3 != 0 || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
-        self.interrupt_handlers.insert(address, handler); true
-    }
-
-    fn pending_interrupt(&self) -> Option<(Word, Word)> {
-        self.interrupt_handlers.iter().find_map(|(&address, &handler)| {
-            let pending = match self.device(address) {
-                Some(Device::Switch(_)) => self.pending_switches.contains(&address),
-                Some(Device::TextIn) => self.text[&address].is_some(),
-                _ => false,
-            };
-            pending.then_some((address, handler))
-        })
-    }
-
-    /// One key latch. An unread key keeps the device interrupt pending until consumed.
+    /// Keep only the latest key until the program consumes it.
     pub fn submit_text(&mut self, address: Word, line: &[u8]) -> bool {
         if self.device(address) != Some(Device::TextIn) || line.len() != 1 || !(1..=127).contains(&line[0]) { return false; }
         let cell = self.text.get_mut(&address).unwrap();
@@ -224,7 +204,7 @@ pub struct Cpu {
     pub pc: Word,
     pub sp: Word,
     pub memory: Memory,
-    /// Read-only to guest code. Direct source-device handlers have no vector.
+    /// Read-only to guest code. The low byte holds the active vector.
     pub cause: Word,
     /// HALT stops execution until the CPU is reset or replaced.
     pub halted: bool,
@@ -253,14 +233,8 @@ impl Cpu {
     /// Enter one pending interrupt atomically, before fetching the next instruction.
     pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
         if self.halted || self.in_interrupt() || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
-        if let Some(n) = self.memory.board.as_ref().and_then(Board::pending) {
-            *self = self.vector_interrupt(n, self.pc, CAUSE_IRQ)?;
-            return Ok(true)
-        }
-        let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
-        let mut next = self.enter_interrupt(handler, self.pc, CAUSE_DEVICE)?;
-        next.memory.pending_switches.remove(&address);
-        *self = next;
+        let Some(n) = self.memory.board.as_ref().and_then(Board::pending) else { return Ok(false); };
+        *self = self.vector_interrupt(n, self.pc, CAUSE_IRQ)?;
         Ok(true)
     }
 
@@ -271,9 +245,6 @@ impl Cpu {
             return Err(InstructionExecutionError::InvalidVector(n));
         }
         self.memory.read(target).map_err(invalid)?;
-        self.enter_interrupt(target, resume, source | Word::from(n))
-    }
-    fn enter_interrupt(&self, handler: Word, resume: Word, cause: Word) -> Result<Self, InstructionExecutionError> {
         if self.in_interrupt() { return Err(InstructionExecutionError::NestedInterrupt); }
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
         if self.sp & 3 != 0 || !(self.memory.stack_bottom()..=self.memory.top()).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
@@ -283,8 +254,8 @@ impl Cpu {
         next.memory.write(next.sp - 8, self.s).map_err(InstructionExecutionError::MemoryAccess)?;
         next.sp -= 8;
         next.s &= !INTERRUPT_FLAG;
-        next.pc = handler;
-        next.cause = cause;
+        next.pc = target;
+        next.cause = source | Word::from(n);
         Ok(next)
     }
 }
