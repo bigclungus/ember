@@ -8,7 +8,7 @@ struct Parser<'a> {
     aliases: Map<String, Vec<Token>>,
     resolved: Map<String, Id>,
     resolving: Set<String>,
-    variants: Set<String>,
+    variants: Map<String, &'static str>,
     params: Vec<String>,
     owner: Option<String>,
     edits: Option<&'a mut Vec<(Span, String)>>,
@@ -30,7 +30,7 @@ pub fn parse(
     };
     let mut records = Set::new();
     let mut aliases = Map::new();
-    let mut variants = Set::new();
+    let mut variants = Map::new();
     for (index, pair) in tokens.windows(2).enumerate() {
         if matches!(pair[0].text.as_str(), "struct" | "enum" | "typealias")
             && pair[1].kind == "identifier"
@@ -54,9 +54,15 @@ pub fn parse(
             if pair[0].text == "enum" {
                 let mut depth = 0usize;
                 let mut next = false;
-                for t in &tokens[index + 2..] {
+                for pair in tokens[index + 2..].windows(2) {
+                    let t = &pair[0];
                     if next && t.kind == "identifier" {
-                        variants.insert(format!("{}::{}", id.path(), t.text));
+                        let form = match pair[1].text.as_str() {
+                            "{" => "fields",
+                            "(" => "tuple",
+                            _ => "unit",
+                        };
+                        variants.insert(format!("{}::{}", id.path(), t.text), form);
                     }
                     next = false;
                     match t.text.as_str() {
@@ -1433,12 +1439,13 @@ impl Parser<'_> {
             } else {
                 &owner.base
             };
-            let variant = owner.is("enum")
-                && self
-                    .tokens
-                    .get(self.i + 1)
-                    .is_some_and(|t| self.variants.contains(&format!("{base}::{}", t.text)));
-            if self.text() == "." || self.text() == "::" && !variant {
+            let variant_form = self
+                .tokens
+                .get(self.i + 1)
+                .filter(|_| owner.is("enum") && self.text() == "::")
+                .and_then(|t| self.variants.get(&format!("{base}::{}", t.text)))
+                .copied();
+            if self.text() == "." || self.text() == "::" && variant_form.is_none() {
                 self.next();
                 let method = self.name()?;
                 let args = self.call_type_args()?;
@@ -1458,7 +1465,14 @@ impl Parser<'_> {
                 variant = self.name()?;
                 id = format!("{ty}::{variant}")
             }
-            let (form, end) = self.form();
+            // A unit variant ends the expression before the if/while body.
+            // A named payload still owns its braces, even in a condition.
+            let (form, end) =
+                if self.condition && variant_form == Some("unit") && self.text() == "{" {
+                    ("unit", "")
+                } else {
+                    self.form()
+                };
             let mut items = vec![];
             if !end.is_empty() {
                 while self.text() != end {

@@ -54,6 +54,7 @@ fn main() {
 The initializer runs once, before the new locals enter scope. They follow ordinary value-copy rules, so changing a bound number leaves the original tuple or array intact. Each name can occur once per pattern.
 
 - Tuples support one to eight elements. Use `(x,)` for a singleton and `(Uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
+- If every variant has no fields, compare values of the same enum with `==` or `!=`. For example, `if state == State::Running { counter.value = 1 }`. Use `switch` for enums with payloads.
 - Switch on a named enum value or a pointer to one. For example, `switch self` inside an enum method snapshots `*self` once, so a tuple variant can read `self.0` directly. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
 - Fields start on word boundaries and consume whole words, except zero-sized values, which take no space. Arrays still pack narrow elements. Enum storage starts with a four-byte tag numbered from zero in declaration order, then enough space for the largest payload.
 - Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.

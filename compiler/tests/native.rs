@@ -1470,3 +1470,72 @@ fn main() {}"#;
     assert!(b.error.is_none(), "{:?}", b.diagnostics);
     assert_eq!(b.analysis.unwrap().functions.len(), 1);
 }
+
+#[test]
+fn fieldless_enum_conditions_compare_values() {
+    let b = compile(
+        r#"enum State { Running, Waiting }
+struct Counter { value: Uint }
+
+fn main() {
+  let state = State::Running
+  let counter = Counter { value: 0 }
+
+  if state == State::Running {
+    counter.value = 1
+  }
+  while state != State::Waiting {
+    counter.value = counter.value + 2
+    state = State::Waiting
+  }
+  if state == State::Running { counter.value = 100 }
+  if State::Waiting == state { counter.value = counter.value + 4 }
+  *(4000 as *Uint) = counter.value
+}"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 7);
+}
+
+#[test]
+fn fieldless_enum_equality_reads_each_operand_once_in_order() {
+    let b = compile(
+        r#"fn main() {
+  let state = State::Running
+  if state != change(&state) { *(4000 as *Uint) = 1 }
+  if State::Waiting == state {}
+  if Choice::Named { flag: true }.get() { *(4004 as *Uint) = 2 }
+}
+fn change(p: *State): State {
+  *p = State::Waiting
+  *p
+}
+enum State { Running, Waiting }
+enum Choice { Named { flag: Bool } }
+fn Choice.get(self): Bool = switch self { Choice::Named -> self.flag }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 1);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 2);
+}
+
+#[test]
+fn fieldless_enum_equality_rejects_ordering_mixed_types_and_payloads() {
+    for expr in [
+        "E::A < E::B",
+        "E::A == Other::A",
+        "E::A == 0",
+        "Payload::A == Payload::A",
+        "Payload::B(1) != Payload::B(2)",
+        "Z::A == Z::A",
+    ] {
+        let src = format!(
+            "enum E {{ A, B }} enum Other {{ A }} enum Payload {{ A, B(Uint) }} enum Z {{ A, B(()) }} fn main() {{ let b = {expr} }}"
+        );
+        let b = compile(&src, |_| None);
+        assert!(b.error.is_some(), "{expr}");
+    }
+}

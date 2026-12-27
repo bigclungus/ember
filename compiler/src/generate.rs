@@ -1262,10 +1262,20 @@ impl Generator<'_> {
                     self.visit(y)?;
                     out!(format!("{end}:"))
                 } else {
-                    let signed = self.ty(x).is("int");
+                    let operand = self.ty(x);
+                    let signed = operand.is("int");
+                    // Enum values are addresses. Snapshot the left tag before
+                    // evaluating the right operand, which may mutate the left.
+                    if operand.is("enum") {
+                        out!("mov a, [a]");
+                    }
                     self.push(id, "a");
                     self.visit(y)?;
-                    out!("mov b, a");
+                    if operand.is("enum") {
+                        out!("mov b, [a]");
+                    } else {
+                        out!("mov b, a");
+                    }
                     self.pop(id, "a");
                     match op {
                         "==" | "!=" | "<" | "<=" | ">" | ">=" => {

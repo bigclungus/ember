@@ -1631,11 +1631,13 @@ impl Checker<'_> {
                             .span
                             .err("Cast Word to Uint or Int before comparing order"));
                     }
-                    if t.size != 1
-                        || t.agg()
-                        || matches!(t.kind, "function" | "bool")
-                            && !matches!(op, "==" | "!=")
-                    {
+                    let equality = matches!(op, "==" | "!=");
+                    let comparable = match t.kind {
+                        "enum" => equality && t.shapes.iter().all(|s| s.fields.is_empty()),
+                        "function" | "bool" => equality,
+                        _ => !t.agg(),
+                    };
+                    if t.size != 1 || !comparable {
                         return Err(left.span.err(format!("Cannot compare {a}")));
                     }
                     self.expect(y, &b, &a)?;
