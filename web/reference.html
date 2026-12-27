@@ -179,6 +179,25 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
 }</pre>
             <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>Uint</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
             <p>Write one instruction per line. Use <code>;</code> for comments and local labels for jumps. Only <code>@asm:push</code> and <code>@asm:pop</code> directives are allowed. Raw <code>asm fn</code> bodies receive the first three argument words in A, B and C, then at <code>[sp + 4]</code> and above. Preserve D, E, F and SP yourself and return scalars in A with <code>ret</code>.</p>
+            <h3>Calling an impl function from EmberASM</h3>
+            <p>Inside a raw <code>asm fn</code>, use <code>call Foo::bar</code> or a full path like <code>call devices::Foo::bar</code>. For a method, put the <code>self</code> pointer in A. Here <code>probe</code> receives that pointer in A and returns the result in A.</p>
+            <pre>struct Foo { x: Uint }
+
+impl Foo {
+    fn bar(self): Uint = self.x + 1
+}
+
+asm fn probe(p: *Foo): Uint {
+    call Foo::bar
+    ret
+}
+
+fn main() {
+    let f = Foo { x: 41 }
+    assert(probe(&amp;f) == 42, "method call failed")
+}</pre>
+            <p>Inside <code>impl Foo</code>, a raw method can use <code>call bar</code>. Local labels take precedence. For an associated function without <code>self</code>, put the first argument word in A. Inline <code>asm { ... }</code> blocks forbid <code>call</code>.</p>
+            <p>Raw calls can use an existing specialization like <code>Foo&lt;Uint&gt;::bar</code> but cannot generate one. Call a non-generic Ember wrapper to request the specialization.</p>
             <h3>Accessing a static from EmberASM</h3>
             <p>Use <code>asm(a = myStatic)</code> for the value or <code>asm(a = &amp;myStatic)</code> for its address. A raw <code>asm fn</code> gets its first argument word in A.</p>
             <pre>static myStatic: Uint = 42
@@ -235,7 +254,7 @@ fn main() {
               <tr><th scope="row"><code>CMP</code></th><td><code>CMP reg, src</code></td><td>Compare unsigned values. Set S bit 0 for equality and bit 3 for less than. Clear each when false and preserve other bits.</td></tr>
               <tr><th scope="row"><code>PUSH</code></th><td><code>PUSH reg</code></td><td>Push the starting register value; <code>PUSH SP</code> pushes the old SP.</td></tr>
               <tr><th scope="row"><code>POP</code></th><td><code>POP reg</code></td><td>Pop into the register; for <code>POP SP</code>, the popped value replaces the incremented SP.</td></tr>
-              <tr><th scope="row"><code>CALL</code></th><td><code>CALL addr</code></td><td>Push the next PC and jump to addr.</td></tr>
+              <tr><th scope="row"><code>CALL</code></th><td><code>CALL addr</code></td><td>Push the next PC and jump to addr. Inside a raw <code>asm fn</code>, use <code>call Foo::bar</code> for an impl function. Methods take the self pointer in A.</td></tr>
               <tr><th scope="row"><code>RET</code></th><td><code>RET</code></td><td>Pop PC and jump directly; an out-of-memory address faults without popping.</td></tr>
               <tr><th scope="row"><code>ENABLEINT</code> / <code>DISABLEINT</code></th><td><code>ENABLEINT</code> / <code>DISABLEINT</code></td><td>Set or clear S bit 2, enabling or disabling interrupts.</td></tr>
               <tr><th scope="row"><code>INT</code></th><td><code>INT n</code></td><td>Invoke vector n (0 to 255) even if device interrupts are disabled. The word at 4 + 4 × n holds the handler address. Saves PC + 4 and S on the stack. A missing, zero or invalid target or nested INT faults. Start with <code>jmp start</code>, then <code>@asm:data handler</code> for INT 0. Read <code>CAUSE</code> to distinguish INT from a board IRQ. End the handler with IRET.</td></tr>

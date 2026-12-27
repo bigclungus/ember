@@ -151,6 +151,9 @@ test('prefixes and balanced annotations keep docs on the symbol, without leaking
 test('static and asm help only appears on Ember keywords', () => {
   const doc = model('main', 'static x: Uint = 42\nfn main() { asm(a = &x) { nop } }\n// static\n');
   assert.match(keywordHelp(doc, {lineNumber: 1, column: 1})!, /constant/);
-  assert.match(keywordHelp(doc, {lineNumber: 2, column: 13})!, /&myStatic/);
+  const asm = keywordHelp(doc, {lineNumber: 2, column: 13})!;
+  assert.match(asm, /&myStatic/);
+  assert.match(asm, /call Foo::bar/);
+  assert.match(asm, /`self` pointer in A/);
   assert.equal(keywordHelp(doc, {lineNumber: 3, column: 4}), undefined);
 });

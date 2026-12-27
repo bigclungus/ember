@@ -639,7 +639,35 @@ Inline inputs are single-word scalars or pointers. Ember evaluates them left to 
 
 Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
 
-An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. A raw CALL can also name a standalone Ember function in the same module or at the root. Local labels take precedence. For interrupt entry preserve all registers your handler and callees may change and use `iret` to restore flags and PC. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
+An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. A raw CALL can also name a standalone Ember function, including an [impl function](#calling-an-impl-function-from-emberasm). Local labels take precedence. For interrupt entry preserve all registers your handler and callees may change and use `iret` to restore flags and PC. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
+
+### Calling an impl function from EmberASM
+
+Inside a raw `asm fn`, use `call Foo::bar` to call a method or associated function by its Ember name. A method takes `self` as a pointer in A. Here `probe` already receives `&f` in A, so it can call `bar` immediately. The `Uint` result comes back in A.
+
+```ember
+struct Foo { x: Uint }
+
+impl Foo {
+    fn bar(self): Uint = self.x + 1
+}
+
+asm fn probe(p: *Foo): Uint {
+    call Foo::bar
+    ret
+}
+
+fn main() {
+    let f = Foo { x: 41 }
+    assert(probe(&f) == 42, "method call failed")
+}
+```
+
+- For a type in a module, use its full path, such as `call devices::Foo::bar`. Inside `impl Foo`, a raw method can use `call bar`. Local assembly labels take precedence. Use `Foo::bar` instead of `Foo.bar` or `Self::bar`.
+- Supply the arguments yourself following the [calling convention](#calling-convention). An associated function without `self` gets its first explicit argument word in A. Inline `asm { ... }` blocks forbid `call`.
+- A raw call needs an existing standalone body. For a generic type, `call Foo<Uint>::bar` can find an already emitted specialization, but the assembly call alone cannot create it. Use a non-generic Ember wrapper to request the specialization explicitly.
+
+For example, given a generic `Foo<T>` with the same method, define `fn barUint(p: *Foo<Uint>): Uint = p.bar()` and use `call barUint` with the pointer in A.
 
 ### Accessing a static from EmberASM
 
@@ -883,7 +911,7 @@ A returns with 42. IRET restores the saved flags and resumes at HALT. Handlers c
 | `CMP` | `CMP reg, src` | Compare unsigned values. Set S bit 0 for equality and bit 3 for less than. Clear each when false and preserve other bits. |
 | `PUSH` | `PUSH reg` | Push the starting register value; `PUSH SP` pushes the old SP. |
 | `POP` | `POP reg` | Pop into the register; for `POP SP`, the popped value replaces the incremented SP. |
-| `CALL` | `CALL addr` | Push the next PC and jump to addr. |
+| `CALL` | `CALL addr` | Push the next PC and jump to addr. In a raw `asm fn`, [call an impl function](#calling-an-impl-function-from-emberasm) with `call Foo::bar`. |
 | `RET` | `RET` | Pop PC and jump directly; an out-of-memory address faults without popping. |
 | `ENABLEINT` / `DISABLEINT` | `ENABLEINT` / `DISABLEINT` | Set or clear S bit 2, enabling or disabling interrupts. |
 | `INT` | `INT n` | Invoke vector n (0 to 255) even if device interrupts are disabled. The word at 4 + 4 × n holds the handler address. Saves PC + 4 and S on the stack. A missing, zero or invalid target or nested INT faults. |

@@ -46,7 +46,7 @@ const words = [
 type Headers = Map<string, Map<string, { line: number; col: number }>>;
 const keywordDocs = new Map([
   ['static', 'A `static` has one storage location for the lifetime of the program. Its initializer must be constant. `static ptr: *Uint = &myStatic` stores the address of a static Uint, even one declared later. Reading its value in an initializer is not allowed.'],
-  ['asm', 'For a static `Uint`, use `asm(a = myStatic)` for its value or `asm(a = &myStatic)` for its address. Read the word at that address with `mov a, [a]`. A raw `asm fn` receives its first argument word in A. Pass `&myStatic` at the call site. Generated labels are internal.'],
+  ['asm', 'For a static `Uint`, use `asm(a = myStatic)` for its value or `asm(a = &myStatic)` for its address. Read the word at that address with `mov a, [a]`. A raw `asm fn` receives its first argument word in A. Pass `&myStatic` at the call site. Generated labels are internal.\n\nIn a raw `asm fn`, use `call Foo::bar` or `call devices::Foo::bar`. For a method, put the `self` pointer in A. Raw calls require a standalone body. Inline `asm { ... }` blocks forbid `call`.'],
 ]);
 const symbolCache = new WeakMap<Model, { version: number; items: SymbolInfo[]; headers: Headers; help: Map<string, string> }>();
 const references = new WeakMap<Model, Map<string, string>>();
