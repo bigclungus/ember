@@ -110,7 +110,6 @@ fn select(releases: &[Release], package: Package, current: &Version) -> Result<O
 pub fn check() -> Result<Option<Update>, String> {
     let package = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Package::App("Ember-macos-arm64.zip"),
-        ("macos", "x86_64") => Package::App("Ember-macos-x64.zip"),
         ("windows", "x86_64") => Package::App("Ember-windows-x64.exe"),
         #[cfg(target_os = "linux")]
         ("linux", "x86_64") => linux::package().map_err(|e| e.to_string())?,

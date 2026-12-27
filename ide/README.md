@@ -1,6 +1,6 @@
 # Ember desktop
 
-Ember desktop is a Rust and GPUI application for macOS, Windows and x86-64 Linux. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
+Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Windows and x86-64 Linux. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
 
 For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. This branch is in development. Test downloaded builds on a copy of your project.
 

@@ -22,7 +22,6 @@ jobs:
       matrix:
         include:
           - { platform: macos-arm64, os: macos-15 }
-          - { platform: macos-x64, os: macos-15-intel }
           - { platform: windows-x64, os: windows-latest }
           - { platform: linux-x64, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
@@ -145,7 +144,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=${GITHUB_REF_NAME#ide-v}
-          files=(Ember-macos-arm64.zip Ember-macos-x64.zip Ember-windows-x64.exe Ember-linux-x64.zip "ember-ide-$version-1-x86_64.pkg.tar.zst")
+          files=(Ember-macos-arm64.zip Ember-windows-x64.exe Ember-linux-x64.zip "ember-ide-$version-1-x86_64.pkg.tar.zst")
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Ember IDE ${GITHUB_REF_NAME#ide-v}" --generate-notes "${files[@]}" SHA256SUMS

@@ -4,7 +4,6 @@ set -euo pipefail
 
 case "$PLATFORM" in
   macos-arm64) arch=arm64 ;;
-  macos-x64) arch=x86_64 ;;
   *) exit 1 ;;
 esac
 

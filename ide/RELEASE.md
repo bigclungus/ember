@@ -2,7 +2,7 @@
 
 ## Download a build
 
-Select a successful [Ember IDE run](https://github.com/bigclungus/ember/actions/workflows/ide.yml) and expand **Artifacts**. Choose `Ember-macos-arm64` for Apple silicon, `Ember-macos-x64` for Intel Macs, `Ember-windows-x64` for Windows, or `Ember-linux-x64` for a [Linux ZIP and Arch package](LINUX.md). Extract the Actions archive. On macOS, unzip the enclosed application archive and move Ember.app to a writable Applications folder. On Windows, keep the portable executable in a writable folder.
+Select a successful [Ember IDE run](https://github.com/bigclungus/ember/actions/workflows/ide.yml) and expand **Artifacts**. Choose `Ember-macos-arm64` for Apple silicon, `Ember-windows-x64` for Windows, or `Ember-linux-x64` for a [Linux ZIP and Arch package](LINUX.md). Extract the Actions archive. On macOS, unzip the enclosed application archive and move Ember.app to a writable Applications folder. On Windows, keep the portable executable in a writable folder.
 
 The workflow builds and tests the locked Rust application in release mode. It embeds the [ember-std](https://github.com/Centronias/ember-std) reference from the revision checked out during the build. No Rust toolchain or JavaScript runtime installation is needed on the end user's computer. The Linux package is made from the same binary as the ZIP. CI installs it in a fresh Arch container and checks the desktop entry and executable version.
 
@@ -14,7 +14,7 @@ Actions runs for pushes to `native-ide` and `main`, pull requests, and manual bu
 
 1. Update the package version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release.
 2. Review the build artifacts on all platforms. Verify workspace open and save, run and stop, stepping, and hardware output.
-3. Tag that exact commit with `ide-v` followed by the package version, for example `ide-v0.2.0`. Push just that tag. Only a tag push publishes a [GitHub Release](https://github.com/bigclungus/ember/releases) with five assets and SHA256SUMS. All four builds must pass.
+3. Tag that exact commit with `ide-v` followed by the package version, for example `ide-v0.2.0`. Push just that tag. Only a tag push publishes a [GitHub Release](https://github.com/bigclungus/ember/releases) with four application files and SHA256SUMS. All three builds must pass.
 4. On an older installation, run **Check for updates** in the command palette, install the offered release, save your files and reopen Ember. Check the version again.
 
 The updater checks GitHub at launch and on request. It chooses the highest newer stable IDE version available for the current architecture among the 50 most recent releases. Installation requires a click. It downloads over HTTPS and checks the exact size and SHA-256 against the [GitHub API release asset metadata](https://docs.github.com/en/rest/releases/releases). No workspace contents or credentials go to GitHub for update checks.
