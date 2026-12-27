@@ -94,7 +94,9 @@ export function collaboration(host: Host, invite: string) {
           if (!dialog().open) dialog().showModal();
         },
       },owner);
-      field('invite-link').value = location.origin + location.pathname + '#share=' + secret;
+      // Native clients and older web builds expect the original app-root URL.
+      // Classic's base points at the app root for both assets and invitations.
+      field('invite-link').value = new URL('./', document.baseURI).href + '#share=' + secret;
       if (owner) {
         this.sync();
         this.ready = true;
