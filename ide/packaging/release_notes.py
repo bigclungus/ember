@@ -35,6 +35,7 @@ def versions():
         ("GPUI", "gpui"),
         ("Oxc (TypeScript transpiler)", "oxc"),
         ("rquickjs (QuickJS bindings)", "rquickjs"),
+        ("Pi agent", "pi-agent"),
     ]:
         found = [p["version"] for p in packages if p["name"] == name]
         if len(found) != 1:

@@ -122,7 +122,7 @@ http
       }
     </script>`);
     }
-    if (['/relay/models', '/relay/chat/completions', '/relay/disconnect'].includes(path)) {
+    if (['/relay/models', '/relay/chat/completions', '/relay/responses', '/relay/disconnect'].includes(path)) {
       res.setHeader('cache-control', 'private, no-store, no-transform');
       if (!/^Bearer [0-9a-f]{64}\.[0-9a-f]{64}$/.test(req.headers.authorization ?? ''))
         return res.writeHead(401).end();

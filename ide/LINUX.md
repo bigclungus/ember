@@ -55,7 +55,7 @@ From the download directory, substitute the exact filename you downloaded. Insta
 
 ```sh
 sudo pacman -Syu
-sudo pacman -U ./ember-ide-0.1.6-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ember-ide-0.1.7-1-x86_64.pkg.tar.zst
 ember-ide --version
 ember-ide
 ```
@@ -68,10 +68,10 @@ Run the command for your distribution in the download directory. Substitute the 
 
 ```sh
 # Debian or Ubuntu
-sudo apt install ./ember-ide_0.1.6-1_amd64.deb
+sudo apt install ./ember-ide_0.1.7-1_amd64.deb
 
 # Fedora
-sudo dnf install ./ember-ide-0.1.6-1.x86_64.rpm
+sudo dnf install ./ember-ide-0.1.7-1.x86_64.rpm
 ```
 
 Open Ember IDE from the app menu or run `ember-ide`. When Ember offers an update, download the verified package in the app. Use **Copy install command** and run the command in a terminal after reviewing it. Reopen Ember. These local packages do not add a system repository. Use `sudo apt remove ember-ide` or `sudo dnf remove ember-ide` to uninstall.

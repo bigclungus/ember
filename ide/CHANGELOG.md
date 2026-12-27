@@ -1,5 +1,19 @@
 # Ember IDE changelog
 
+## 0.1.7
+
+- Moved native Agent turns, tool validation and tool dispatch to [pi-rs](https://github.com/jhead/pi-rs) with Ember’s five workspace tools and a six-request limit.
+- Switched Ask and Agent to the Responses API and kept the selected reasoning effort across tool calls.
+- Enabled Responses through the Pocket ID relay while retaining the existing web and older desktop routes.
+- Preserved encrypted reasoning, ordered function calls and matching tool outputs across stateless requests.
+- Prevented partial or failed streams from dispatching tools.
+- Ensured every tool call gets a string result even when the output budget runs out.
+- Added request size checks and clearer errors for invalid tool calls and rejected relay requests.
+- Added a dismissible failure notice and marked incomplete replies.
+- Restored failed questions to an empty composer without overwriting a newer draft or automatically resending.
+- Added tests for tool permissions, effort handling, multi-step responses, cancellation, single-request failures and draft recovery.
+- Included the Pi license in the executable and updated the chat and installation guides.
+
 ## 0.1.6
 
 - Matched the web IDE’s Ember Coal syntax colors, editor background, selection, caret, active line and line numbers.

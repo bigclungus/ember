@@ -53,6 +53,45 @@ fn status(c: &Chat) -> Div {
         .child(div().flex_1().min_w_0().child(c.status.clone()))
 }
 
+fn failure(message: &str, cx: &mut Cx) -> Div {
+    col()
+        .flex_none()
+        .w_full()
+        .px_2()
+        .pb_2()
+        .rounded(px(6.))
+        .bg(rgb(0x2b1e26))
+        .border_1()
+        .border_color(rgb(0x664047))
+        .child(
+            row()
+                .gap_2()
+                .child(glyph("error", 15., RED))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(rgb(RED))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Request failed"),
+                )
+                .child(tool(
+                    "chat-dismiss-error",
+                    "close",
+                    "Dismiss failed turn",
+                    cx,
+                    |s, _, _| s.chat.clear_turn(),
+                )),
+        )
+        .child(
+            div()
+                .id("chat-error-detail")
+                .max_h(px(72.))
+                .overflow_y_scroll()
+                .line_height(px(18.))
+                .child(message.to_owned()),
+        )
+}
+
 fn chat_title(label: &'static str) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
@@ -470,6 +509,9 @@ impl Ide {
         if !c.status.is_empty() {
             box_area = box_area.child(status(c));
         }
+        if let Some(message) = &c.failure {
+            box_area = box_area.child(failure(message, cx));
+        }
         let mode = |agent: bool, label: &'static str, cx: &mut Cx| {
             let active = agent == c.agent;
             row()
@@ -712,7 +754,7 @@ impl Ide {
             .p_3()
             .overflow_y_scroll()
             .track_scroll(&c.scroll);
-        if c.history.is_empty() && c.prompt.is_empty() {
+        if c.history.is_empty() && c.prompt.is_empty() && c.failure.is_none() {
             body = body.child(self.chat_intro(cx));
         }
         let question = |q: &str| {
@@ -801,6 +843,9 @@ impl Ide {
         if !c.prompt.is_empty() {
             body = body.child(question(&c.prompt));
             if !c.answer.is_empty() {
+                if c.failure.is_some() {
+                    body = body.child(caption("INCOMPLETE RESPONSE"));
+                }
                 body = body.child(div().text_size(px(13.)).flex_none().child(c.answer.clone()));
             }
         }

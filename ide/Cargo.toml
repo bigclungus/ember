@@ -1,6 +1,6 @@
 [package]
 name = "ember-ide"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -39,6 +39,12 @@ aes-gcm = "0.10"
 ureq = { version = "~3.5.2", features = ["json"] }
 hex = "0.4"
 url = "2"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt", "time"] }
+pi-agent = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
+pi-core = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
+pi-provider-openai = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
+pi-tools = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.16"

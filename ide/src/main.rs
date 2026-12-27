@@ -816,6 +816,13 @@ fn reveal(editor: &Entity<EditorState>, line: usize, cx: &mut Cx) {
 fn main() {
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|arg| arg == "--pi-license")
+    {
+        print!("{}", include_str!("../assets/pi-rs-LICENSE"));
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|arg| arg == "--check-icons")
     {
         icons::check().expect("Packaged icon check");

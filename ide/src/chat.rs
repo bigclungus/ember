@@ -112,6 +112,7 @@ pub(crate) struct Chat {
     agent: bool,
     running: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     status: String,
+    failure: Option<String>,
     history: Vec<(String, String)>,
     prompt: String,
     answer: String,
@@ -151,6 +152,7 @@ impl Chat {
             agent: false,
             running: None,
             status: String::new(),
+            failure: None,
             history: vec![],
             prompt: String::new(),
             answer: String::new(),
@@ -171,8 +173,7 @@ impl Chat {
 
     fn clear(&mut self) {
         self.cancel();
-        self.prompt.clear();
-        self.answer.clear();
+        self.clear_turn();
         self.history.clear();
         self.last.clear();
         self.review.clear();
@@ -181,11 +182,20 @@ impl Chat {
         self.status.clear();
     }
 
+    fn clear_turn(&mut self) {
+        self.failure = None;
+        self.prompt.clear();
+        self.answer.clear();
+    }
+
     fn spawn(&mut self, task: impl FnOnce(&Job) -> Result<()> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         self.running = Some((rx, cancelled.clone()));
-        let job = Job { tx, cancelled };
+        let job = Job {
+            tx: tx.clone(),
+            cancelled,
+        };
         if std::thread::Builder::new()
             .name("Ember relay".into())
             .stack_size(24 << 20)
@@ -196,8 +206,7 @@ impl Chat {
             })
             .is_err()
         {
-            self.running = None;
-            self.status = "Could not start the relay worker".into();
+            let _ = tx.send(Reply::Failure("Could not start the relay worker.".into()));
         }
     }
 
@@ -288,8 +297,23 @@ impl Chat {
                     self.scroll.scroll_to_bottom();
                 }
                 Reply::Failure(e) => {
-                    self.status = e;
                     self.running = None;
+                    if self.prompt.is_empty() {
+                        // Connection failures stay on the sign-in or settings screen.
+                        self.status = e;
+                    } else {
+                        self.status.clear();
+                        self.failure = Some(e);
+                        // Preserve a draft typed while waiting. Never resubmit on failure.
+                        if self.question.read(cx).value().is_empty() {
+                            self.question
+                                .update(cx, |ed, cx| ed.set_value(self.prompt.clone(), w, cx));
+                            if self.answer.is_empty() {
+                                self.prompt.clear();
+                            }
+                        }
+                        self.scroll.scroll_to_bottom();
+                    }
                 }
             }
         }
@@ -392,7 +416,7 @@ impl Ide {
             entry: self.project.entry.clone(),
             diagnostics: self.chat_diagnostics(),
         };
-        self.chat.answer.clear();
+        self.chat.clear_turn();
         self.chat.prompt = question.clone();
         self.chat.last = question;
         self.chat.preview = None;
@@ -431,6 +455,62 @@ impl Ide {
         }
         cx.notify();
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn failed_turn_restores_the_prompt_and_preserves_a_new_draft(cx: &mut gpui::TestAppContext) {
+    use crate::{Files, Project};
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let mut p = Project::from_files("Chat", Files::new());
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    cx.simulate_keystrokes("ctrl-i");
+    for (draft, partial) in [("", ""), ("New draft", "Partial reply")] {
+        cx.update(|w, cx| {
+            ide.update(cx, |s, cx| {
+                let c = &mut s.chat;
+                c.clear_turn();
+                assert!(c.failure.is_none());
+                c.connection = Some(Connection::new(
+                    Relay::new("http://localhost:29315", String::new()).unwrap(),
+                    vec![],
+                    w,
+                    cx,
+                ));
+                c.question.update(cx, |ed, cx| ed.set_value(draft, w, cx));
+                c.prompt = "Original question".into();
+                c.status = "Waiting for response…".into();
+                let (tx, rx) = mpsc::channel();
+                c.running = Some((rx, Arc::new(AtomicBool::new(false))));
+                assert!(tx.send(Reply::Text(partial.into())).is_ok());
+                assert!(tx.send(Reply::Failure("HTTP 400".into())).is_ok());
+                assert!(c.poll(w, cx));
+                assert!(!c.poll(w, cx));
+                assert!(c.running.is_none() && c.status.is_empty() && c.history.is_empty());
+                assert_eq!(c.failure.as_deref(), Some("HTTP 400"));
+                assert_eq!(c.answer, partial);
+                let expected = if draft.is_empty() {
+                    "Original question"
+                } else {
+                    draft
+                };
+                assert_eq!(c.question.read(cx).value().to_string(), expected);
+                assert_eq!(c.prompt.is_empty(), draft.is_empty());
+                cx.notify();
+            });
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+    }
+    cx.update(|_, cx| {
+        ide.update(cx, |s, _| {
+            s.chat.clear();
+            assert!(s.chat.failure.is_none() && s.chat.answer.is_empty());
+        });
+    });
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

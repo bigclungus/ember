@@ -1,0 +1,240 @@
+//! Exercise the real HTTP transport, Pi agent loop and in-memory tools together.
+use super::{Attachment, Job, Prompt, Relay, Reply};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, atomic::AtomicBool, mpsc},
+    time::Duration,
+};
+
+fn prompt(agent: bool) -> Prompt {
+    let code = "fn main() {}";
+    Prompt {
+        model: "sol-6.2".into(),
+        effort: "high".into(),
+        question: "Check this".into(),
+        agent,
+        history: vec![],
+        entry: "main.mbr".into(),
+        diagnostics: "build failed".into(),
+        files: vec![Attachment {
+            path: "main.mbr".into(),
+            code: code.into(),
+            line: 1,
+            start: 0,
+            editable: true,
+            version: Sha256::digest(code).into(),
+        }],
+    }
+}
+
+type Response = (&'static str, &'static str, String);
+fn sse(events: &[Value]) -> Response {
+    let body = events
+        .iter()
+        .map(|v| {
+            format!(
+                "event: {}\r\ndata: {v}\r\n\r\n",
+                v["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    ("200 OK", "text/event-stream", body)
+}
+
+fn run(prompt: Prompt, responses: Vec<Response>) -> (anyhow::Result<()>, Vec<Reply>, Vec<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = Relay::new(&format!("http://{addr}"), "synthetic-key".into()).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut head = String::new();
+            // A final empty connection lets the test stop even if the client
+            // sent fewer requests than expected.
+            if reader.read_line(&mut head).unwrap() == 0 {
+                break;
+            }
+            assert!(head.starts_with("POST /v1/responses "), "{head}");
+            let mut length = None;
+            let mut headers = Vec::new();
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    length = Some(n.trim().parse::<usize>().unwrap());
+                }
+                headers.push(line);
+            }
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h == "content-type: application/json")
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h == "authorization: bearer synthetic-key")
+            );
+            let mut bytes = vec![0; length.unwrap()];
+            reader.read_exact(&mut bytes).unwrap();
+            let (status, mime, data) = responses.get(requests.len()).expect("unexpected retry");
+            requests.push(serde_json::from_slice::<Value>(&bytes).unwrap());
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
+        }
+        assert_eq!(requests.len(), responses.len());
+        requests
+    });
+    let (tx, rx) = mpsc::channel();
+    let result = prompt.ask(
+        relay,
+        &Job {
+            tx,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    drop(TcpStream::connect(addr));
+    (result, rx.try_iter().collect(), server.join().unwrap())
+}
+
+fn message() -> Value {
+    json!({"type":"message","role":"assistant","id":"msg_1","status":"completed",
+        "content":[{"type":"output_text","text":"Checked.","annotations":[]}]})
+}
+
+#[test]
+fn stateless_agent_replays_encrypted_reasoning_and_interleaved_calls() {
+    let reasoning =
+        json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-only"});
+    let read = json!({"type":"function_call","name":"read","id":"fc_a","call_id":"call_a","status":"completed",
+        "arguments":r#"{"path":"main.mbr","line":"1"}"#});
+    let check = json!({"type":"function_call","name":"check","id":"fc_b","call_id":"call_b","status":"completed",
+        "arguments":r#"{"language":"asm","source":"halt"}"#});
+    let start = |mut item: Value| {
+        item["arguments"] = json!("");
+        item["status"] = json!("in_progress");
+        item
+    };
+    let first = sse(&[
+        json!({"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+        json!({"type":"response.output_item.added","output_index":1,"item":start(read.clone())}),
+        json!({"type":"response.output_item.added","output_index":2,"item":start(check.clone())}),
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":r#"{"path":"main.mbr","#}),
+        json!({"type":"response.function_call_arguments.delta","output_index":2,"delta":check["arguments"]}),
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":r#""line":"1"}"#}),
+        json!({"type":"response.output_item.done","output_index":2,"item":check}),
+        json!({"type":"response.output_item.done","output_index":1,"item":read}),
+        json!({"type":"response.completed","response":{"status":"completed","id":"resp_1","output":[reasoning,read,check]}}),
+    ]);
+    let second = sse(&[
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"Check"}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"ed."}),
+        json!({"type":"response.output_item.done","output_index":0,"item":message()}),
+        json!({"type":"response.completed","response":{"status":"completed","id":"resp_2","output":[message()]}}),
+    ]);
+    let (result, replies, requests) = run(prompt(true), vec![first, second]);
+    result.unwrap();
+    for body in &requests {
+        assert_eq!(body["model"], "sol-6.2");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        for key in ["messages", "reasoning_effort", "previous_response_id"] {
+            assert!(body.get(key).is_none());
+        }
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 5);
+        assert!(tools.iter().all(|t| t["type"] == "function"
+            && t["name"].is_string()
+            && t["parameters"]["type"] == "object"));
+    }
+    let original = requests[0]["input"].as_array().unwrap();
+    assert!(
+        original
+            .iter()
+            .any(|v| v["role"] == "user" && v.to_string().contains("build failed"))
+    );
+    let history = requests[1]["input"].as_array().unwrap();
+    assert!(history.starts_with(original));
+    let replay = &history[original.len()..];
+    assert_eq!(replay.len(), 5);
+    assert_eq!(replay[0], reasoning);
+    for (i, call) in [read, check].iter().enumerate() {
+        let item = &replay[i + 1];
+        for key in ["type", "name", "id", "call_id"] {
+            assert_eq!(item[key], call[key]);
+        }
+        let args =
+            |c: &Value| serde_json::from_str::<Value>(c["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args(item), args(call));
+        assert_eq!(replay[i + 3]["type"], "function_call_output");
+        assert_eq!(replay[i + 3]["call_id"], call["call_id"]);
+    }
+    assert!(
+        replay[3]["output"]
+            .as_str()
+            .unwrap()
+            .contains("main.mbr:1 fn main() {}")
+    );
+    assert_eq!(replay[4]["output"], "Assembled 1 words");
+    let text: String = replies
+        .iter()
+        .filter_map(|r| match r {
+            Reply::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Checked.");
+    assert!(matches!(replies.last(), Some(Reply::Answer(_, answer)) if answer == "Checked."));
+}
+
+#[test]
+fn ask_accepts_json_output_without_exposing_tools() {
+    let body = json!({"id":"resp_3","status":"completed","output":[message()]});
+    let (result, replies, requests) = run(
+        prompt(false),
+        vec![("200 OK", "application/json", body.to_string())],
+    );
+    result.unwrap();
+    assert!(requests[0].get("tools").is_none());
+    assert!(matches!(replies.last(), Some(Reply::Answer(_, answer)) if answer == "Checked."));
+}
+
+#[test]
+fn bad_request_is_terminal_and_does_not_echo_relay_data() {
+    let body = json!({"error":{"param":"tools","message":"private-source synthetic-key"}});
+    let (result, replies, _) = run(
+        prompt(true),
+        vec![("400 Bad Request", "application/json", body.to_string())],
+    );
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("400") && error.contains("tool"), "{error}");
+    assert!(!error.contains("private-source") && !error.contains("synthetic-key"));
+    assert!(replies.iter().all(|r| matches!(r, Reply::Progress(_))));
+}
+
+#[test]
+fn interrupted_stream_never_dispatches_unconfirmed_tools() {
+    let item = json!({"type":"function_call","name":"propose","call_id":"call_p","id":"fc_p",
+        "arguments":r#"{"path":"main.mbr","before":"fn main() {}","after":"fn main() { 1 }"}"#});
+    let partial = sse(&[json!({"type":"response.output_item.done","output_index":0,"item":item})]);
+    let (result, replies, _) = run(prompt(true), vec![partial]);
+    assert!(result.is_err());
+    assert!(
+        !replies
+            .iter()
+            .any(|r| matches!(r, Reply::Review(_) | Reply::Answer(..)))
+    );
+}
