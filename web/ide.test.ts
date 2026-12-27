@@ -223,7 +223,7 @@ test('IDE page, editor assets and runtime are staged locally with matching relea
   const key = html.match(/ide\.js\?v=(\w+)/)?.[1];
   assert.ok(key);
   const src = await readFile(new URL('ide.js', dir), 'utf8');
-  for (const name of ['compiler', 'runtime', 'value', 'debugger', 'ide-language', 'ide-files', 'assembler'])
+  for (const name of ['compiler', 'runtime', 'value', 'debugger', 'ide-language', 'ide-toml', 'ide-files', 'assembler'])
     assert.ok(src.includes('./' + name + '.js?v=' + key));
   for (const file of [
     'vs/loader.js',

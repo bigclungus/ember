@@ -1,9 +1,9 @@
 import { boardPath, boardText, legacyBoardKey, legacyBoardPath, parseBoard, starter } from './board.js';
-import { Op, toml } from './toolchain.js';
+import { Op, request, toml } from './toolchain.js';
 import { readSetting } from './program-storage.js';
 
 export const isAsm = (p: string) => /\.(asm|emberasm|s)$/i.test(p);
-export const isConfig = (p: string) => /\/ember\.(toml|lock)$/.test(p);
+export const isConfig = (p: string) => /\/ember\.(workspace\.toml|toml|lock)$/.test(p);
 export const supported = (p: string) => isConfig(p) || isAsm(p) || /\.(ember|mbr|ts)$/i.test(p);
 export const manifestTemplate = `[dependencies]
 # std = { git = "https://github.com/Centronias/ember-std", rev = "master" }
@@ -297,11 +297,43 @@ export async function saveLocal(
 
 // A folder may be the parent of several independent Ember projects.
 // Prefer the nearest conventional entry, independent of OS traversal order.
-export function primaryEntry(paths: Iterable<string>) {
+const entryNames = ['main.mbr', 'main.ember', 'lib.mbr', 'lib.ember'];
+
+export function memberEntries(paths: Iterable<string>, members: string[]) {
+  const files = new Set(paths);
+  return members.flatMap(dir => entryNames.map(file => '/' + dir + '/' + file).filter(path => files.has(path)));
+}
+
+export function workspaceTemplate(paths: Iterable<string>) {
+  const dirs = new Set<string>(), apps = new Set<string>();
+  for (const path of paths) {
+    const dir = path.slice(1, path.lastIndexOf('/'));
+    if (!path.startsWith('/') || !dir || !request<boolean>(Op.ValidPath, '/' + dir)) continue;
+    const name = path.split('/').at(-1)!;
+    if (!entryNames.includes(name)) continue;
+    dirs.add(dir);
+    if (name.startsWith('main.')) apps.add(dir);
+  }
+  const members = [...dirs].sort((a,b) => Number(apps.has(b)) - Number(apps.has(a)) || a.localeCompare(b));
+  if (!members.length) members.push('app', 'std');
+  return `[workspace]
+members = ${'[' + members.map(dir => JSON.stringify(dir)).join(', ') + ']'}
+
+# Redirect Git dependencies to an editable member. Omit rev to match every revision.
+# [[dependency-overrides]]
+# git = "https://github.com/Centronias/ember-std"
+# rev = "master"
+# path = "./std"
+`;
+}
+
+export function primaryEntry(paths: Iterable<string>, members: string[] = []) {
   const candidates = [...paths].filter(p => p.startsWith('/') && /\.(mbr|ember)$/i.test(p));
+  const member = memberEntries(candidates, members)[0];
+  if (member) return member;
   const priority = (p: string) => {
     const parts = p.split('/');
-    const rank = ['main.mbr', 'main.ember', 'lib.mbr', 'lib.ember'].indexOf(parts.at(-1)!);
+    const rank = entryNames.indexOf(parts.at(-1)!);
     return rank < 0 ? Infinity : parts.length * 4 + rank;
   };
   candidates.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));

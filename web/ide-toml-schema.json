@@ -1,0 +1,100 @@
+{
+  "schemas": {
+    "ember.workspace.toml": {
+      "[workspace]": {
+        "help": "Projects opened together under this folder.",
+        "fields": {
+          "members": {"example":"[\"${1:sandbox}\"]","help":"Project directories relative to this workspace. Include local override targets.","choices":[]}
+        }
+      },
+      "[[dependency-overrides]]": {
+        "help": "Redirect a Git dependency in any member or transitive dependency, including @!repo.",
+        "fields": {
+          "git": {"example":"\"https://github.com/${1:owner}/${2:repo}\"","help":"Public GitHub repository URL. The .git suffix is optional.","choices":[]},
+          "rev": {"example":"\"master\"","help":"Match only this requested revision. Omit rev to match every revision.","choices":["master","HEAD"]},
+          "path": {"example":"\"./${1:std}\"","help":"Local member directory relative to the workspace root.","choices":[]}
+        }
+      }
+    },
+    "ember.toml": {
+      "[dependencies]": {
+        "help": "Each key is an Ember alias scoped to this package. Use a local path or a Git repository with an optional revision.",
+        "fields": {}
+      }
+    },
+    "ember.lock": {
+      "": {
+        "help": "Generated dependency lock.",
+        "fields": {
+          "version": {"example":"1","help":"File format version. Use 1.","choices":[]}
+        }
+      },
+      "[commits]": {
+        "help": "Generated repository and revision pins. Use Update libraries to refresh the commit hashes.",
+        "fields": {}
+      }
+    },
+    "board.toml": {
+      "": {
+        "help": "Board settings.",
+        "fields": {
+          "version": {"example":"1","help":"File format version. Use 1.","choices":[]},
+          "base": {"example":"0xE0000","help":"First byte reserved for I/O. Use a positive multiple of four.","choices":[]},
+          "hz": {"example":"50000","help":"Virtual board clock frequency in Hz, from 1 to 100,000,000.","choices":[]},
+          "parts": {"example":"[]","help":"Required legacy devices list. Use [] for new boards and add devices with [[nodes]].","choices":[]}
+        }
+      },
+      "[[nodes]]": {
+        "help": "Connect a TypeScript peripheral to the board.",
+        "fields": {
+          "source": {"example":"\"/${1:counter}.ts\"","help":"Path to a peripheral TypeScript file, starting at the workspace root.","choices":[]},
+          "label": {"example":"\"${1:Counter}\"","help":"Optional display name for this instance.","choices":[]},
+          "base": {"example":"0xE0000","help":"First byte of the device registers. Align to four bytes in the I/O window.","choices":[]},
+          "bytes": {"example":"16","help":"Register window size in bytes. Use a positive multiple of four.","choices":[]},
+          "irq": {"example":"256","help":"Interrupt line from 0 to 255. Use 256 for polling.","choices":[]},
+          "ports": {"example":"{}","help":"Map each RAM port name to a memory bank name. Use {} for no connections.","choices":[]},
+          "settings": {"example":"{}","help":"Optional integer settings passed to the TypeScript peripheral.","choices":[]}
+        }
+      },
+      "[nodes.ports]": {
+        "help": "Map each RAM port on the preceding node to a bank name.",
+        "fields": {}
+      },
+      "[nodes.settings]": {
+        "help": "Integer settings for the preceding node.",
+        "fields": {}
+      },
+      "[[banks]]": {
+        "help": "Declare a memory bank for device ports.",
+        "fields": {
+          "name": {"example":"\"${1:vram}\"","help":"Unique bank name. Start with a letter and use letters, numbers and underscores.","choices":[]},
+          "system": {"example":"false","help":"Use true for shared system RAM or false for device memory.","choices":["false","true"]},
+          "base": {"example":"0xE1000","help":"Aligned byte address below I/O for shared RAM or in I/O for mapped device RAM. Omit for private memory.","choices":[]},
+          "bytes": {"example":"16384","help":"Bank size in bytes. Use a multiple of four up to 1,048,576.","choices":[]},
+          "latency": {"example":"1","help":"Cycles until a granted memory request completes, from 1 to 1,000,000.","choices":[]},
+          "lanes": {"example":"1","help":"Number of simultaneous memory transfers.","choices":["1","2"]},
+          "interval": {"example":"1","help":"Cycles between grants on each lane, from 1 to 1,000,000.","choices":[]},
+          "policy": {"example":"\"round-robin\"","help":"Rotate grants or prioritize the CPU and then peripherals in wiring order.","choices":["round-robin","priority"]}
+        }
+      },
+      "[[parts]]": {
+        "help": "Legacy device migrated to a TypeScript peripheral on load.",
+        "fields": {
+          "kind": {"example":"\"Keyboard\"","help":"Legacy device type.","choices":["Keyboard","Display","GPIO","Timer","Speaker","RTC"]},
+          "base": {"example":"0xE0000","help":"First byte of the device registers. Align to four bytes in the I/O window.","choices":[]},
+          "irq": {"example":"256","help":"Interrupt line from 0 to 255. Use 256 for polling.","choices":[]},
+          "x": {"example":"32","help":"Keyboard queue capacity, display columns or timer frequency in Hz.","choices":[]},
+          "y": {"example":"0","help":"Display rows or zero for other devices.","choices":[]}
+        }
+      }
+    }
+  },
+  "dependency": {
+    "help": "Use a local path or a Git repository with an optional revision.",
+    "fields": {
+      "git": {"example":"\"https://github.com/${1:owner}/${2:repo}\"","help":"Public GitHub repository URL. The .git suffix is optional.","choices":[]},
+      "rev": {"example":"\"master\"","help":"Git branch, tag or commit. Defaults to master. Use HEAD for the default branch.","choices":["master","HEAD"]},
+      "path": {"example":"\"./${1:lib}\"","help":"Library directory under this manifest containing lib.mbr or lib.ember.","choices":[]}
+    }
+  }
+}

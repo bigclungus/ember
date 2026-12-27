@@ -146,6 +146,41 @@ pub(crate) fn resolve(
             m.load_library(b, read, &root, &alias, &repo, at)?;
         }
     }
+    // For example, a driver's "std" can be the application's "old_std".
+    // Preserve that mapping for editor navigation without exposing one
+    // package's private dependency names to the other.
+    let mut redirects = Map::new();
+    for s in m.scopes.values().filter(|s| !s.dependencies.is_empty()) {
+        let names: Map<_, _> = s
+            .dependencies
+            .iter()
+            .filter(|(alias, target)| alias != target && !s.names.contains_key(*alias))
+            .map(|(alias, target)| (alias.clone(), target.clone()))
+            .collect();
+        if !names.is_empty() {
+            redirects.insert(
+                s.owner.as_str(),
+                PackageAliases {
+                    files: Set::new(),
+                    redirects: names,
+                },
+            );
+        }
+    }
+    if !redirects.is_empty() {
+        for file in b
+            .origins
+            .iter()
+            .map(|row| row.file.as_str())
+            .collect::<Set<_>>()
+        {
+            let owner = file.rsplit_once('#').map_or("", |(owner, _)| owner);
+            if let Some(package) = redirects.get_mut(owner) {
+                package.files.insert(project::local_name(file));
+            }
+        }
+        b.package_aliases = redirects.into_values().collect();
+    }
     for (scope, s) in &m.scopes {
         for (name, target) in s
             .exports
@@ -304,7 +339,8 @@ impl Modules {
             if !root.is_empty()
                 && let Some(text) = read(&format!("{root}/ember.toml"))
             {
-                b.repos.insert(repo.into(), project::aliases(&text, root)?);
+                b.repos
+                    .insert(repo.into(), project::aliases(&text, root, &b.resolver)?);
             }
             let (path, body) = load(b, read, &remote, "/lib", true, at)?;
             let tokens = source::append_module(b, &path, &body, read, at)?;

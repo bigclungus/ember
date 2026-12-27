@@ -11,7 +11,7 @@ mod modules;
 mod parse;
 mod project;
 mod source;
-pub use project::{Lock, Project};
+pub use project::{Lock, Project, Workspace};
 mod testing;
 mod types;
 pub use check::*;
@@ -132,6 +132,14 @@ impl Node {
         ember_asm::number(&self.text).unwrap_or(0)
     }
 }
+/// An IDE must resolve an alias in the package of the referencing file.
+/// Files in the same package share one set of redirects.
+#[derive(Default, Serialize)]
+pub struct PackageAliases {
+    pub files: Set<String>,
+    pub redirects: Map<String, String>,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Build {
@@ -146,6 +154,8 @@ pub struct Build {
     #[serde(skip)]
     tests: Option<Vec<String>>,
     #[serde(skip)]
+    resolver: project::Resolver,
+    #[serde(skip)]
     pub(crate) repos: Map<String, Map<String, String>>,
     pub source: String,
     pub origins: Vec<Origin>,
@@ -156,6 +166,8 @@ pub struct Build {
     pub tokens: Vec<Token>,
     /// Source names and import/export paths, before monomorphization.
     pub definitions: Map<String, Span>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub package_aliases: Vec<PackageAliases>,
     pub nodes: Vec<Node>,
     pub ast: Option<Id>,
     pub types: Types,
@@ -272,6 +284,7 @@ fn build(
         library,
         target,
         io_base,
+        ..Default::default()
     }
     .compile(source, read, expression)
 }
@@ -280,17 +293,19 @@ fn build_mode(
     source: &str,
     mut read: impl FnMut(&str) -> Option<String>,
     expression: Option<&str>,
-    manifest: Option<&str>,
+    project: &Project,
     options: Build,
 ) -> Build {
     let mut b = Build {
         source: source.into(),
         nodes: vec![Node::default()],
+        resolver: project::Resolver::new(project),
         ..options
     };
     let result = (|| {
-        if let Some(text) = manifest {
-            b.repos.insert(String::new(), project::aliases(text, "")?);
+        if let Some(text) = project.manifest {
+            b.repos
+                .insert(String::new(), project::aliases(text, "", &b.resolver)?);
         }
         pipeline(&mut b, &mut read, expression)
     })();
@@ -310,7 +325,7 @@ fn build_mode(
             b.translate(e)
         }
     }
-    if manifest.is_some() {
+    if project.manifest.is_some() || project.workspace.is_some() {
         for row in &mut b.origins {
             row.file = project::local_name(&row.file);
         }

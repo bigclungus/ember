@@ -11,6 +11,8 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 include!(concat!(env!("OUT_DIR"), "/refs.rs"));
 pub type Files = BTreeMap<String, String>;
+pub const WORKSPACE: &str = "ember.workspace.toml";
+const ENTRIES: [&str; 4] = ["main.mbr", "main.ember", "lib.mbr", "lib.ember"];
 
 pub fn asm(p: &str) -> bool {
     matches!(ext(p).as_str(), "asm" | "emberasm" | "s")
@@ -29,7 +31,7 @@ pub fn supported(p: &str) -> bool {
         || ext(p) == "ts"
         || matches!(
             p.rsplit('/').next(),
-            Some("board.toml" | "ember.toml" | "ember.lock" | "board.json")
+            Some("board.toml" | "ember.toml" | "ember.lock" | WORKSPACE | "board.json")
         )
 }
 pub fn valid(p: &str) -> bool {
@@ -48,16 +50,75 @@ pub fn valid(p: &str) -> bool {
                     && name.as_bytes()[3].is_ascii_digit())
         })
 }
+pub fn workspace(files: &Files) -> ember_compiler::Result<Option<ember_compiler::Workspace>> {
+    files
+        .get(WORKSPACE)
+        .map(|text| ember_compiler::Workspace::parse(text))
+        .transpose()
+}
+
+pub fn member_entries(files: &Files) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Ok(Some(ws)) = workspace(files) {
+        for member in ws.members {
+            for name in ENTRIES {
+                let path = format!("{member}/{name}");
+                if files.contains_key(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+pub fn member_dir(path: &str) -> Option<&str> {
+    let (dir, name) = path.rsplit_once('/')?;
+    (ENTRIES.contains(&name) && ember_compiler::valid_path(&format!("/{dir}"))).then_some(dir)
+}
+
+pub fn workspace_template(files: &Files) -> String {
+    let mut dirs: BTreeSet<_> = files.keys().filter_map(|p| member_dir(p)).collect();
+    if dirs.is_empty() {
+        dirs.extend(["app", "std"]);
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by_key(|dir| {
+        !ENTRIES[..2]
+            .iter()
+            .any(|name| files.contains_key(&format!("{dir}/{name}")))
+    });
+    let members = dirs
+        .into_iter()
+        .map(|d| format!("\"{d}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"[workspace]
+members = [{members}]
+
+# Redirect Git dependencies to an editable member. Omit rev to match every revision.
+# [[dependency-overrides]]
+# git = "https://github.com/Centronias/ember-std"
+# rev = "master"
+# path = "./std"
+"#
+    )
+}
+
 pub fn primary(files: &Files) -> String {
+    if let Some(entry) = member_entries(files).into_iter().next() {
+        return entry;
+    }
     files
         .keys()
         .filter(|p| ember(p))
         .min_by_key(|p| {
             let name = p.rsplit('/').next().unwrap();
-            ["main.mbr", "main.ember", "lib.mbr", "lib.ember"]
+            ENTRIES
                 .iter()
                 .position(|x| *x == name)
-                .map(|r| p.matches('/').count() * 4 + r)
+                .map(|r| p.matches('/').count() * ENTRIES.len() + r)
                 .unwrap_or(usize::MAX)
         })
         .or_else(|| files.keys().find(|s| asm(s)))
@@ -372,6 +433,39 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("lib.mbr"))?, "outside");
         Ok(())
     }
+    #[test]
+    fn workspace_members_drive_entry_order_in_folders_and_archives() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir(root.join("app"))?;
+        fs::create_dir(root.join("support"))?;
+        fs::write(root.join("main.mbr"), "")?;
+        fs::write(root.join("app/main.ember"), "")?;
+        fs::write(root.join("app/lib.mbr"), "")?;
+        fs::write(root.join("support/lib.mbr"), "")?;
+        fs::write(
+            root.join(WORKSPACE),
+            "[workspace]\nmembers=['support','app']",
+        )?;
+        let project = Project::open(root)?;
+        assert_eq!(project.entry, "support/lib.mbr");
+        assert_eq!(
+            member_entries(&project.files),
+            ["support/lib.mbr", "app/main.ember", "app/lib.mbr"]
+        );
+        let template = workspace_template(&project.files);
+        assert_eq!(
+            ember_compiler::Workspace::parse(&template)?.members,
+            ["app", "support"]
+        );
+        let archive = root.join("workspace.zip");
+        project.export(&archive, true)?;
+        let imported = Project::open(&archive)?;
+        assert_eq!(imported.entry, project.entry);
+        assert_eq!(imported.files, project.files);
+        Ok(())
+    }
+
     #[test]
     fn unsafe_paths() {
         for p in [
