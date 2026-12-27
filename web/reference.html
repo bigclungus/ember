@@ -179,6 +179,28 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
 }</pre>
             <p>Inline inputs use A through E and evaluate left to right. An output register yields a <code>Uint</code>. Omit it for statements like <code>asm { disableint }</code>. D and E are preserved. Leave F and SP alone. Balance pushes and pops.</p>
             <p>Write one instruction per line. Use <code>;</code> for comments and local labels for jumps. Only <code>@asm:push</code> and <code>@asm:pop</code> directives are allowed. Raw <code>asm fn</code> bodies receive the first three argument words in A, B and C, then at <code>[sp + 4]</code> and above. Preserve D, E, F and SP yourself and return scalars in A with <code>ret</code>.</p>
+            <h3>Accessing a static from EmberASM</h3>
+            <p>Use <code>asm(a = myStatic)</code> for the value or <code>asm(a = &amp;myStatic)</code> for its address. A raw <code>asm fn</code> gets its first argument word in A.</p>
+            <pre>static myStatic: Uint = 42
+static ptr: *Uint = &amp;myStatic
+
+fn readInline(): Uint {
+    asm(a = &amp;myStatic) -&gt; a {
+        mov a, [a]
+    }
+}
+
+asm fn readRaw(ptr: *Uint): Uint {
+    mov a, [a]
+    ret
+}
+
+fn main() {
+    assert(readInline() == 42, "inline read failed")
+    assert(readRaw(ptr) == 42, "raw read failed")
+}</pre>
+            <p>A static initializer can take the address of a named static, even one declared later. It cannot read the stored value. In a raw interrupt handler, save registers and call an Ember helper returning <code>&amp;myStatic</code> in A.</p>
+            <p><code>mov a, myStatic</code> looks for an assembly label. Generated labels such as <code>__var_myStatic</code> and numbered <code>__global_</code> names can change. Pass the address through Ember code instead.</p>
           </details>
 <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
         <div class="reference-tabs" role="tablist" aria-label="EmberASM reference">

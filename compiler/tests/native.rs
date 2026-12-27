@@ -1167,3 +1167,27 @@ fn word_is_not_numeric() {
         assert!(compile(&src, |_| None).error.is_some(), "accepted {stmt}");
     }
 }
+
+#[test]
+fn static_pointer_is_resolved_in_the_image_before_main() {
+    let b = compile(
+        r#"
+        static ptr: *Uint = &myStatic
+        static myStatic: Uint = 42
+        static indirect: **Uint = &ptr
+        fn main() {
+            **indirect = 73
+            *(4000 as *Uint) = myStatic
+        }
+    "#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let p = b.program.unwrap();
+    let address = |name: &str| {
+        p.symbols[&b.analysis.as_ref().unwrap().global_labels[name].to_ascii_uppercase()]
+    };
+    assert_eq!(p.words[address("ptr") as usize / 4], address("myStatic"));
+    assert_eq!(p.words[address("indirect") as usize / 4], address("ptr"));
+    assert_eq!(execute(p).memory.read(4000).unwrap(), 73);
+}

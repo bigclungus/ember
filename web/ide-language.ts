@@ -44,7 +44,11 @@ const words = [
 // Lex independently so docs still work in unfinished buffers and modules
 // which the current entry doesn't compile. Comments never enter ASM bodies.
 type Headers = Map<string, Map<string, { line: number; col: number }>>;
-const symbolCache = new WeakMap<Model, { version: number; items: SymbolInfo[]; headers: Headers }>();
+const keywordDocs = new Map([
+  ['static', 'A `static` has one storage location for the lifetime of the program. Its initializer must be constant. `static ptr: *Uint = &myStatic` stores the address of a static Uint, even one declared later. Reading its value in an initializer is not allowed.'],
+  ['asm', 'For a static `Uint`, use `asm(a = myStatic)` for its value or `asm(a = &myStatic)` for its address. Read the word at that address with `mov a, [a]`. A raw `asm fn` receives its first argument word in A. Pass `&myStatic` at the call site. Generated labels are internal.'],
+]);
+const symbolCache = new WeakMap<Model, { version: number; items: SymbolInfo[]; headers: Headers; help: Map<string, string> }>();
 const references = new WeakMap<Model, Map<string, string>>();
 export function symbols(model: Model): SymbolInfo[] {
   const version = model.getVersionId();
@@ -52,6 +56,7 @@ export function symbols(model: Model): SymbolInfo[] {
   if (old?.version === version) return old.items;
   const items: SymbolInfo[] = [];
   const headers: Headers = new Map();
+  const help = new Map<string, string>();
   if (model.getLanguageId() === 'emberasm') {
     model.getLinesContent().forEach((line, i) => {
       const m = line.match(/^\s*(?:@[\w:]+\s+([\w]+)|([\w]+):)/);
@@ -72,6 +77,8 @@ export function symbols(model: Model): SymbolInfo[] {
     for (let i = 0; i < ts.length; i++) {
       const t = ts[i],
         kind = t.text;
+      const doc = keywordDocs.get(kind);
+      if (doc && t.kind === 'keyword') help.set(t.line + ':' + t.col, doc);
       if (
         t.kind !== 'keyword' ||
         !['fn', 'struct', 'enum', 'typealias', 'static', 'mod', 'let'].includes(kind)
@@ -136,8 +143,15 @@ export function symbols(model: Model): SymbolInfo[] {
       });
     }
   }
-  symbolCache.set(model, { version, items, headers });
+  symbolCache.set(model, { version, items, headers, help });
   return items;
+}
+
+export function keywordHelp(model: Model, pos: M.IPosition) {
+  const token = model.getWordAtPosition(pos);
+  if (!token || !keywordDocs.has(token.word)) return;
+  symbols(model);
+  return symbolCache.get(model)?.help.get(pos.lineNumber + ':' + token.startColumn);
 }
 
 // Attach the resolver's paths (including renamed imports and re-exports)
@@ -523,6 +537,8 @@ export function registerLanguages(
     });
     m.languages.registerHoverProvider(id, {
       provideHover(model, pos) {
+        const help = keywordHelp(model, pos);
+        if (help) return { contents: [{ value: help }] };
         const s = lookup(model, pos);
         if (s)
           return {

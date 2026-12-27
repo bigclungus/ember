@@ -2446,3 +2446,40 @@ test('opaque pointers require a concrete pointee to access memory or offset the 
     assert.match(b.error?.message ?? '', message, stmt + ' gave ' + b.error?.message);
   }
 });
+
+test('static addresses resolve across modules, fields and array-to-slice coercions', () => {
+  load(`mod bank {
+      static ptr: *Uint = &counter
+      static counter: Uint = 20
+    }
+    struct State { address: *Uint }
+    static state: State = State { address: &bank::counter }
+    static data: &3 Byte = [10, 11, 12]
+    static view: &Byte = &data
+    static addr: Uint = &bank::counter as Uint
+    fn main() {
+      *state.address = 37
+      view[1] = 42
+      *(4000 as *Uint) = *bank::ptr
+      *(4004 as *Uint) = data[1] as Uint
+      *(4008 as *Uint) = view.size
+      *(4012 as *Uint) = *(addr as *Uint)
+    }`);
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(a=>cpu.memory_read(a)),[37,42,3,37]);
+});
+
+test('static addresses require named storage and matching pointer types', () => {
+  for (const [init, reason] of [
+    ['static p: *Byte = &counter', /Expected \*Byte, got \*Uint/],
+    ['static p: *Uint = &missing', /Expected a static variable/],
+    ['static p: *Uint = &3', /name of a static/],
+    ['static p: *Uint = &main', /Expected a static variable/],
+    ['static p: Uint = counter', /cannot read another variable/],
+    ['static p: Uint = *(&counter)', /Expected a constant/],
+  ] as const) {
+    const result = compile('static counter: Uint = 1; ' + init + '; fn main() {}');
+    assert.equal(result.program, undefined);
+    assert.match(result.error!.message, reason);
+  }
+});

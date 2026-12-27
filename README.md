@@ -477,7 +477,7 @@ fn main(): () {
 - Comparisons and logical operators yield `Bool`. Use `true` and `false` in conditions. `&&` and `||` short circuit. Use `n != 0` or `n as Bool` for numeric conditions.
 - A `Char` is one ASCII value. Literals support `'A'`, `'\0'`, `'\n'`, `'\r'`, `'\t'`, escaped quotes and backslashes. Casting a number to `Char` keeps the low seven bits.
 - A fixed array owns consecutive elements without gaps. `let a = [0; 32];` repeats one value. Arrays are copied on assignment and when passed by value. A `*&N T` points to a fixed array. A `&T` is an address and element count. Pass `&a` to a slice parameter or use `a[start..end]` with an exclusive upper bound. Both endpoints can be omitted. Use `.size` and `a[i]`. Out-of-range literal indices on fixed arrays fail at compile time. Other invalid indices and ranges halt the program.
-- A string literal normally produces a `&Char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 Char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler.
+- A string literal normally produces a `&Char` backed by static storage, without a trailing zero. In an array context it can initialize a matching fixed array, e.g. `let msg: &3 Char = "hi\0";`. A top-level `static` with a constant initializer can share memory with an interrupt handler. See [Accessing a static from EmberASM](#accessing-a-static-from-emberasm).
 - Use `&x` for an address, `*p` for dereferencing, `1000 as *Uint` for a raw address and `*(p + i)` for a pointer offset in elements. Pointers and slices do not extend storage lifetimes. Do not return a slice into a local array or use an address after its storage is released. Raw addresses can overwrite code.
 
 ### Array, slice and pointer syntax
@@ -640,6 +640,37 @@ Inline inputs are single-word scalars or pointers. Ember evaluates them left to 
 Write one instruction per line. A semicolon comments out the rest of the line, including any closing brace. Labels are case-insensitive and local to one body. Direct branches must target a label in that body. The only directives available are `@asm:push` and `@asm:pop`. Pass addresses through input registers. Inline blocks cannot write PC, SP or F, issue CALL, RET or IRET, or leave unmatched pushes or pops. Raw stores can still corrupt a frame or overwrite code.
 
 An `asm fn` uses the declared signature for type checking and receives arguments directly under the calling convention below. Parameter names describe the signature. Use registers and memory inside the body. There is no automatic frame setup or return. On entry, `[sp]` holds the return address and `[sp + 4]` holds the fourth argument word. Preserve D, E and F and restore SP before `ret`. Return a scalar in A, with narrow values zero-extended. Local subroutines can use CALL and RET. A raw CALL can also name a standalone Ember function in the same module or at the root. Local labels take precedence. For interrupt entry preserve all registers your handler and callees may change and use `iret` to restore flags and PC. Every reachable path must return, halt or keep running. The compiler checks fallthrough and leaves the register and stack discipline of raw functions to you.
+
+### Accessing a static from EmberASM
+
+Pass `myStatic` to load its current value into a register. Pass `&myStatic` to load its address. For instance, `asm(a = myStatic) { ... }` starts with the value in A. With `asm(a = &myStatic) { ... }`, use `mov a, [a]` to read the word or `mov [a], b` to store B there. For a one-byte type such as `Byte`, use `byte [a]`.
+
+```ember
+static myStatic: Uint = 42
+static ptr: *Uint = &myStatic
+
+fn readInline(): Uint {
+    asm(a = &myStatic) -> a {
+        mov a, [a]
+    }
+}
+
+asm fn readRaw(ptr: *Uint): Uint {
+    mov a, [a]
+    ret
+}
+
+fn main() {
+    assert(readInline() == 42, "inline read failed")
+    assert(readRaw(ptr) == 42, "raw read failed")
+}
+```
+
+A raw `asm fn` gets its first argument word in A. If there is no caller to pass the address, such as on interrupt entry, define `fn address(): *Uint = &myStatic` in the same module. In the raw handler, save the interrupted registers before `call address`. The address comes back in A. Read the word with `mov a, [a]` and restore the saved registers before `iret`.
+
+**Static initializers.** The address of a named static is a constant, even if the declaration comes later. The assembler writes that address into the program image before `main` runs. Writing `*ptr = 7` updates `myStatic`. A static initializer cannot read the value of another variable, so `static copy: Uint = myStatic` is invalid.
+
+**Generated labels.** `mov a, myStatic` and `mov a, [myStatic]` look for an assembly label. The compiler currently emits `__var_myStatic` for a root static and numbered labels such as `__global_17` for module statics. These names are internal and may change. Use the generated ASM view to inspect them and pass addresses through Ember code for stable access.
 
 ### Calling convention
 

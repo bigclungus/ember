@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compile } from './compiler.js';
 import { lex } from './language.js';
-import { projectSymbols, definition, documentation, symbols, type Model } from './ide-language.js';
+import { projectSymbols, definition, documentation, symbols, keywordHelp, type Model } from './ide-language.js';
 
 function model(id: string, text: string) {
   const lines = text.split('\n');
@@ -146,4 +146,11 @@ test('prefixes and balanced annotations keep docs on the symbol, without leaking
     const src = '/// stray\n' + gap + 'fn banana() {}';
     assert.equal(symbols(model('lib', src))[0].docs, undefined);
   }
+});
+
+test('static and asm help only appears on Ember keywords', () => {
+  const doc = model('main', 'static x: Uint = 42\nfn main() { asm(a = &x) { nop } }\n// static\n');
+  assert.match(keywordHelp(doc, {lineNumber: 1, column: 1})!, /constant/);
+  assert.match(keywordHelp(doc, {lineNumber: 2, column: 13})!, /&myStatic/);
+  assert.equal(keywordHelp(doc, {lineNumber: 3, column: 4}), undefined);
 });

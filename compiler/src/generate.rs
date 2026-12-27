@@ -352,6 +352,14 @@ impl Generator<'_> {
             } else {
                 "0".into()
             }],
+            "Unary" if n.text == "&" => {
+                let name = &self.b.nodes[n.x()].text;
+                let mut words = vec![self.a.global_labels[name].clone()];
+                if let Some(len) = self.a.decay.get(&id) {
+                    words.push(len.to_string());
+                }
+                words
+            }
             "Cast" | "Unary" => {
                 let word = self
                     .constant(n.x())?

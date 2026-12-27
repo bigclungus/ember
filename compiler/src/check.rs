@@ -1222,6 +1222,23 @@ impl Checker<'_> {
                         .err("Give the array storage before taking its address"));
                 }
             }
+            "Unary" if self.static_init && op == "&" => {
+                // Resolve storage directly. Evaluating the Name would instead
+                // try to read a variable, which is not a constant expression.
+                if left.kind != "Name" || !left.type_args.is_empty() {
+                    return Err(left
+                        .span
+                        .err("Expected the name of a static after & in a static initializer"));
+                }
+                let Some(&global) = self.a.globals.get(&left.text) else {
+                    return Err(left
+                        .span
+                        .err(format!("Expected a static variable, got {}", left.text)));
+                };
+                let ty = self.b.nodes[global].declared.clone();
+                self.a.types.insert(x, ty.clone());
+                result = self.b.types.ptr(&ty);
+            }
             "Unary" => {
                 if self.static_init && op != "-" {
                     return Err(n.span.err("Expected a constant"));
