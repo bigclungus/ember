@@ -10,20 +10,19 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ide-${{ github.ref }}
-  # Finish the current build so it can save the dependency cache. GitHub
-  # retains only the newest pending run on this ref.
-  cancel-in-progress: false
-
 jobs:
   build:
     name: ${{ matrix.platform }}
+    # Let each platform finish warming its own cache. A delayed macOS
+    # runner must not hold up Windows and Linux downloads on later pushes.
+    concurrency:
+      group: ide-${{ github.ref }}-${{ matrix.platform }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64, os: macos-15 }
+          - { platform: macos-arm64, os: macos-26 }
           - { platform: windows-x64, os: windows-latest }
           - { platform: linux-x64, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
