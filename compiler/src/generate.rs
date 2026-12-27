@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 type AssemblyBody = (Vec<(Id, String)>, Set<String>);
 struct Generator<'a> {
     b: &'a mut Build,
+    modules: &'a modules::Modules,
     a: &'a mut Analysis,
     pc: u32,
     serial: usize,
@@ -20,10 +21,11 @@ struct Generator<'a> {
     context: usize,
 }
 macro_rules! emit{($s:expr,$i:expr,$($row:expr),+ $(,)?)=>{{$( $s.emit($i,$row); )+}}}
-pub fn generate(b: &mut Build) -> Result<String> {
+pub fn generate(b: &mut Build, modules: &modules::Modules) -> Result<String> {
     let mut a = b.analysis.take().unwrap();
     let mut g = Generator {
         b,
+        modules,
         a: &mut a,
         pc: 0,
         serial: 0,
@@ -1222,8 +1224,6 @@ impl Generator<'_> {
     fn embedded(&mut self, body: Id, raw: bool, diverges: bool) -> Result<AssemblyBody> {
         static LABEL: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*):").unwrap());
-        static OPERAND: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r#"'[^']*'|"[^"]*"|\b[a-zA-Z_][a-zA-Z0-9_]*\b"#).unwrap());
         let mut labels = Map::new();
         let mut rows = vec![];
         let mut instructions = vec![];
@@ -1389,10 +1389,22 @@ impl Generator<'_> {
                 continue;
             }
             if let Some((op, args)) = row.split_once(' ') {
-                let renamed = OPERAND.replace_all(args, |m: &regex::Captures| {
-                    labels
-                        .get(&m[0].to_ascii_uppercase())
-                        .map_or_else(|| m[0].to_string(), |x| x.0.clone())
+                let line = &self.b.nodes[*id];
+                let scope = line.global.as_deref().unwrap_or_default();
+                let renamed = modules::ASM_OPERAND.replace_all(args, |m: &regex::Captures| {
+                    let name = &m[0];
+                    let upper = name.to_ascii_uppercase();
+                    if let Some((label, _)) = labels.get(&upper) {
+                        return label.clone();
+                    }
+                    if upper != "BYTE"
+                        && !ember_asm::REGS.contains(&upper.as_str())
+                        && let Some(key) = self.modules.asm_name(scope, name, line.span)
+                        && let Some(label) = self.a.global_labels.get(&key)
+                    {
+                        return label.clone();
+                    }
+                    name.to_string()
                 });
                 *row = format!("{op} {renamed}")
             }

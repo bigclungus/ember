@@ -199,27 +199,30 @@ fn main() {
             <p>Inside <code>impl Foo</code>, a raw method can use <code>call bar</code>. Local labels take precedence. For an associated function without <code>self</code>, put the first argument word in A. Inline <code>asm { ... }</code> blocks forbid <code>call</code>.</p>
             <p>Raw calls can use an existing specialization like <code>Foo&lt;Uint&gt;::bar</code> but cannot generate one. Call a non-generic Ember wrapper to request the specialization.</p>
             <h3>Accessing a static from EmberASM</h3>
-            <p>Use <code>asm(a = myStatic)</code> for the value or <code>asm(a = &amp;myStatic)</code> for its address. A raw <code>asm fn</code> gets its first argument word in A.</p>
+            <p>In both <code>asm fn</code> and inline <code>asm</code>, <code>mov a, myStatic</code> loads the address of the static. Use <code>mov a, [myStatic]</code> to read a word and <code>mov [myStatic], a</code> to write one. For a single byte use <code>mov a, byte [flag]</code> or <code>mov byte [flag], a</code>. Offsets are in bytes.</p>
             <pre>static myStatic: Uint = 42
 static ptr: *Uint = &amp;myStatic
 
-fn readInline(): Uint {
-    asm(a = &amp;myStatic) -&gt; a {
-        mov a, [a]
-    }
+asm fn address(): *Uint {
+    mov a, myStatic
+    ret
 }
 
-asm fn readRaw(ptr: *Uint): Uint {
-    mov a, [a]
+asm fn write(value: Uint) {
+    mov [myStatic], a
     ret
 }
 
 fn main() {
-    assert(readInline() == 42, "inline read failed")
-    assert(readRaw(ptr) == 42, "raw read failed")
+    assert(address() == ptr, "wrong address")
+    write(7)
+    let current = asm -&gt; a { mov a, [myStatic] }
+    assert(current == 7, "wrong value")
 }</pre>
-            <p>A static initializer can take the address of a named static, even one declared later. It cannot read the stored value. In a raw interrupt handler, save registers and call an Ember helper returning <code>&amp;myStatic</code> in A.</p>
-            <p><code>mov a, myStatic</code> looks for an assembly label. Generated labels such as <code>__var_myStatic</code> and numbered <code>__global_</code> names can change. Pass the address through Ember code instead.</p>
+            <p>A raw <code>asm fn</code> receives its first argument word in A. Here <code>write(7)</code> puts 7 in A before the store. With a pointer static, <code>mov a, ptr</code> gives the address of the pointer slot, <code>mov a, [ptr]</code> reads the pointer, and a subsequent <code>mov a, [a]</code> reads the pointed-to word.</p>
+            <p>Static names follow Ember module scope, including imports and paths such as <code>device::counter</code>. Local labels, registers and the <code>byte</code> keyword take priority. Use <code>self::counter</code> for the current module or <code>::counter</code> for the root to avoid a collision. Inline register inputs are Ember expressions, so <code>asm(a = myStatic)</code> passes the value and <code>asm(a = &amp;myStatic)</code> passes its address.</p>
+            <p>A static initializer can take the address of a named static, even one declared later. It cannot read the stored value.</p>
+            <p>Raw <code>call</code> checks the target only. If <code>foo</code> is a <code>Foo</code>, <code>mov a, foo</code> puts its address in A. A subsequent <code>call usesBar</code> can still compile even if the function expects a <code>*Bar</code>. The caller is responsible for argument types, register placement and result storage.</p>
           </details>
 <div id="panel-reference" role="tabpanel" aria-labelledby="tab-reference">
         <div class="reference-tabs" role="tablist" aria-label="EmberASM reference">

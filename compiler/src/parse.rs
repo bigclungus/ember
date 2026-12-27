@@ -15,13 +15,13 @@ struct Parser<'a> {
     layouts: Vec<(String, Span)>,
     depth: usize,
     condition: bool,
-    modules: Option<modules::Modules>,
+    modules: Option<&'a modules::Modules>,
 }
 pub fn parse(
     b: &mut Build,
     edits: Option<&mut Vec<(Span, String)>>,
     expression: Option<&str>,
-    mut modules: Option<modules::Modules>,
+    mut modules: Option<&mut modules::Modules>,
 ) -> Result<Id> {
     let tokens = if let Some(m) = &mut modules {
         m.tokens(b)?
@@ -100,7 +100,7 @@ pub fn parse(
         layouts: vec![],
         depth: 0,
         condition: false,
-        modules,
+        modules: modules.as_deref(),
     };
     for name in p.aliases.keys().cloned().collect::<Vec<_>>() {
         p.resolve_alias(&name)?;
@@ -1183,7 +1183,9 @@ impl Parser<'_> {
             let mut span = t.span;
             span.start += indent;
             span.col += indent;
-            rows.push(self.node(span, "AsmLine", t.text.trim(), vec![]));
+            let id = self.node(span, "AsmLine", t.text.trim(), vec![]);
+            self.b.nodes[id].global = t.global;
+            rows.push(id);
         }
         self.need("}")?;
         Ok(self.node(at, "AsmBody", "", rows))

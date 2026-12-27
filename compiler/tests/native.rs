@@ -1191,3 +1191,43 @@ fn static_pointer_is_resolved_in_the_image_before_main() {
     assert_eq!(p.words[address("indirect") as usize / 4], address("ptr"));
     assert_eq!(execute(p).memory.read(4000).unwrap(), 73);
 }
+
+#[test]
+fn asm_static_operands_use_the_definition_scope() {
+    let b = compile(
+        r#"
+mod device {
+    asm fn address(): *Uint {
+        mov a, counter
+        ret
+    }
+    inline fn read(): Uint = asm -> a { mov a, [counter] }
+    static counter: Uint = 42
+}
+use device::counter as imported
+static counter: Uint = 7
+static a: Uint = 11
+static flag: Byte = 0
+asm fn store(n: Uint) {
+    mov [imported], a
+    mov byte [flag], a
+    ret
+}
+fn main() {
+    *(4000 as *Uint) = device::read()
+    store(55)
+    *(4004 as *Uint) = *device::address()
+    *(4008 as *Uint) = asm -> a { mov a, [device::counter] }
+    *(4012 as *Uint) = asm -> a { mov a, [counter] }
+    *(4016 as *Uint) = asm -> a { mov a, byte [flag] }
+    *(4020 as *Uint) = asm -> a { mov a, [::a] }
+}
+"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    for (i, value) in [42, 55, 55, 7, 55, 11].into_iter().enumerate() {
+        assert_eq!(cpu.memory.read(4000 + i as u32 * 4).unwrap(), value);
+    }
+}

@@ -1,6 +1,14 @@
 //! Resolve module declarations and imports before parsing types. Names are
 //! qualified only in the parser stream. Source tokens retain their spans.
 use super::*;
+use regex::Regex;
+use std::sync::LazyLock;
+
+// Keep literals intact and treat qualified operands as a single name.
+pub(crate) static ASM_OPERAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"'[^']*'|"[^"]*"|(?:::)?\b[a-zA-Z_][a-zA-Z0-9_]*(?:::[a-zA-Z_][a-zA-Z0-9_]*)*\b"#)
+        .unwrap()
+});
 
 #[derive(Default)]
 struct Scope {
@@ -246,6 +254,16 @@ impl Modules {
             .chain(std::iter::once((&self.scopes[""], probe)))
         {
             for (i, t) in ts.iter().enumerate() {
+                if t.kind == "assembly" {
+                    for operand in ASM_OPERAND.find_iter(ember_asm::tokenize(&t.text).unwrap_or(""))
+                    {
+                        let path = operand.as_str();
+                        if !path.starts_with(['\'', '"']) && path.contains("::") {
+                            let name = path.trim_start_matches("::").split("::").next().unwrap();
+                            note(s, name, path.starts_with("::"), t.span);
+                        }
+                    }
+                }
                 if t.kind != "identifier" {
                     continue;
                 }
@@ -657,6 +675,20 @@ impl Modules {
         bind(names, name, target, import.at)
     }
 
+    // Assembly labels are local to each body. Resolve Ember operands only
+    // after codegen knows all the labels, including forward references.
+    pub(crate) fn asm_name(&self, scope: &str, path: &str, at: Span) -> Option<String> {
+        let mut parts = path.split("::");
+        let mut key = self.first(scope, parts.next()?, at).ok()??;
+        for part in parts {
+            if !self.scopes.contains_key(&key) {
+                return None;
+            }
+            key = self.lookup(scope, &key, part, at).ok()??;
+        }
+        Some(key)
+    }
+
     // Collapse module path prefixes, leaving enum variants and associated
     // members for the ordinary type parser. Bare names still permit locals.
     pub(crate) fn qualify(&self, scope: &str, ts: &[Token], b: &mut Build) -> Vec<Token> {
@@ -685,6 +717,11 @@ impl Modules {
 
     fn path(&self, b: &Build, scope: &str, ts: &[Token], mut i: usize) -> Result<(Token, usize)> {
         let mut t = ts[i].clone();
+        if t.kind == "assembly" {
+            // Retain the definition scope even when this code is inlined elsewhere.
+            t.global = Some(scope.to_owned());
+            return Ok((t, i + 1));
+        }
         let rooted = root_prefix(ts, i);
         if rooted {
             // Leave the separator for the path loop. Preserve the original

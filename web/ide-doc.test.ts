@@ -152,6 +152,9 @@ test('static and asm help only appears on Ember keywords', () => {
   const doc = model('main', 'static x: Uint = 42\nfn main() { asm(a = &x) { nop } }\n// static\n');
   assert.match(keywordHelp(doc, {lineNumber: 1, column: 1})!, /constant/);
   const asm = keywordHelp(doc, {lineNumber: 2, column: 13})!;
+  assert.match(asm, /mov a, myStatic/);
+  assert.match(asm, /mov a, \[myStatic\]/);
+  assert.match(asm, /mov \[myStatic\], a/);
   assert.match(asm, /&myStatic/);
   assert.match(asm, /call Foo::bar/);
   assert.match(asm, /`self` pointer in A/);

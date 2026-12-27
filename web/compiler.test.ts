@@ -2483,3 +2483,55 @@ test('static addresses require named storage and matching pointer types', () => 
     assert.match(result.error!.message, reason);
   }
 });
+
+test('raw and inline asm use static addresses and memory operands', () => {
+  load(`static myStatic: Uint = 42
+static ptr: *Uint = &myStatic
+
+asm fn address(): *Uint {
+    mov a, myStatic
+    ret
+}
+
+asm fn write(value: Uint) {
+    mov [myStatic], a
+    ret
+}
+
+fn main() {
+    assert(address() == ptr, "wrong address")
+    write(7)
+    let current = asm -> a { mov a, [myStatic] }
+    assert(current == 7, "wrong value")
+}
+`);
+  run();
+});
+
+test('static operands respect offsets, literal text, local labels and module paths', () => {
+  load(`static x: Uint = 1
+static pair: &2 Uint = [10, 20]
+static target: Uint = 30
+asm fn read(): Uint {
+    jmp target
+    mov a, 0
+    TARGET: mov a, [::target]
+    ret
+}
+fn main() {
+    *(4000 as *Uint) = read()
+    *(4004 as *Uint) = asm -> a { mov a, 'x' }
+    *(4008 as *Uint) = asm -> a { mov a, [pair + 4] }
+    *(4012 as *Uint) = asm -> a { mov a, [lib::counter] }
+}`, new Map([['/lib.mbr', 'static counter: Uint = 40']]));
+  run();
+  assert.deepEqual([4000,4004,4008,4012].map(a => cpu.memory_read(a)), [30,120,20,40]);
+  for (const op of ['jmp', 'call']) {
+    const b = compile(`static x: Uint = 0
+asm fn main() {
+    ${op} x
+    ret
+}`);
+    assert.match(b.error!.reason, /requires a label in the same asm body/);
+  }
+});

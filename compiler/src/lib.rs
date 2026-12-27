@@ -332,8 +332,8 @@ fn pipeline(
 ) -> Result<()> {
     source::expand(b, read)?;
     source::lex_with_origins(&b.source, &mut b.tokens, false, &b.origins)?;
-    let modules = modules::resolve(b, read, expression)?;
-    let root = parse::parse(b, None, expression, Some(modules))?;
+    let mut modules = modules::resolve(b, read, expression)?;
+    let root = parse::parse(b, None, expression, Some(&mut modules))?;
     b.ast = Some(root);
     // Source tokens retain their original order, even when the module pass
     // has reordered items and folded paths in the separate parser stream.
@@ -368,7 +368,7 @@ fn pipeline(
     } else if b.library {
         return Ok(());
     }
-    let assembly = generate::generate(b)?;
+    let assembly = generate::generate(b, &modules)?;
     let result = ember_asm::assemble(&assembly);
     b.assembly = Some(assembly);
     b.program = Some(result.map_err(|msg| {

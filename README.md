@@ -671,34 +671,37 @@ For example, given a generic `Foo<T>` with the same method, define `fn barUint(p
 
 ### Accessing a static from EmberASM
 
-Pass `myStatic` to load its current value into a register. Pass `&myStatic` to load its address. For instance, `asm(a = myStatic) { ... }` starts with the value in A. With `asm(a = &myStatic) { ... }`, use `mov a, [a]` to read the word or `mov [a], b` to store B there. For a one-byte type such as `Byte`, use `byte [a]`.
+In both `asm fn` and inline `asm`, `mov a, myStatic` loads the address of the static. Use `mov a, [myStatic]` to read a word and `mov [myStatic], a` to write one. For a single byte use `mov a, byte [flag]` or `mov byte [flag], a`. Offsets are in bytes.
 
 ```ember
 static myStatic: Uint = 42
 static ptr: *Uint = &myStatic
 
-fn readInline(): Uint {
-    asm(a = &myStatic) -> a {
-        mov a, [a]
-    }
+asm fn address(): *Uint {
+    mov a, myStatic
+    ret
 }
 
-asm fn readRaw(ptr: *Uint): Uint {
-    mov a, [a]
+asm fn write(value: Uint) {
+    mov [myStatic], a
     ret
 }
 
 fn main() {
-    assert(readInline() == 42, "inline read failed")
-    assert(readRaw(ptr) == 42, "raw read failed")
+    assert(address() == ptr, "wrong address")
+    write(7)
+    let current = asm -> a { mov a, [myStatic] }
+    assert(current == 7, "wrong value")
 }
 ```
 
-A raw `asm fn` gets its first argument word in A. If there is no caller to pass the address, such as on interrupt entry, define `fn address(): *Uint = &myStatic` in the same module. In the raw handler, save the interrupted registers before `call address`. The address comes back in A. Read the word with `mov a, [a]` and restore the saved registers before `iret`.
+A raw `asm fn` receives its first argument word in A. Here `write(7)` puts 7 in A before the store. With a pointer static, `mov a, ptr` gives the address of the pointer slot, `mov a, [ptr]` reads the pointer, and a subsequent `mov a, [a]` reads the pointed-to word.
 
-**Static initializers.** The address of a named static is a constant, even if the declaration comes later. The assembler writes that address into the program image before `main` runs. Writing `*ptr = 7` updates `myStatic`. A static initializer cannot read the value of another variable, so `static copy: Uint = myStatic` is invalid.
+Static names follow Ember module scope, including imports and paths such as `device::counter`. Local labels, registers and the `byte` keyword take priority. Use `self::counter` for the current module or `::counter` for the root to avoid a collision. Inline register inputs are Ember expressions, so `asm(a = myStatic)` passes the value and `asm(a = &myStatic)` passes its address.
 
-**Generated labels.** `mov a, myStatic` and `mov a, [myStatic]` look for an assembly label. The compiler currently emits `__var_myStatic` for a root static and numbered labels such as `__global_17` for module statics. These names are internal and may change. Use the generated ASM view to inspect them and pass addresses through Ember code for stable access.
+A static initializer can take the address of a named static, even one declared later. It cannot read the stored value.
+
+Raw `call` checks the target only. If `foo` is a `Foo`, `mov a, foo` puts its address in A. A subsequent `call usesBar` can still compile even if the function expects a `*Bar`. The caller is responsible for argument types, register placement and result storage.
 
 ### Calling convention
 
