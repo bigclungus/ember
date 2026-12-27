@@ -1,15 +1,26 @@
 use super::*;
 use gpui_component::input::{Editor, GutterColumn, Input, InputHitArea};
 
-pub const BG: u32 = 0x11161f;
-pub const BASE: u32 = 0x171e29;
-pub const EDGE: u32 = 0x303947;
-pub const MUTED: u32 = 0x96a7ba;
-pub const TEXT: u32 = 0xdde5ef;
-pub const ACTIVE: u32 = 0x2a3949;
-pub const GREEN: u32 = 0x79ddc9;
-pub const ORANGE: u32 = 0xffaa71;
-pub const RED: u32 = 0xff8482;
+mod chrome;
+mod explorer;
+mod palette;
+pub(crate) use explorer::FileTree;
+include!(concat!(env!("OUT_DIR"), "/codicons.rs"));
+
+pub const BG: u32 = 0x13161d;
+pub const BASE: u32 = 0x171b24;
+pub const EDGE: u32 = 0x2b303c;
+pub const MUTED: u32 = 0x9aa6bb;
+pub const TEXT: u32 = 0xdce2ee;
+pub const ACTIVE: u32 = 0x2b3445;
+pub const GREEN: u32 = 0x76ddba;
+pub const ORANGE: u32 = 0xff9366;
+pub const RED: u32 = 0xff8088;
+const BAR: u32 = 0x101319;
+const SIDE: u32 = 0x12151d;
+const HOVER: u32 = 0x222936;
+const FAINT: u32 = 0x79869e;
+const RAIL: f32 = 43.;
 pub const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
 } else if cfg!(target_os = "linux") {
@@ -42,7 +53,7 @@ pub fn button(
     row()
         .id(id.into())
         .flex_none()
-        .rounded_md()
+        .rounded(px(4.))
         .h(px(26.))
         .px_2()
         .whitespace_nowrap()
@@ -57,24 +68,197 @@ pub fn button(
 pub fn action(label: &'static str, a: Action, cx: &mut Cx) -> Stateful<Div> {
     button(label, label, cx, move |s, w, cx| s.act(a.clone(), w, cx))
 }
-pub fn link(
+pub(crate) fn command(
     id: impl Into<SharedString>,
+    icon: &'static str,
     label: impl Into<SharedString>,
+    cx: &mut Cx,
+    action: impl Fn(&mut Ide, &mut Window, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id.into())
+        .flex_none()
+        .h(px(26.))
+        .px_2()
+        .gap_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(0x394356))
+        .bg(rgb(0x202633))
+        .text_size(px(12.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(ACTIVE)).border_color(rgb(0x54647d)))
+        .on_click(cx.listener(move |s, _, w, cx| {
+            action(s, w, cx);
+            cx.notify();
+        }))
+        .child(glyph(icon, 14., TEXT))
+        .child(label.into())
+}
+pub fn glyph(name: &str, size: f32, color: u32) -> Div {
+    row()
+        .flex_none()
+        .size(px(size))
+        .justify_center()
+        .text_size(px(size))
+        .line_height(px(size))
+        .font_family("codicon")
+        .font_weight(FontWeight::NORMAL)
+        .text_color(rgb(color))
+        .child(codepoint(name))
+}
+fn logo(height: f32) -> gpui::Img {
+    static MARK: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../assets/ember.png").to_vec(),
+        ))
+    });
+    gpui::img(MARK.clone())
+        .flex_none()
+        .w(px(height * 5. / 6.))
+        .h(px(height))
+}
+pub(crate) fn tip(
+    label: impl Into<String>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let label = label.into();
+    move |w, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+}
+fn hit(
+    id: impl Into<SharedString>,
+    cx: &mut Cx,
+    f: impl Fn(&mut Ide, &mut Window, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id.into())
+        .flex_none()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .when(cfg!(target_os = "windows"), |b| b.occlude())
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(move |s, _, w, cx| {
+            cx.stop_propagation();
+            f(s, w, cx);
+            cx.notify();
+        }))
+}
+pub fn tool(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    help: &'static str,
+    cx: &mut Cx,
+    f: impl Fn(&mut Ide, &mut Window, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    hit(id, cx, f)
+        .size(px(26.))
+        .rounded(px(4.))
+        .justify_center()
+        .hover(|b| b.bg(rgb(ACTIVE)))
+        .tooltip(tip(help))
+        .child(glyph(name, 15., 0xb6c2d5))
+}
+pub(crate) fn shortcut(
+    id: &'static str,
+    name: &'static str,
+    help: &'static str,
     a: Action,
     cx: &mut Cx,
 ) -> Stateful<Div> {
-    button(id, label, cx, move |s, w, cx| s.act(a.clone(), w, cx))
-        .w_full()
-        .truncate()
+    tool(id, name, help, cx, move |s, w, cx| s.act(a.clone(), w, cx))
 }
-fn icon(name: &str, c: u32) -> gpui::Svg {
-    svg()
-        .path(format!("icons/{name}.svg"))
-        .size(px(15.))
-        .text_color(rgb(c))
+fn rule() -> Div {
+    div()
         .flex_none()
+        .w(px(1.))
+        .h(px(16.))
+        .bg(rgb(EDGE))
+        .mx(px(5.))
+}
+pub(crate) fn keycap(label: impl Into<SharedString>) -> Div {
+    row()
+        .justify_center()
+        .flex_none()
+        .text_size(px(11.))
+        .px(px(5.))
+        .h(px(19.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(0x394152))
+        .text_color(rgb(MUTED))
+        .child(label.into())
+}
+fn file_mark(p: &str) -> Div {
+    let (name, c) = if ember(p) {
+        return row()
+            .size(px(16.))
+            .justify_center()
+            .flex_none()
+            .child(logo(16.));
+    } else if asm(p) {
+        ("symbol-operator", GREEN)
+    } else if p.ends_with(".ts") {
+        return row()
+            .size(px(16.))
+            .flex_none()
+            .justify_center()
+            .text_size(px(10.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(0x6fb7ff))
+            .child("TS");
+    } else if p.ends_with("board.toml") {
+        ("circuit-board", 0xc5a3ff)
+    } else if p.ends_with(".lock") {
+        ("lock", MUTED)
+    } else if p.starts_with("docs:") {
+        ("book", 0x91bfff)
+    } else {
+        ("settings-gear", 0xe3c38c)
+    };
+    glyph(name, 16., c)
+}
+fn content_size(w: &Window) -> (f32, f32) {
+    let p = gpui_component::window_paddings(w);
+    let size = w.viewport_size();
+    (
+        f32::from(size.width - p.left - p.right),
+        f32::from(size.height - p.top - p.bottom),
+    )
 }
 impl Ide {
+    fn pane_widths(&self, w: &Window) -> (f32, f32) {
+        let mut files = if self.explorer {
+            self.explorer_width
+        } else {
+            0.
+        };
+        let mut cpu = if self.inspector { self.cpu_width } else { 0. };
+        let budget = (content_size(w).0 - RAIL - 6. - 410.).max(0.);
+        if files + cpu > budget {
+            if self.explorer {
+                files = files.min((budget - cpu).max(182.));
+            }
+            if self.inspector {
+                cpu = cpu.min((budget - files).max(240.));
+            }
+        }
+        (files, cpu)
+    }
+    pub(crate) fn center_width(&self, w: &Window) -> f32 {
+        let (files, cpu) = self.pane_widths(w);
+        let mut width = content_size(w).0 - RAIL;
+        if self.explorer {
+            width -= files + 3.;
+        }
+        if self.inspector {
+            width -= cpu + 3.;
+        }
+        width.max(0.)
+    }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = &event.keystroke;
         let cmd = key.modifiers.platform || key.modifiers.control;
@@ -125,7 +309,7 @@ impl Ide {
                 "b" if cmd && shift => Action::Build,
                 "b" if cmd => Action::ToggleExplorer,
                 "j" if cmd => Action::Panel(if self.panel == Panel::Hidden {
-                    Panel::Output
+                    self.previous_panel
                 } else {
                     self.panel
                 }),
@@ -136,212 +320,6 @@ impl Ide {
         cx.stop_propagation();
         w.prevent_default();
         cx.notify();
-    }
-    fn toolbar(&self, cx: &mut Cx) -> Stateful<Div> {
-        let running = self.frame.as_ref().is_some_and(|f| f.running);
-        let mut bar = row()
-            .id("toolbar")
-            .flex_none()
-            .h(px(45.))
-            .bg(rgb(BASE))
-            .border_b_1()
-            .border_color(rgb(EDGE))
-            .px_2()
-            .gap_1()
-            .overflow_x_scroll()
-            .child(
-                row()
-                    .px_2()
-                    .gap_2()
-                    .child(icon("flame", ORANGE))
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Ember"),
-            )
-            .child(action("Files", Action::ToggleExplorer, cx))
-            .child(
-                action("Commands   F1", Action::Ask(Prompt::Commands), cx)
-                    .bg(rgb(BG))
-                    .text_color(rgb(MUTED)),
-            )
-            .child(action("Build", Action::Build, cx))
-            .child(action("Test", Action::Tests, cx))
-            .child(if running {
-                action("Pause", Action::Pause, cx).bg(rgb(0x70532a))
-            } else {
-                action("Run   F5", Action::Run, cx)
-                    .bg(rgb(0x185c50))
-                    .text_color(rgb(0xd6fff3))
-            })
-            .child(action("Debug", Action::Debug, cx));
-        if self.frame.is_some() {
-            bar = bar
-                .child(action("Over", Action::Step(Step::Over), cx))
-                .child(action("Into", Action::Step(Step::Into), cx))
-                .child(action("Out", Action::Step(Step::Out), cx))
-                .child(action("1 op", Action::Step(Step::Instruction), cx))
-                .child(action("Stop", Action::Stop, cx).text_color(rgb(RED)));
-        }
-        bar.child(div().flex_1())
-            .child(action("Value", Action::Value, cx))
-            .child(action("Hardware", Action::Panel(Panel::Board), cx))
-            .child(action("CPU", Action::ToggleInspector, cx))
-            .child(
-                action("Share", Action::Panel(Panel::Share), cx)
-                    .when(self.session.is_some(), |b| b.text_color(rgb(GREEN))),
-            )
-            .child(action("Ask", Action::Chat, cx).text_color(rgb(GREEN)))
-    }
-    fn explorer(&self, cx: &mut Cx) -> Div {
-        let mut tree = col()
-            .id("tree")
-            .size_full()
-            .overflow_y_scroll()
-            .px_1()
-            .py_1();
-        let mut dirs = BTreeSet::new();
-        for p in self
-            .project
-            .files
-            .keys()
-            .chain(self.references.keys().filter(|p| !p.starts_with("docs:")))
-        {
-            let mut prefix = String::new();
-            let mut parts = p.split('/').filter(|s| !s.is_empty()).peekable();
-            let mut depth = 0.;
-            while let Some(part) = parts.next() {
-                let folder = parts.peek().is_some();
-                prefix.push_str(part);
-                prefix.push('/');
-                let id = prefix.clone();
-                let closed = self.collapsed.contains(&id);
-                if folder && dirs.insert(id.clone()) {
-                    let name = if part == "std:" {
-                        format!("ember-std  ·  {}", project::REV.get(..8).unwrap_or(""))
-                    } else {
-                        part.to_owned()
-                    };
-                    tree = tree.child(
-                        row()
-                            .id(format!("dir-{id}"))
-                            .gap_1()
-                            .pl(px(7. + depth))
-                            .h(px(25.))
-                            .flex_none()
-                            .cursor_pointer()
-                            .child(icon(
-                                if closed {
-                                    "chevron-right"
-                                } else {
-                                    "chevron-down"
-                                },
-                                MUTED,
-                            ))
-                            .child(name)
-                            .hover(|b| b.bg(rgb(ACTIVE)))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if !s.collapsed.remove(&id) {
-                                    s.collapsed.insert(id.clone());
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-                if closed {
-                    break;
-                }
-                if !folder {
-                    let c = if ember(p) {
-                        ORANGE
-                    } else if asm(p) {
-                        GREEN
-                    } else if p.ends_with(".ts") {
-                        0x87bfff
-                    } else {
-                        MUTED
-                    };
-                    let path = p.clone();
-                    tree = tree.child(
-                        row()
-                            .id(format!("file-{p}"))
-                            .gap_2()
-                            .pl(px(9. + depth))
-                            .pr_2()
-                            .h(px(26.))
-                            .flex_none()
-                            .cursor_pointer()
-                            .rounded_md()
-                            .when(self.project.active == *p, |b| b.bg(rgb(ACTIVE)))
-                            .child(icon(
-                                if ember(p) {
-                                    "flame"
-                                } else if asm(p) {
-                                    "braces"
-                                } else if p.ends_with(".ts") {
-                                    "file-code"
-                                } else {
-                                    "settings"
-                                },
-                                c,
-                            ))
-                            .child(div().flex_1().truncate().child(part.to_owned()))
-                            .when(self.project.dirty(p), |b| {
-                                b.child(div().text_color(rgb(ORANGE)).child("●"))
-                            })
-                            .hover(|b| b.bg(rgb(0x263443)))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.act(Action::Open(path.clone()), w, cx)
-                            })),
-                    );
-                }
-                depth += 13.;
-            }
-        }
-        col()
-            .w(px(self.explorer_width))
-            .h_full()
-            .bg(rgb(BASE))
-            .flex_none()
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .child(
-                row()
-                    .px_1()
-                    .py_1()
-                    .child(title("EXPLORER"))
-                    .child(div().flex_1())
-                    .child(action("+", Action::Ask(Prompt::New), cx))
-                    .child(action("Find", Action::Ask(Prompt::Search), cx)),
-            )
-            .child(
-                button("project", self.project.name.clone(), cx, |s, w, cx| {
-                    s.ask(Prompt::Workspace, "", w, cx)
-                })
-                .mx_1()
-                .bg(rgb(BG))
-                .text_color(rgb(GREEN))
-                .truncate(),
-            )
-            .child(
-                row()
-                    .px_1()
-                    .py_1()
-                    .child(action("Folder", Action::Folder, cx))
-                    .child(action("Import", Action::Import, cx))
-                    .child(action("ZIP", Action::Zip, cx))
-                    .child(action("Save", Action::Save, cx)),
-            )
-            .child(div().flex_1().min_h_0().child(tree))
-            .child(
-                row()
-                    .border_t_1()
-                    .border_color(rgb(EDGE))
-                    .h(px(35.))
-                    .flex_none()
-                    .child(action("Rename", Action::Ask(Prompt::Rename), cx))
-                    .child(action("Delete", Action::Delete, cx))
-                    .child(action("Export", Action::Export, cx)),
-            )
     }
     fn source(&self, path: &str, ed: &Entity<EditorState>, cx: &mut Cx) -> Div {
         let view = ed.clone();
@@ -391,142 +369,354 @@ impl Ide {
                     .size_full(),
             )
     }
-    fn document(&self, cx: &mut Cx) -> Div {
+    fn document(&self, w: &Window, cx: &mut Cx) -> Div {
         let mut tabs = row()
             .id("tabs")
             .overflow_x_scroll()
-            .h(px(34.))
+            .track_scroll(&self.tab_scroll)
+            .h(px(36.))
             .flex_none()
-            .bg(rgb(BASE))
+            .bg(rgb(SIDE))
             .border_b_1()
             .border_color(rgb(EDGE));
         for p in &self.project.tabs {
             let path = p.clone();
-            let title = format!(
-                "{}{}",
-                p.rsplit('/').next().unwrap_or(p),
-                if self.project.dirty(p) { "  •" } else { "" }
-            );
-            tabs = tabs.child(
-                row()
-                    .flex_none()
-                    .h_full()
-                    .pr_1()
-                    .border_r_1()
-                    .border_color(rgb(EDGE))
-                    .when(*p == self.project.active, |b| {
-                        b.bg(rgb(BG)).border_t_2().border_color(rgb(ORANGE))
-                    })
-                    .child(button(format!("tab-{p}"), title, cx, move |s, w, cx| {
-                        s.open(&path, None, w, cx)
-                    }))
-                    .child(
-                        button(format!("close-{p}"), "×", cx, {
-                            let path = p.clone();
-                            move |s, w, cx| s.close_tab(&path, w, cx)
-                        })
-                        .text_color(rgb(MUTED)),
-                    ),
-            );
+            let active = p == &self.project.active;
+            let name = p.rsplit('/').next().unwrap_or(p).to_owned();
+            let dirty = self.project.dirty(p);
+            let close = hit(format!("close-{p}"), cx, {
+                let path = p.clone();
+                move |s, w, cx| s.close_tab(&path, w, cx)
+            })
+            .size(px(19.))
+            .justify_center()
+            .rounded(px(4.))
+            .hover(|b| b.bg(rgb(ACTIVE)))
+            .tooltip(tip("Close tab"))
+            .child(glyph("close", 13., if active { TEXT } else { FAINT }));
+            let tab = hit(format!("tab-{p}"), cx, move |s, w, cx| {
+                s.open(&path, None, w, cx)
+            })
+            .relative()
+            .gap(px(8.))
+            .h_full()
+            .pl(px(13.))
+            .pr(px(8.))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .tooltip(tip(p.clone()))
+            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .when(active, |b| {
+                b.bg(rgb(BG)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .h(px(2.))
+                        .bg(rgb(ORANGE)),
+                )
+            })
+            .when(!active, |b| {
+                b.hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+            })
+            .child(file_mark(p))
+            .child(div().max_w(px(200.)).truncate().child(name))
+            .when(dirty, |b| {
+                b.child(div().size(px(6.)).rounded_full().bg(rgb(ORANGE)))
+            })
+            .child(close);
+            tabs = tabs.child(tab);
         }
+        let compact = self.center_width(w) < 530.;
         let bar = row()
-            .id("entry-bar")
-            .overflow_x_scroll()
             .gap_1()
             .flex_none()
             .px_2()
-            .h(px(33.))
+            .h(px(31.))
+            .text_size(px(12.))
             .text_color(rgb(MUTED))
             .child(
-                button(
-                    "entry",
-                    format!("Entry   {}", self.project.entry),
-                    cx,
-                    |s, w, cx| s.ask(Prompt::Entry, "", w, cx),
-                )
-                .text_color(rgb(TEXT))
-                .max_w(px(245.))
-                .truncate(),
+                hit("entry", cx, |s, w, cx| s.ask(Prompt::Entry, "", w, cx))
+                    .gap(px(7.))
+                    .px(px(6.))
+                    .h(px(24.))
+                    .rounded(px(4.))
+                    .tooltip(tip("Choose build entry"))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .child(glyph("play-circle", 14., GREEN))
+                    .child("Entry")
+                    .child(
+                        div()
+                            .max_w(px(if compact { 100. } else { 215. }))
+                            .truncate()
+                            .text_color(rgb(TEXT))
+                            .child(self.project.entry.clone()),
+                    )
+                    .child(glyph("chevron-down", 12., MUTED)),
             )
             .child(div().flex_1())
-            .child(action("Docs", Action::Docs, cx))
+            .child(shortcut(
+                "docs",
+                "book",
+                "Look up documentation",
+                Action::Docs,
+                cx,
+            ))
+            .child(rule())
             .child(
-                action("Live ASM", Action::Split, cx)
-                    .when(self.live, |b| b.text_color(rgb(GREEN)).bg(rgb(ACTIVE))),
+                hit("live", cx, |s, w, cx| s.act(Action::Split, w, cx))
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(7.))
+                    .rounded(px(4.))
+                    .tooltip(tip("Toggle live assembly"))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .when(self.live, |b| b.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
+                    .child(glyph(
+                        "split-horizontal",
+                        14.,
+                        if self.live { GREEN } else { MUTED },
+                    ))
+                    .child("Live ASM"),
             )
             .when(self.live, |b| {
-                b.child(action("Edit copy", Action::CopyAssembly, cx))
+                b.child(shortcut(
+                    "edit-copy",
+                    "copy",
+                    "Edit a copy of generated assembly",
+                    Action::CopyAssembly,
+                    cx,
+                ))
             });
-        let content = if let Some(ed) = self.current() {
-            self.source(&self.project.active, ed, cx)
+        if let Some(ed) = self.current() {
+            col().flex_1().min_h_0().child(tabs).child(bar).child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.source(&self.project.active, ed, cx))
+                    .when(self.live, |b| {
+                        b.child(
+                            self.source(LISTING, &self.listing, cx)
+                                .border_l_1()
+                                .border_color(rgb(EDGE)),
+                        )
+                    }),
+            )
         } else {
             col()
                 .flex_1()
+                .min_h_0()
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .child(div().text_size(px(24.)).child("Ember"))
-                .child(action("Open folder", Action::Folder, cx))
-                .child(action("New file", Action::Ask(Prompt::New), cx))
-                .child(action("Quick open", Action::Ask(Prompt::Open), cx))
-        };
-        col().flex_1().min_h_0().child(tabs).child(bar).child(
-            row()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(content)
-                .when(self.live, |b| {
-                    b.child(
-                        self.source(LISTING, &self.listing, cx)
-                            .border_l_1()
-                            .border_color(rgb(EDGE)),
-                    )
-                }),
+                .gap_2()
+                .child(
+                    row().gap_2().mb_3().child(logo(31.)).child(
+                        div()
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Ember"),
+                    ),
+                )
+                .child(command(
+                    "open-folder",
+                    "folder-opened",
+                    "Open folder",
+                    cx,
+                    |s, w, cx| s.act(Action::Folder, w, cx),
+                ))
+                .child(command(
+                    "new-file",
+                    "new-file",
+                    "New file",
+                    cx,
+                    |s, w, cx| s.ask(Prompt::New, "", w, cx),
+                ))
+                .child(command(
+                    "find-file",
+                    "search",
+                    "Quick open",
+                    cx,
+                    |s, w, cx| s.ask(Prompt::Open, "", w, cx),
+                ))
+        }
+    }
+    fn output_panel(&self, cx: &mut Cx) -> Div {
+        let mut body = col().gap(px(5.)).px_3().py_2().text_size(px(12.));
+        if let Some(o) = &self.output {
+            let failed = o.build.error.is_some();
+            let mut line = row()
+                .gap_2()
+                .h(px(24.))
+                .child(glyph(
+                    if failed { "error" } else { "check" },
+                    15.,
+                    if failed { RED } else { GREEN },
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(if failed { "Build failed" } else { "Built" }),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .child(o.entry.clone()),
+                );
+            if let Some(program) = &o.build.program {
+                line = line.child(rule()).child(
+                    div()
+                        .flex_none()
+                        .font_family(MONO)
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} bytes", program.words.len() * 4)),
+                );
+            }
+            body = body.child(line.child(div().flex_1()).child(if failed {
+                shortcut(
+                    "see-problems",
+                    "warning",
+                    "Show problems",
+                    Action::Panel(Panel::Problems),
+                    cx,
+                )
+            } else {
+                shortcut(
+                    "see-stages",
+                    "layers",
+                    "Inspect compiler stages",
+                    Action::Panel(Panel::Build),
+                    cx,
+                )
+            }));
+        } else if self.logs.is_empty() {
+            body = body.child(
+                row()
+                    .gap_2()
+                    .text_color(rgb(MUTED))
+                    .child(glyph("output", 15., MUTED))
+                    .child("Waiting for build output"),
+            );
+        }
+        body.children(
+            self.logs
+                .iter()
+                .map(|l| div().pl(px(23.)).font_family(MONO).child(l.clone())),
         )
     }
     fn bottom(&self, w: &Window, cx: &mut Cx) -> Div {
+        let width = self.center_width(w);
+        let special = matches!(self.panel, Panel::Chat | Panel::Share);
+        let wide = width > 765.;
+        let compact = width < 590.;
         let mut tabs = row()
             .id("panel-tabs")
             .overflow_x_scroll()
-            .h(px(33.))
+            .h(px(34.))
             .flex_none()
-            .gap_1()
             .px_1()
+            .bg(rgb(SIDE))
             .text_size(px(12.))
-            .border_t_1()
-            .border_color(rgb(EDGE));
-        for (label, p) in [
-            ("Output", Panel::Output),
-            ("Problems", Panel::Problems),
-            ("Memory", Panel::Memory),
-            ("Stack", Panel::Stack),
-            ("Devices", Panel::Devices),
-            ("Board", Panel::Board),
-            ("Stages", Panel::Build),
-            ("Share", Panel::Share),
-            ("Chat", Panel::Chat),
-        ] {
-            let n = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
-            let text = if p == Panel::Problems && n > 0 {
-                format!("{label}  {n}")
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .when(self.panel == Panel::Hidden, |b| b.border_t_1());
+        let n = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
+        if special {
+            let (icon, label) = if self.panel == Panel::Chat {
+                ("comment-discussion", "Chat")
             } else {
-                label.into()
+                ("organization", "Share workspace")
             };
-            tabs = tabs.child(
-                button(format!("panel-{label}"), text, cx, move |s, w, cx| {
-                    s.act(Action::Panel(p), w, cx)
-                })
-                .text_color(rgb(if p == Panel::Problems && n > 0 {
+            tabs = tabs
+                .child(shortcut(
+                    "back-to-output",
+                    "arrow-left",
+                    "Back to output",
+                    Action::Panel(Panel::Output),
+                    cx,
+                ))
+                .child(rule())
+                .child(
+                    row()
+                        .pl_1()
+                        .gap_2()
+                        .child(glyph(icon, 15., ORANGE))
+                        .child(label),
+                );
+        } else {
+            for (label, icon, p) in [
+                ("Output", "output", Panel::Output),
+                ("Problems", "warning", Panel::Problems),
+                ("Memory", "server", Panel::Memory),
+                ("Stack", "debug-stackframe", Panel::Stack),
+                ("Devices", "pulse", Panel::Devices),
+                ("Board", "circuit-board", Panel::Board),
+                ("Stages", "layers", Panel::Build),
+            ] {
+                let active = self.panel == p;
+                let warn = p == Panel::Problems && n > 0;
+                let color = if warn {
                     RED
-                } else if self.panel == p {
-                    GREEN
+                } else if active {
+                    TEXT
                 } else {
                     MUTED
-                }))
-                .when(self.panel == p, |b| b.bg(rgb(ACTIVE))),
-            );
+                };
+                let tab = hit(format!("panel-{label}"), cx, move |s, w, cx| {
+                    s.act(Action::Panel(p), w, cx)
+                })
+                .relative()
+                .h_full()
+                .px(px(if compact { 8. } else { 10. }))
+                .gap(px(6.))
+                .text_color(rgb(color))
+                .hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                .tooltip(tip(label))
+                .when(active, |b| {
+                    b.child(
+                        div()
+                            .absolute()
+                            .left(px(5.))
+                            .right(px(5.))
+                            .bottom_0()
+                            .h(px(2.))
+                            .bg(rgb(ORANGE)),
+                    )
+                })
+                .when(wide || compact, |b| {
+                    b.child(glyph(icon, 15., if active { ORANGE } else { color }))
+                })
+                .when(!compact || active, |b| b.child(label))
+                .when(warn && width > 460., |b| {
+                    b.child(
+                        div()
+                            .px_1()
+                            .rounded(px(3.))
+                            .bg(rgb(0x46292f))
+                            .child(n.to_string()),
+                    )
+                });
+                tabs = tabs.child(tab);
+            }
         }
+        tabs = tabs
+            .child(div().flex_1())
+            .when(self.panel == Panel::Output && !self.logs.is_empty(), |b| {
+                b.child(tool("clear", "clear-all", "Clear log", cx, |s, _, _| {
+                    s.logs.clear()
+                }))
+            })
+            .when(self.panel != Panel::Hidden, |b| {
+                b.child(shortcut(
+                    "close-panel",
+                    "close",
+                    "Close panel",
+                    Action::Panel(self.panel),
+                    cx,
+                ))
+            });
         let mut panel = col()
             .bg(rgb(BASE))
             .flex_none()
@@ -535,21 +725,22 @@ impl Ide {
             })
             .child(tabs);
         if self.panel != Panel::Hidden {
-            let body=match self.panel{
-                Panel::Share=>self.share_panel(cx),Panel::Chat=>self.chat_panel(cx),
-                Panel::Devices=>self.devices(cx),Panel::Board=>self.board(cx),
-                Panel::Memory|Panel::Stack=>self.memory_panel(cx),Panel::Build=>self.stages(cx),
-                Panel::Problems=>self.problems(cx),
-                _=>col().gap_2().px_3().py_2().font_family(MONO).text_size(px(12.))
-                    .when(self.logs.is_empty(),|b|b.child(div().text_color(rgb(MUTED)).child("F5  Run      F9  Breakpoint      F10  Step over      F11  Step into      F12  Definition      F1  Commands")))
-                    .children(self.logs.iter().map(|l|div().child(l.clone()))),
+            let body = match self.panel {
+                Panel::Share => self.share_panel(cx),
+                Panel::Chat => self.chat_panel(cx),
+                Panel::Devices => self.devices(w, cx),
+                Panel::Board => self.board(w, cx),
+                Panel::Memory | Panel::Stack => self.memory_panel(cx),
+                Panel::Build => self.stages(cx),
+                Panel::Problems => self.problems(cx),
+                _ => self.output_panel(cx),
             };
             let frac = match self.panel {
                 Panel::Chat | Panel::Devices | Panel::Board => 0.43,
-                Panel::Output | Panel::Problems => 0.18,
+                Panel::Output | Panel::Problems => 0.16,
                 _ => 0.32,
             };
-            let height = f32::from(w.viewport_size().height);
+            let height = content_size(w).1;
             let panel_h = self
                 .panel_height
                 .unwrap_or(height * frac)
@@ -564,69 +755,66 @@ impl Ide {
         }
         panel
     }
-    fn palette(&self, p: Prompt, cx: &mut Cx) -> Div {
-        let choices = self.choices(cx);
-        let mut popup = col()
-            .w(px(570.))
-            .bg(rgb(BASE))
-            .border_1()
-            .border_color(rgb(EDGE))
-            .rounded_lg()
-            .shadow_lg()
-            .p_2()
-            .gap_1()
-            .child(
-                row()
-                    .justify_between()
-                    .child(title(p.title()))
-                    .child(button("cancel", "Esc", cx, |s, w, cx| s.dismiss(w, cx))),
-            )
-            .child(Input::new(&self.query));
-        if !p.list() {
-            popup = popup.child(
-                button("submit", "Confirm", cx, |s, w, cx| s.submit(w, cx)).text_color(rgb(GREEN)),
-            );
-        } else {
-            let start = self.choice.saturating_sub(7);
-            for (i, (text, a)) in choices.into_iter().enumerate().skip(start).take(10) {
-                popup = popup.child(
-                    button(format!("choice-{i}"), text, cx, move |s, w, cx| {
-                        s.dismiss(w, cx);
-                        s.act(a.clone(), w, cx);
-                    })
-                    .truncate()
-                    .when(i == self.choice, |b| {
-                        b.bg(rgb(ACTIVE)).text_color(rgb(GREEN))
-                    }),
-                );
-            }
-        }
-        col()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .items_center()
-            .pt(px(65.))
-            .bg(rgba(0x00000066))
-            .child(popup)
-    }
 }
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.panel != Panel::Hidden {
+            self.previous_panel = self.panel;
+        }
+        // Preserve the requested split sizes across resizes. Leave enough space
+        // for the editor and the compact panel controls at minimum window width.
+        let (explorer_width, cpu_width) = self.pane_widths(w);
+        let errors = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
+        let status_color = if errors > 0 {
+            RED
+        } else if self.busy {
+            ORANGE
+        } else {
+            GREEN
+        };
+        let path = &self.project.active;
+        let kind = if ember(path) {
+            "Ember"
+        } else if asm(path) {
+            "EmberASM"
+        } else if path.ends_with(".ts") {
+            "TypeScript"
+        } else if path.ends_with(".toml") {
+            "TOML"
+        } else if path.starts_with("docs:") {
+            "Markdown"
+        } else {
+            "Text"
+        };
         let foot = row()
-            .h(px(26.))
-            .gap_2()
+            .h(px(25.))
+            .gap(px(6.))
             .px_2()
+            .bg(rgb(BAR))
             .flex_none()
             .border_t_1()
             .border_color(rgb(EDGE))
             .text_size(px(12.))
             .text_color(rgb(MUTED))
             .child(
+                hit("diagnostics", cx, |s, w, cx| {
+                    s.act(Action::Panel(Panel::Problems), w, cx)
+                })
+                .tooltip(tip("Problems"))
+                .h_full()
+                .px_1()
+                .gap_1()
+                .hover(|b| b.bg(rgb(ACTIVE)))
+                .child(glyph("error", 13., if errors > 0 { RED } else { MUTED }))
+                .child(errors.to_string()),
+            )
+            .child(rule())
+            .child(div().size(px(6.)).rounded_full().bg(rgb(status_color)))
+            .child(
                 div()
                     .flex_1()
                     .truncate()
-                    .text_color(rgb(GREEN))
+                    .text_color(rgb(0xb6c2d4))
                     .child(self.status.clone()),
             )
             .when(self.pacman_command.is_some(), |b| {
@@ -648,19 +836,26 @@ impl Render for Ide {
                         .text_color(rgb(ORANGE)),
                 )
             })
-            .child(
-                div()
-                    .max_w(px(320.))
-                    .truncate()
-                    .child(self.project.active.clone()),
-            )
-            .child(button(
-                "line",
-                format!("Ln {}", self.source_line),
-                cx,
-                |s, w, cx| s.ask(Prompt::Line, "", w, cx),
-            ))
-            .child(action("Manual", Action::Help, cx));
+            .when(!path.is_empty(), |b| {
+                b.child(div().max_w(px(275.)).truncate().child(path.clone()))
+                    .child(rule())
+                    .child(
+                        button(
+                            "line",
+                            format!(
+                                "Ln {}, Col {}",
+                                self.source_line.max(1),
+                                self.source_col.max(1)
+                            ),
+                            cx,
+                            |s, w, cx| s.ask(Prompt::Line, "", w, cx),
+                        )
+                        .h_full()
+                        .tooltip(tip("Go to line")),
+                    )
+                    .child(rule())
+                    .child(row().gap_1().px_1().child(file_mark(path)).child(kind))
+            });
         menus::handlers(col(), cx)
             .size_full()
             .bg(rgb(BG))
@@ -672,20 +867,19 @@ impl Render for Ide {
                     s.dragging = None;
                     return;
                 }
-                let width = f32::from(w.viewport_size().width);
-                let height = f32::from(w.viewport_size().height);
+                let (width, height) = content_size(w);
+                let pad = gpui_component::window_paddings(w);
+                let x = f32::from(e.position.x - pad.left);
+                let y = f32::from(e.position.y - pad.top);
                 match s.dragging {
                     Some(Divider::Files) => {
                         s.explorer_width =
-                            f32::from(e.position.x).clamp(182., (width * 0.34).max(182.).min(450.))
+                            (x - RAIL).clamp(182., (width * 0.34).max(182.).min(450.))
                     }
                     Some(Divider::Cpu) => {
-                        s.cpu_width = (width - f32::from(e.position.x))
-                            .clamp(268., (width * 0.38).max(268.).min(480.))
+                        s.cpu_width = (width - x).clamp(240., (width * 0.38).max(240.).min(480.))
                     }
-                    Some(Divider::Panel) => {
-                        s.panel_height = Some(height - f32::from(e.position.y) - 63.)
-                    }
+                    Some(Divider::Panel) => s.panel_height = Some(height - y - 62.),
                     None => return,
                 }
                 cx.notify();
@@ -702,14 +896,15 @@ impl Render for Ide {
                     w.prevent_default();
                 }
             }))
-            .child(self.toolbar(cx))
+            .child(self.toolbar(w, cx))
             .child(
                 row()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .child(self.rail(cx))
                     .when(self.explorer, |b| {
-                        b.child(self.explorer(cx))
+                        b.child(self.explorer(cx).w(px(explorer_width)))
                             .child(divider(Divider::Files, cx))
                     })
                     .child(
@@ -717,11 +912,12 @@ impl Render for Ide {
                             .h_full()
                             .flex_1()
                             .min_w_0()
-                            .child(self.document(cx))
+                            .child(self.document(w, cx))
                             .child(self.bottom(w, cx)),
                     )
                     .when(self.inspector, |b| {
-                        b.child(divider(Divider::Cpu, cx)).child(self.cpu(cx))
+                        b.child(divider(Divider::Cpu, cx))
+                            .child(self.cpu(cx).w(px(cpu_width)))
                     }),
             )
             .child(foot)
@@ -739,16 +935,27 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
     div()
         .id(("divider", which as usize))
         .flex_none()
-        .bg(rgb(EDGE))
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .bg(rgb(EDGE))
+                .when(matches!(which, Divider::Panel), |b| {
+                    b.top(px(1.)).w_full().h(px(1.))
+                })
+                .when(!matches!(which, Divider::Panel), |b| {
+                    b.left(px(1.)).h_full().w(px(1.))
+                }),
+        )
         .when(matches!(which, Divider::Panel), |b| {
-            b.w_full().h(px(4.)).cursor(gpui::CursorStyle::ResizeUpDown)
+            b.w_full().h(px(3.)).cursor(gpui::CursorStyle::ResizeUpDown)
         })
         .when(!matches!(which, Divider::Panel), |b| {
             b.h_full()
-                .w(px(4.))
+                .w(px(3.))
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
         })
-        .hover(|d| d.bg(rgb(GREEN)))
+        .hover(|d| d.bg(rgb(ORANGE)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, _, _, cx| {

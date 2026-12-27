@@ -26,7 +26,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, PathPromptOptions,
     PromptLevel, RenderImage, SharedString, Stateful, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, rgba, size, svg,
+    prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -58,7 +58,9 @@ const MANUAL_TEXT: &str = concat!(
     "\n",
     include_str!("../../docs/hardware.md"),
     "\n",
-    include_str!("../../docs/interop.md")
+    include_str!("../../docs/interop.md"),
+    "\n\nIcons by Microsoft, VS Code Codicons (https://github.com/microsoft/vscode-codicons), used unmodified under CC BY 4.0.\n",
+    include_str!("../../node_modules/@vscode/codicons/LICENSE")
 );
 const SDK: &str = "docs://sdk.ts";
 
@@ -83,6 +85,7 @@ struct Ide {
     listing: Entity<EditorState>,
     live: bool,
     source_line: usize,
+    source_col: usize,
     asm_line: usize,
     engine: Engine,
     output: Option<Arc<Output>>,
@@ -92,6 +95,10 @@ struct Ide {
     status: String,
     logs: VecDeque<String>,
     panel: Panel,
+    file_tree: ui::FileTree,
+    tab_scroll: gpui::ScrollHandle,
+    previous_panel: Panel,
+    hardware_ui: devices::HardwareUi,
     explorer: bool,
     inspector: bool,
     expanded: BTreeMap<String, usize>,
@@ -172,6 +179,7 @@ impl Ide {
             listing,
             live: false,
             source_line: 0,
+            source_col: 0,
             asm_line: 0,
             engine: Engine::new(),
             output: None,
@@ -181,10 +189,14 @@ impl Ide {
             status,
             logs: VecDeque::new(),
             panel: Panel::Output,
+            file_tree: Default::default(),
+            tab_scroll: gpui::ScrollHandle::new(),
+            previous_panel: Panel::Output,
+            hardware_ui: Default::default(),
             explorer: true,
             inspector: true,
             expanded: BTreeMap::new(),
-            collapsed: BTreeSet::new(),
+            collapsed: BTreeSet::from(["std:/".to_owned()]),
             call: 0,
             memory: 0,
             unit: 4,
@@ -217,8 +229,8 @@ impl Ide {
             busy: false,
             drawing: false,
             dragging: None,
-            explorer_width: 215.,
-            cpu_width: 268.,
+            explorer_width: 216.,
+            cpu_width: 266.,
             panel_height: None,
         };
         s.initialize(w, cx);
@@ -287,7 +299,8 @@ impl Ide {
         self.chat = chat::Chat::new(w, cx);
         self.logs.clear();
         self.expanded.clear();
-        self.collapsed.clear();
+        self.file_tree = Default::default();
+        self.collapsed = BTreeSet::from(["std:/".to_owned()]);
         self.call = 0;
         self.memory = 0;
         self.status = "Ready".into();
@@ -297,6 +310,7 @@ impl Ide {
         self.persist = None;
         self.busy = false;
         self.panel = Panel::Output;
+        self.hardware_ui = Default::default();
         self.initialize(w, cx);
     }
     fn log(&mut self, msg: impl Into<String>) {
@@ -375,6 +389,10 @@ impl Ide {
                 self.invalidate(w, cx);
                 self.pending = Some(Instant::now());
             }
+            if let Some(i) = self.project.tabs.iter().position(|tab| tab == &name) {
+                self.tab_scroll.scroll_to_item(i);
+            }
+            self.file_tree.reveal(&name, &mut self.collapsed);
             self.project.active = name;
             self.source_line = 0;
             w.set_window_title(&format!("{}   ·   {}   ·   Ember", path, self.project.name));
@@ -675,7 +693,13 @@ impl Ide {
         }
         if let Some(ed) = self.current() {
             let editor = ed.read(cx);
-            let line = editor.cursor_position().line as usize + 1;
+            let cursor = editor.cursor_position();
+            let line = cursor.line as usize + 1;
+            let column = cursor.character as usize + 1;
+            if self.source_col != column {
+                self.source_col = column;
+                cx.notify();
+            }
             let asm_line = if self.live {
                 self.listing.read(cx).cursor_position().line as usize + 1
             } else {
@@ -746,8 +770,27 @@ fn main() {
             #[cfg(target_os = "linux")]
             cx.set_app_identity("us.clung.ember.ide", "Ember");
             gpui_kit::init(cx);
+            cx.text_system()
+                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+                    "../../node_modules/@vscode/codicons/dist/codicon.ttf"
+                ))])
+                .expect("Embedded icon font");
             menus::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
+                style.editor_background = Some(rgb(ui::BG).into());
+                style.editor_gutter_background = Some(rgb(ui::BG).into());
+                style.editor_foreground = Some(rgb(ui::TEXT).into());
+                style.editor_active_line = Some(rgb(0x1b2230).into());
+                style.editor_line_number = Some(rgb(0x73809a).into());
+                style.editor_active_line_number = Some(rgb(0xcdd7e9).into());
+                theme.colors.background = rgb(ui::BG).into();
+                theme.colors.foreground = rgb(ui::TEXT).into();
+                theme.colors.border = rgb(ui::EDGE).into();
+                theme.colors.title_bar = rgb(0x101319).into();
+                theme.colors.title_bar_border = rgb(ui::EDGE).into();
+            });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -759,9 +802,21 @@ fn main() {
                 WindowOptions {
                     #[cfg(target_os = "linux")]
                     app_id: Some("us.clung.ember.ide".into()),
+                    #[cfg(target_os = "linux")]
+                    icon: image::load_from_memory(include_bytes!("../assets/ember-app.png"))
+                        .ok()
+                        .map(|i| Arc::new(i.to_rgba8())),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(950.), px(590.))),
-                    ..Default::default()
+                    titlebar: Some(gpui::TitlebarOptions {
+                        traffic_light_position: Some(gpui::point(px(12.), px(16.))),
+                        ..gpui_component::TitleBar::title_bar_options()
+                    }),
+                    #[cfg(target_os = "linux")]
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    #[cfg(target_os = "linux")]
+                    window_background: gpui::WindowBackgroundAppearance::Transparent,
+                    ..gpui_component::TitleBar::window_options()
                 },
                 cx,
                 |w, cx| cx.new(|cx| Ide::new(w, cx)),
@@ -800,6 +855,10 @@ fn editing_and_navigation(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");
     cx.read(|cx| assert_eq!(ide.read(cx).project.active, "second.mbr"));
+    cx.simulate_keystrokes("ctrl-j");
+    cx.read(|cx| assert!(ide.read(cx).panel == Panel::Hidden));
+    cx.simulate_keystrokes("ctrl-j");
+    cx.read(|cx| assert!(ide.read(cx).panel == Panel::Output));
     cx.simulate_input("// edited ");
     cx.read(|cx| assert!(ide.read(cx).project.files["second.mbr"].contains("// edited ")));
     for panel in [

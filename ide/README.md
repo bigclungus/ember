@@ -2,7 +2,9 @@
 
 Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Windows and x86-64 Linux. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
 
-For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. This branch is in development. Test downloaded builds on a copy of your project.
+For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. Test these early builds on a copy of your project.
+
+![Ember running the Starter project with the board memory map and CPU registers open](assets/workbench.png)
 
 ## Build from source
 
@@ -27,13 +29,16 @@ pnpm test
 
 Open the Starter workspace, choose **Devices**, and press F5. Expect the display to say “Hello, Ember!” and GPIO pin 0 to light. Open **Live ASM**, select a line in the factorial function and press F9. **Debug** loads the first instruction. F5 continues to the breakpoint. Inspect a call frame, expand locals, and click an address to follow it in Memory.
 
-The two GPUI integration tests exercise tab navigation, edits, breakpoints, loading and continuing the Starter program, inspecting populated device, memory and stack views, and stopping.
+Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the bottom panel and CPU inspector. On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
+
+The GPUI tests exercise tab navigation, edits, breakpoints, board configuration, starting and continuing the Starter program, populated device, memory and stack views, and stopping.
 
 Use Ctrl on Windows and Linux or Command on macOS.
 
 | Shortcut | Command |
 | --- | --- |
 | F1 | Search commands |
+| Ctrl+B, Ctrl+J | Toggle Explorer, toggle last panel |
 | Ctrl+P, Ctrl+Shift+F | Quick open, workspace search |
 | Ctrl+F, Ctrl+G | Find in file, go to line |
 | Ctrl+N, Ctrl+O | New file, open folder |
@@ -43,9 +48,9 @@ Use Ctrl on Windows and Linux or Command on macOS.
 | F5, Shift+F5 | Run, pause or resume, stop |
 | F9, F10, F11, Shift+F11 | Breakpoint, step over, step into, step out |
 
-**Folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. Use the operating system for local rename and delete, then reopen the folder. Named workspaces autosave in the per-user app data folder. Click the workspace name to switch.
+**Open local folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. Use the operating system for local rename and delete, then reopen the folder. Named workspaces autosave in the per-user app data folder. Click the arrow at the right of the workspace name to switch. The **…** menu in Explorer contains file and workspace actions.
 
-Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Import**, open the ZIP and **Fork** to save a named workspace. You can also extract it and open the folder directly. The program accepts a folder or ZIP as its first command line argument. Legacy browser storage stays in the browser.
+Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Open workspace ZIP** in Explorer’s **…** menu and **Fork** to save a named workspace. You can also extract it and open the folder directly. The program accepts a folder or ZIP as its first command line argument. Legacy browser storage stays in the browser.
 
 ## Runtime and compatibility
 
@@ -53,7 +58,7 @@ Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Im
 * **Hardware** edits board.toml and ordinary TypeScript files. Board form changes reserialize TOML, so use the text editor to retain comments. Configure settings and port maps with JSON objects. Oxc parses and transpiles TypeScript. It does not run a TypeScript type checker. Only imports from ./sdk or ./sdk.js resolve. QuickJS has a memory limit and interrupt deadline. Review untrusted code before running it. The VM runs inside Ember's process.
 * **Screens** use GPUI quads, monospace text and full-frame image buffers. The unchanged Text720 template uses a Rust rasterizer. Edits restore the custom QuickJS rendering path. The canvas adapter supports fillRect, clearRect, fillText, createImageData and full-frame putImageData. Other browser and DOM APIs are unavailable. Audio starts muted.
 * **Share** uses the existing encrypted HTTP relay, Yjs-compatible Yrs updates, participant navigation and local undo. The desktop client has no direct WebRTC transport. Peer positions highlight rows. Shared sessions require explicit builds. Guests can fork before leaving. Links grant edit access to every workspace file.
-* **Ask** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
+* **Chat** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
 * **Updates** check stable GitHub releases at launch. Confirm installation and reopen the app when ready. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
 
 Desktop-specific behavior and performance still need testing on physical machines, including Wayland desktops. For comparisons, use the same workspace, clock rate, build mode and visible device panel. Measure cold launch, steady idle and sustained simulation separately.

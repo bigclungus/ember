@@ -1,52 +1,94 @@
 use super::*;
-use crate::ui::{button, col, row};
+use crate::ui::{
+    ACTIVE, BASE, BG, EDGE, GREEN, MUTED, ORANGE, RED, TEXT, col, command, glyph, row, tip,
+};
 
 impl Ide {
     pub(crate) fn share_panel(&self, cx: &mut Cx) -> Div {
-        let mut controls = row().items_center().flex_wrap().gap_2().child(button(
-            "peer-name",
-            format!("Name   {}", self.name),
-            cx,
-            |s, w, cx| {
-                s.ask(Prompt::Name, &s.name.clone(), w, cx);
-            },
-        ));
-        if self.session.is_some() {
+        let live = self.session.is_some();
+        let name = row()
+            .id("peer-name")
+            .min_w_0()
+            .max_w(px(176.))
+            .px_2()
+            .h(px(26.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .gap_2()
+            .hover(|r| r.bg(rgb(ACTIVE)))
+            .child(glyph("account", 15., MUTED))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .child(glyph("edit", 13., MUTED))
+            .tooltip(tip("Change display name"))
+            .on_click(cx.listener(|s, _, w, cx| s.ask(Prompt::Name, &s.name.clone(), w, cx)));
+        let mut controls = row()
+            .flex_none()
+            .w_full()
+            .flex_wrap()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .bg(rgb(BASE))
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .child(name)
+            .child(div().flex_1());
+        if live {
             controls = controls
-                .child(button("share-copy", "Copy link", cx, |s, _, cx| {
-                    if let Some(session) = &s.session {
-                        cx.write_to_clipboard(ClipboardItem::new_string(session.link().to_owned()));
-                        s.status = "Invitation copied".into();
-                        cx.notify();
-                    }
-                }))
-                .child(button(
-                    "share-stop",
-                    if self.project.guest {
-                        "Leave"
-                    } else {
-                        "Stop sharing"
-                    },
+                .child(command(
+                    "share-copy",
+                    "copy",
+                    "Copy invite link",
                     cx,
                     |s, _, cx| {
-                        if let Some(session) = s.session.take() {
-                            session.stop();
+                        if let Some(session) = &s.session {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                session.link().to_owned(),
+                            ));
+                            s.status = "Invitation copied".into();
+                            cx.notify();
                         }
-                        s.peers.clear();
-                        s.marks(cx);
-                        s.share_status = if s.project.guest {
-                            "Left the session"
-                        } else {
-                            "Sharing stopped"
-                        }
-                        .into();
-                        cx.notify();
                     },
-                ));
+                ))
+                .child(
+                    command(
+                        "share-stop",
+                        if self.project.guest {
+                            "sign-out"
+                        } else {
+                            "debug-stop"
+                        },
+                        if self.project.guest {
+                            "Leave"
+                        } else {
+                            "Stop sharing"
+                        },
+                        cx,
+                        |s, _, cx| {
+                            if let Some(session) = s.session.take() {
+                                session.stop();
+                            }
+                            s.peers.clear();
+                            s.marks(cx);
+                            s.share_status = if s.project.guest {
+                                "Left the session"
+                            } else {
+                                "Sharing stopped"
+                            }
+                            .into();
+                            cx.notify();
+                        },
+                    )
+                    .text_color(rgb(RED)),
+                );
         } else {
             if !self.project.guest {
-                controls =
-                    controls.child(button("share-start", "Start sharing", cx, |s, _, cx| {
+                controls = controls.child(command(
+                    "share-start",
+                    "broadcast",
+                    "Start sharing",
+                    cx,
+                    |s, _, cx| {
                         match share::Session::host(&s.name, &s.project.files, &s.project.entry) {
                             Ok(session) => {
                                 s.session = Some(session);
@@ -56,56 +98,149 @@ impl Ide {
                             Err(error) => s.error(error),
                         }
                         cx.notify();
-                    }));
+                    },
+                ));
             }
-            controls = controls.child(button("share-join", "Join with link", cx, |s, w, cx| {
-                s.ask(Prompt::Join, "", w, cx)
-            }));
+            controls = controls.child(command(
+                "share-join",
+                "link",
+                "Join with link",
+                cx,
+                |s, w, cx| s.ask(Prompt::Join, "", w, cx),
+            ));
         }
         if self.project.guest && !self.project.files.is_empty() {
-            controls = controls.child(button("share-fork", "Fork to workspace", cx, |s, w, cx| {
-                s.ask(Prompt::Fork, "", w, cx)
-            }));
-        }
-        let mut body = col().gap_2().p_3().w_full()
-            .child(controls)
-            .child(div().text_color(rgb(0xa7b3c5)).child(
-                if self.project.guest {
-                    "Shared files stay in memory. Fork to keep a copy. Review shared TypeScript before running it."
-                } else {
-                    "Anyone with the link can edit every file, including unsaved changes. Local folders still require Save."
-                }
+            controls = controls.child(command(
+                "share-fork",
+                "repo-forked",
+                "Fork to workspace",
+                cx,
+                |s, w, cx| s.ask(Prompt::Fork, "", w, cx),
             ));
+        }
+
+        let notice = if self.project.guest {
+            "Shared files stay in memory. Fork to keep a copy. Review shared TypeScript before running it."
+        } else {
+            "Anyone with the link can edit every file, including unsaved changes. Save to write changes to your local folder."
+        };
+        let mut body = col().flex_none().p_3().gap_2().child(
+            row()
+                .gap_2()
+                .flex_none()
+                .child(glyph(
+                    if self.project.guest {
+                        "warning"
+                    } else {
+                        "info"
+                    },
+                    15.,
+                    if self.project.guest { ORANGE } else { MUTED },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(MUTED))
+                        .child(notice),
+                ),
+        );
         if !self.share_status.is_empty() {
             body = body.child(
-                div()
-                    .text_color(rgb(0x79d7c7))
-                    .child(self.share_status.clone()),
+                row()
+                    .gap_2()
+                    .flex_none()
+                    .child(div().size(px(6.)).mx_1().rounded_full().bg(rgb(if live {
+                        GREEN
+                    } else {
+                        MUTED
+                    })))
+                    .child(div().flex_1().min_w_0().child(self.share_status.clone())),
             );
         }
-        let mut people = row().flex_wrap().gap_2();
+        if live {
+            body = body.child(
+                row()
+                    .h(px(29.))
+                    .flex_none()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(EDGE))
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("COLLABORATORS")
+                    .child(self.peers.len().to_string()),
+            );
+            if self.peers.is_empty() {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(MUTED))
+                        .child("Copy the invite link to bring someone into this session."),
+                );
+            }
+        }
         for (i, peer) in self.peers.iter().enumerate() {
             let path = peer.path.clone();
             let offset = peer.offset;
-            let label = if path.is_empty() {
-                peer.name.clone()
-            } else {
-                format!("{}   ·   {}", peer.name, path)
-            };
-            people = people.child(button(format!("peer-{i}"), label, cx, move |s, w, cx| {
-                if !s.project.files.contains_key(&path) {
-                    return;
-                }
-                s.open(&path, None, w, cx);
-                if let Some(ed) = s.current() {
-                    ed.update(cx, |ed, cx| {
-                        let byte = ed.text().offset_utf16_to_offset(offset);
-                        ed.set_cursor_position(ed.text().offset_to_position(byte), w, cx);
-                    });
-                }
-            }));
+            let mut item = row()
+                .id(("share-peer", i))
+                .h(px(27.))
+                .flex_none()
+                .gap_2()
+                .px_2()
+                .rounded(px(4.))
+                .child(glyph("person", 14., GREEN))
+                .child(
+                    div()
+                        .max_w(px(170.))
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .child(peer.name.clone()),
+                );
+            if self.project.files.contains_key(&path) {
+                item = item
+                    .cursor_pointer()
+                    .hover(|r| r.bg(rgb(ACTIVE)))
+                    .tooltip(tip(format!("Go to {} in {}", peer.name, path)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(path.clone()),
+                    )
+                    .child(glyph("arrow-right", 14., MUTED))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if !s.project.files.contains_key(&path) {
+                            return;
+                        }
+                        s.open(&path, None, w, cx);
+                        if let Some(ed) = s.current() {
+                            ed.update(cx, |ed, cx| {
+                                let byte = ed.text().offset_utf16_to_offset(offset);
+                                ed.set_cursor_position(ed.text().offset_to_position(byte), w, cx);
+                            });
+                        }
+                    }));
+            }
+            body = body.child(item);
         }
-        body.child(people)
+        col()
+            .size_full()
+            .min_w_0()
+            .text_size(px(12.))
+            .bg(rgb(BG))
+            .child(
+                col()
+                    .id("sharing-details")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(controls)
+                    .child(body),
+            )
     }
 
     pub(crate) fn poll_share(&mut self, w: &mut Window, cx: &mut Cx) {

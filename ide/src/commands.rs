@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
     Commands,
+    Files,
     Open,
     Search,
     Entry,
@@ -26,6 +27,7 @@ impl Prompt {
     pub fn title(self) -> &'static str {
         match self {
             Self::Commands => "Command palette",
+            Self::Files => "File and workspace actions",
             Self::Open => "Quick open",
             Self::Search => "Search workspace",
             Self::Entry => "Choose build entry",
@@ -49,6 +51,7 @@ impl Prompt {
         matches!(
             self,
             Self::Commands
+                | Self::Files
                 | Self::Open
                 | Self::Search
                 | Self::Entry
@@ -175,12 +178,42 @@ impl Ide {
             }
         };
         match kind {
+            Prompt::Files => {
+                for (l, a) in palette() {
+                    if matches!(
+                        a,
+                        Action::Folder
+                            | Action::Import
+                            | Action::Zip
+                            | Action::Save
+                            | Action::SaveAll
+                            | Action::Export
+                            | Action::Ask(
+                                Prompt::Rename
+                                    | Prompt::New
+                                    | Prompt::Fork
+                                    | Prompt::Workspace
+                                    | Prompt::NewWorkspace
+                            )
+                            | Action::Delete
+                            | Action::Close
+                    ) {
+                        add(l.into(), a)
+                    }
+                }
+            }
             Prompt::Commands => {
                 for (l, a) in palette() {
                     add(l.into(), a)
                 }
             }
             Prompt::Workspace => {
+                add(
+                    "Create workspace…".into(),
+                    Action::Ask(Prompt::NewWorkspace),
+                );
+                add("Open folder…".into(), Action::Folder);
+                add("Fork workspace…".into(), Action::Ask(Prompt::Fork));
                 for name in project::names().unwrap_or_default() {
                     add(name.clone(), Action::Switch(name));
                 }
@@ -632,6 +665,7 @@ impl Ide {
                 }
                 self.open("board.toml", None, w, cx);
                 self.modified(w, cx);
+                self.reveal_added_device(&name);
                 self.panel = Panel::Board;
             }
             Action::Build => {

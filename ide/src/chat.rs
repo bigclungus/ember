@@ -4,10 +4,15 @@ mod login;
 mod relay;
 use crate::{
     Cx, Ide, LISTING, Panel,
-    ui::{button, col, row},
+    ui::{
+        ACTIVE, BASE, BG, EDGE, GREEN, MONO, MUTED, ORANGE, RED, TEXT, col, command, glyph, row,
+        tip, tool,
+    },
 };
 use anyhow::{Context as _, Result, ensure};
-use gpui::{ClipboardItem, Div, Entity, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{
+    ClipboardItem, Div, Entity, FontWeight, ScrollHandle, Window, div, prelude::*, px, rgb,
+};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use relay::{Attachment, Job, Patch, Prompt, Relay, Reply, Scope};
 use sha2::{Digest, Sha256};
@@ -257,6 +262,36 @@ impl Drop for Chat {
     }
 }
 
+fn toolbar() -> Div {
+    row()
+        .flex_none()
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .flex_wrap()
+        .bg(rgb(BASE))
+        .border_b_1()
+        .border_color(rgb(EDGE))
+}
+
+fn caption(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.))
+        .text_color(rgb(MUTED))
+        .child(text)
+}
+
+fn settings_group() -> Div {
+    col().w_full().max_w(px(600.)).flex_none().gap_2()
+}
+
+fn chat_pane() -> Div {
+    col().size_full().min_w_0().bg(rgb(BG)).text_size(px(12.))
+}
+
 impl Ide {
     pub(crate) fn start_chat(&mut self, w: &mut Window, cx: &mut Cx) {
         let focused = self.focused(w, cx);
@@ -419,107 +454,162 @@ impl Ide {
     }
 
     fn chat_settings(&self, cx: &mut Cx) -> Div {
-        let chat = &self.chat;
-        let mut form = col()
-            .gap_2()
-            .p_2()
-            .size_full()
-            .child(div().text_color(rgb(0x8ddccf)).child("RelayPool settings"));
-        if let Some(relay) = &chat.relay {
+        let c = &self.chat;
+        let mut header = toolbar()
+            .child(glyph(
+                "server",
+                16.,
+                if c.relay.is_some() { GREEN } else { MUTED },
+            ))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("RelayPool"))
+            .child(div().flex_1());
+        let mut form = settings_group();
+        if let Some(relay) = &c.relay {
+            header = header.child(command(
+                "relay-ready",
+                "arrow-left",
+                "Back to chat",
+                cx,
+                |s, w, cx| {
+                    s.chat.config = false;
+                    s.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
+                },
+            ));
+            let model = row()
+                .id("relay-model")
+                .h(px(28.))
+                .px_2()
+                .rounded(px(4.))
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .cursor_pointer()
+                .bg(rgb(BASE))
+                .border_1()
+                .border_color(rgb(EDGE))
+                .hover(|r| r.bg(rgb(ACTIVE)))
+                .child(div().flex_1().min_w_0().truncate().child(c.model.clone()))
+                .child(glyph("arrow-swap", 14., MUTED))
+                .tooltip(tip(format!("{} · Cycle through available models", c.model)))
+                .on_click(cx.listener(|s, _, w, cx| s.chat.cycle_model(w, cx)));
+            let effort = if c.effort.is_empty() {
+                "auto"
+            } else {
+                &c.effort
+            };
             form = form
                 .child(
                     row()
+                        .flex_none()
                         .gap_2()
-                        .items_center()
-                        .child(div().flex_1().overflow_hidden().child(relay.base.clone()))
-                        .child(button("relay-off", "Disconnect", cx, |s, w, cx| {
-                            if let Some(relay) = s.chat.relay.take() {
-                                std::thread::spawn(move || relay.disconnect());
-                            }
-                            s.chat = Chat::new(w, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    row()
-                        .gap_2()
-                        .items_center()
-                        .child(button(
-                            "relay-model",
-                            format!("Model   {}", chat.model),
-                            cx,
-                            |s, w, cx| s.chat.cycle_model(w, cx),
-                        ))
-                        .child(div().flex_1().min_w_0().child(Input::new(&chat.custom))),
-                )
-                .child(
-                    row()
-                        .gap_2()
-                        .items_center()
-                        .child(button(
-                            "relay-effort",
-                            format!(
-                                "Reasoning   {}",
-                                if chat.effort.is_empty() {
-                                    "auto"
-                                } else {
-                                    &chat.effort
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(GREEN))
+                                .child(relay.base.clone()),
+                        )
+                        .child(
+                            command("relay-off", "sign-out", "Disconnect", cx, |s, w, cx| {
+                                if let Some(relay) = s.chat.relay.take() {
+                                    std::thread::spawn(move || relay.disconnect());
                                 }
-                            ),
+                                s.chat = Chat::new(w, cx);
+                            })
+                            .text_color(rgb(RED)),
+                        ),
+                )
+                .child(caption("MODEL"))
+                .child(
+                    row().flex_none().gap_2().child(model).child(
+                        command(
+                            "relay-effort",
+                            "arrow-swap",
+                            format!("Reasoning · {effort}"),
                             cx,
-                            |s, _, cx| {
+                            |s, _, _| {
                                 let i = EFFORTS
                                     .iter()
                                     .position(|m| *m == s.chat.effort)
                                     .unwrap_or(0);
                                 s.chat.effort = EFFORTS[(i + 1) % EFFORTS.len()].into();
-                                cx.notify();
                             },
-                        ))
-                        .child(button("relay-ready", "Back to chat", cx, |s, w, cx| {
-                            s.chat.config = false;
-                            s.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
-                            cx.notify();
-                        })),
+                        )
+                        .tooltip(tip("Cycle reasoning effort")),
+                    ),
+                )
+                .child(
+                    Input::new(&c.custom)
+                        .prefix(glyph("settings", 14., MUTED))
+                        .aria_label("Custom model ID")
+                        .cleanable(true),
                 );
         } else {
-            let busy = chat.running.is_some();
+            let busy = c.running.is_some();
+            header = header.when(!busy, |h| {
+                h.child(command(
+                    "pocket-id",
+                    "sign-in",
+                    "Sign in with Pocket ID",
+                    cx,
+                    |s, w, cx| s.chat.sign_in(w, cx),
+                ))
+            });
             form = form
-                .child(Input::new(&chat.base).disabled(busy))
+                .child(caption("RELAY ENDPOINT"))
+                .child(
+                    Input::new(&c.base)
+                        .prefix(glyph("link", 15., MUTED))
+                        .aria_label("Relay URL")
+                        .disabled(busy),
+                )
                 .child(
                     row()
                         .gap_2()
-                        .items_center()
+                        .flex_none()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&chat.key).disabled(busy)),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&c.key)
+                                    .prefix(glyph("key", 15., MUTED))
+                                    .aria_label("API token")
+                                    .disabled(busy),
+                            ),
                         )
-                        .child(button(
+                        .child(command(
                             "relay-connect",
+                            if busy { "close" } else { "plug" },
                             if busy { "Cancel" } else { "Load models" },
                             cx,
                             |s, w, cx| {
                                 if s.chat.running.is_some() {
                                     s.chat.cancel();
-                                    cx.notify()
                                 } else {
                                     s.chat.connect(w, cx)
                                 }
                             },
                         )),
-                )
-                .when(!busy, |form| {
-                    form.child(
-                        button("pocket-id", "Sign in with Pocket ID", cx, |s, w, cx| {
-                            s.chat.sign_in(w, cx)
-                        })
-                        .text_color(rgb(0x8ddccf)),
-                    )
-                });
+                );
         }
-        form.child(div().text_color(rgb(0xe9bb85)).child(chat.status.clone()))
+        let status = row()
+            .flex_none()
+            .gap_2()
+            .text_color(rgb(MUTED))
+            .child(glyph(
+                if c.running.is_some() { "clock" } else { "info" },
+                15.,
+                MUTED,
+            ))
+            .child(div().flex_1().min_w_0().child(c.status.clone()));
+        chat_pane().child(header).child(
+            col()
+                .id("relay-form")
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .overflow_y_scroll()
+                .child(form.child(status)),
+        )
     }
 
     pub(crate) fn chat_panel(&self, cx: &mut Cx) -> Div {
@@ -527,62 +617,97 @@ impl Ide {
         if c.config {
             return self.chat_settings(cx);
         }
-        let mut pane = col().size_full().p_2().gap_1();
-        let mut toolbar = row().items_center().flex_wrap().gap_1();
+        let pane = chat_pane();
         if let Some(diff) = &c.diff {
-            toolbar = toolbar
-                .child(button("relay-apply", "Apply to buffer", cx, |s, w, cx| {
-                    s.review_chat(true, w, cx)
-                }))
-                .child(button("relay-reject", "Discard", cx, |s, w, cx| {
-                    s.review_chat(false, w, cx)
-                }))
-                .child(button("relay-back", "Back", cx, |s, _, cx| {
-                    s.chat.diff = None;
-                    cx.notify();
-                }));
-            return pane.child(toolbar).child(
+            let path = c.review.first().map(|p| p.path.clone()).unwrap_or_default();
+            let header = toolbar()
+                .child(tool(
+                    "relay-back",
+                    "arrow-left",
+                    "Back to chat",
+                    cx,
+                    |s, _, _| s.chat.diff = None,
+                ))
+                .child(div().flex_1().min_w_0().truncate().child(path))
+                .child(
+                    command("relay-reject", "discard", "Discard", cx, |s, w, cx| {
+                        s.review_chat(false, w, cx)
+                    })
+                    .text_color(rgb(RED)),
+                )
+                .child(
+                    command("relay-apply", "check", "Apply to buffer", cx, |s, w, cx| {
+                        s.review_chat(true, w, cx)
+                    })
+                    .text_color(rgb(GREEN)),
+                );
+            let lines = diff.lines().map(|line| {
+                let ink = if line.starts_with('+') {
+                    GREEN
+                } else if line.starts_with('-') {
+                    RED
+                } else if line.starts_with("@@") {
+                    MUTED
+                } else {
+                    TEXT
+                };
+                div()
+                    .whitespace_nowrap()
+                    .text_color(rgb(ink))
+                    .child(line.to_string())
+            });
+            return pane.child(header).child(
                 div()
                     .id("relay-diff")
+                    .p_3()
                     .flex_1()
+                    .min_h_0()
+                    .font_family(MONO)
                     .overflow_scroll()
-                    .children(diff.lines().map(|line| {
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(rgb(if line.starts_with('+') {
-                                0x85d3a4
-                            } else if line.starts_with('-') {
-                                0xf28b91
-                            } else {
-                                0xc3cedc
-                            }))
-                            .child(line.to_owned())
-                    })),
+                    .children(lines),
             );
         }
         if let Some(preview) = &c.preview {
             return pane
-                .child(button(
-                    "relay-hide-preview",
-                    "Back to chat",
-                    cx,
-                    |s, _, cx| {
-                        s.chat.preview = None;
-                        cx.notify();
-                    },
-                ))
+                .child(
+                    toolbar()
+                        .child(tool(
+                            "relay-hide-preview",
+                            "arrow-left",
+                            "Back to chat",
+                            cx,
+                            |s, _, _| s.chat.preview = None,
+                        ))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Context preview"),
+                        ),
+                )
                 .child(
                     div()
                         .id("relay-preview")
+                        .p_3()
                         .flex_1()
+                        .min_h_0()
+                        .font_family(MONO)
                         .overflow_scroll()
                         .child(preview.clone()),
                 );
         }
-        toolbar=toolbar
-            .child(button("relay-mode",if c.agent{"Agent"}else{"Ask"},cx,|s,_,cx|{s.chat.agent=!s.chat.agent;cx.notify();}))
-            .child(button("relay-scope",c.scope.label(),cx,|s,_,cx|{s.chat.scope=s.chat.scope.next();cx.notify();}))
-            .child(button("relay-preview-context","Context",cx,|s,_,cx|{
+        let scope_icon = match c.scope {
+            Scope::Docs => "book",
+            Scope::Selection => "selection",
+            Scope::File => "file",
+            Scope::Workspace => "files",
+        };
+        let mut header=toolbar()
+            .child(command("relay-mode",if c.agent{"robot"}else{"comment-discussion"},
+                if c.agent{"Agent"}else{"Ask"},cx,|s,_,_|s.chat.agent=!s.chat.agent)
+                .when(c.agent,|d|d.text_color(rgb(ORANGE))).tooltip(tip("Switch between Ask and Agent")))
+            .child(command("relay-scope",scope_icon,c.scope.label(),cx,|s,_,_|s.chat.scope=s.chat.scope.next())
+                .tooltip(tip("Cycle through attachment options")))
+            .child(tool("relay-preview-context","eye","Preview context",cx,|s,_,cx|{
                 s.chat.preview=Some(match s.attachments(cx){
                     Ok(files)=>{
                         let mut text="Your prompt, recent turns and reference excerpts are included. Agent tools can read all attached files.\n".to_string();
@@ -598,112 +723,190 @@ impl Ide {
                     Err(e)=>e.to_string(),
                 });cx.notify();
             }))
-            .child(button("relay-options","Settings",cx,|s,_,cx|{s.chat.config=true;cx.notify();}))
-            .child(button("relay-new","New",cx,|s,_,cx|{s.chat.clear();cx.notify();}));
-        if !c.last.is_empty() {
-            toolbar = toolbar.child(button("relay-retry", "Retry", cx, |s, w, cx| {
-                s.chat
-                    .question
-                    .update(cx, |ed, cx| ed.set_value(s.chat.last.clone(), w, cx));
-            }));
-        }
+            .child(div().flex_1());
         if !c.review.is_empty() {
-            toolbar = toolbar.child(button(
-                "relay-review",
-                format!("Review ({})", c.review.len()),
-                cx,
-                |s, _, cx| {
-                    s.chat.diff = s.chat.review.first().map(Patch::diff);
-                    cx.notify();
-                },
-            ));
+            header = header.child(
+                command(
+                    "relay-review",
+                    "diff",
+                    format!("Review ({})", c.review.len()),
+                    cx,
+                    |s, _, _| {
+                        s.chat.diff = s.chat.review.first().map(Patch::diff);
+                    },
+                )
+                .text_color(rgb(ORANGE)),
+            );
         }
+        header = header
+            .when(!c.last.is_empty(), |h| {
+                h.child(tool(
+                    "relay-retry",
+                    "refresh",
+                    "Reuse last question",
+                    cx,
+                    |s, w, cx| {
+                        s.chat.question.update(cx, |ed, cx| {
+                            ed.set_value(s.chat.last.clone(), w, cx);
+                            ed.focus(w, cx);
+                        });
+                    },
+                ))
+            })
+            .child(tool(
+                "relay-new",
+                "comment-add",
+                "New chat",
+                cx,
+                |s, _, _| s.chat.clear(),
+            ))
+            .child(tool(
+                "relay-options",
+                "settings-gear",
+                "RelayPool settings",
+                cx,
+                |s, _, _| s.chat.config = true,
+            ));
         let mut body = col()
             .id("relay-turns")
             .flex_1()
             .min_h_0()
             .gap_2()
+            .px_3()
+            .py_2()
             .overflow_y_scroll()
             .track_scroll(&c.scroll);
         if c.history.is_empty() && c.prompt.is_empty() {
-            body=body.child(div().text_color(rgb(0x93a5ba)).child("Ask about Ember, EmberASM or your project. Agent can check examples and offer changes for review."));
+            body=body.child(row().flex_none().gap_2()
+                .child(glyph("comment-discussion",16.,MUTED))
+                .child(div().min_w_0().flex_1().text_color(rgb(MUTED)).child(
+                    if c.agent{"Agent can check examples and suggest changes for review."}
+                    else{"Ask about Ember or EmberASM. Attach a selection, file or workspace for project questions."})));
         }
+        let question = |q: &str| {
+            row()
+                .flex_none()
+                .gap_2()
+                .child(glyph("account", 15., GREEN))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(GREEN))
+                        .child(q.to_string()),
+                )
+        };
         for (i, (q, a)) in c.history.iter().enumerate() {
-            body = body.child(
-                row()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().text_color(rgb(0x8ddccf)).child(q.clone()))
-                    .child(button(
-                        format!("relay-copy-{i}"),
-                        "Copy",
-                        cx,
-                        move |s, _, cx| {
-                            if let Some((_, text)) = s.chat.history.get(i) {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            }
-                        },
-                    )),
-            );
+            body = body.child(question(q).child(tool(
+                format!("relay-copy-{i}"),
+                "copy",
+                "Copy response",
+                cx,
+                move |s, _, cx| {
+                    if let Some((_, text)) = s.chat.history.get(i) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }
+                },
+            )));
             for (k, (code, text)) in relay::blocks(a).into_iter().enumerate() {
                 if !code {
-                    body = body.child(div().flex_shrink_0().child(text.to_owned()));
+                    body = body.child(div().flex_none().child(text.to_string()));
                     continue;
                 }
-                let snippet = text.to_owned();
+                let snippet = text.to_string();
                 body = body.child(
                     col()
                         .flex_none()
-                        .bg(rgb(crate::ui::BG))
-                        .rounded_md()
-                        .p_2()
-                        .gap_1()
-                        .child(button(
-                            format!("relay-snippet-{i}-{k}"),
-                            "Copy code",
-                            cx,
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(snippet.clone()));
-                            },
-                        ))
-                        .child(div().font_family(crate::ui::MONO).child(text.to_owned())),
+                        .bg(rgb(BASE))
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .rounded(px(4.))
+                        .px_2()
+                        .pb_2()
+                        .child(
+                            row()
+                                .flex_none()
+                                .gap_1()
+                                .child(glyph("file-code", 14., MUTED))
+                                .child(caption("CODE"))
+                                .child(div().flex_1())
+                                .child(tool(
+                                    format!("relay-snippet-{i}-{k}"),
+                                    "copy",
+                                    "Copy code",
+                                    cx,
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            snippet.clone(),
+                                        ))
+                                    },
+                                )),
+                        )
+                        .child(div().font_family(MONO).child(text.to_string())),
                 );
             }
         }
         if !c.prompt.is_empty() {
             body = body
-                .child(div().text_color(rgb(0x8ddccf)).child(c.prompt.clone()))
-                .child(div().flex_shrink_0().child(c.answer.clone()));
+                .child(question(&c.prompt))
+                .child(div().flex_none().child(c.answer.clone()));
         }
-        pane = pane
-            .child(toolbar)
-            .child(body)
+        let busy = c.running.is_some();
+        let status = format!("{}  ·  {}", c.model(cx), c.status);
+        let composer = col()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_2()
+            .bg(rgb(BASE))
+            .border_t_1()
+            .border_color(rgb(EDGE))
             .child(
-                div()
-                    .h(px(18.))
-                    .overflow_hidden()
-                    .text_color(rgb(0x93a5ba))
-                    .child(format!("{}  ·  {}", c.model(cx), c.status)),
+                row()
+                    .id("relay-state")
+                    .gap_1()
+                    .child(glyph(
+                        if busy { "clock" } else { "sparkle" },
+                        13.,
+                        if busy { ORANGE } else { MUTED },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.))
+                            .child(status.clone()),
+                    )
+                    .tooltip(tip(status)),
             )
             .child(
                 row()
                     .gap_2()
-                    .items_center()
                     .child(div().flex_1().min_w_0().child(Textarea::new(&c.question)))
-                    .child(button(
-                        "relay-send",
-                        if c.running.is_some() { "Stop" } else { "Send" },
-                        cx,
-                        |s, w, cx| {
-                            if s.chat.running.is_some() {
-                                s.chat.cancel();
-                                cx.notify();
-                            } else {
-                                s.ask_chat(w, cx);
-                            }
-                        },
-                    )),
+                    .child(
+                        command(
+                            "relay-send",
+                            if busy { "debug-stop" } else { "send" },
+                            if busy { "Stop" } else { "Send" },
+                            cx,
+                            |s, w, cx| {
+                                if s.chat.running.is_some() {
+                                    s.chat.cancel();
+                                } else {
+                                    s.ask_chat(w, cx);
+                                }
+                            },
+                        )
+                        .text_color(rgb(if busy { RED } else { GREEN }))
+                        .tooltip(tip(if busy {
+                            "Stop response"
+                        } else {
+                            "Enter to send · Shift Enter for a new line"
+                        })),
+                    ),
             );
-        pane
+        pane.child(header).child(body).child(composer)
     }
 }

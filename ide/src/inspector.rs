@@ -23,6 +23,37 @@ fn value_text(n: u32, unit: u32, mode: usize) -> String {
     }
 }
 
+const LINK: u32 = 0x98c8f7;
+const QUIET: u32 = 0x768399;
+const SECTION: u32 = 0x1b202b;
+const EMPHASIS: u32 = 0x372a27;
+
+fn note(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px_3()
+        .py_2()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(text)
+}
+
+fn report(icon: &str, color: u32, text: impl Into<SharedString>) -> Div {
+    row()
+        .gap_2()
+        .px_3()
+        .py_3()
+        .flex_none()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(glyph(icon, 16., color))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+fn divider_line() -> Div {
+    div().w(px(1.)).h(px(15.)).flex_none().bg(rgb(EDGE))
+}
+
 fn variable_tree(
     s: &Ide,
     f: &Frame,
@@ -31,40 +62,78 @@ fn variable_tree(
     depth: usize,
     cx: &mut Cx,
 ) -> Div {
-    let mut list = col().flex_none();
+    let mut list = col()
+        .flex_none()
+        .py_1()
+        .font_family(MONO)
+        .text_size(px(12.));
     for (i, v) in vars.iter().enumerate() {
         let id = format!("{root}/{i}");
         let page = s.expanded.get(&id).copied();
-        let symbol = if v.count == 0 || depth >= 12 {
-            ""
-        } else if page.is_some() {
-            "▾ "
-        } else {
-            "▸ "
-        };
         let key = id.clone();
         let address = v.address;
         let bytes = v.bytes;
-        let label = format!("{symbol}{}  {}   {}", v.name, v.ty, v.value);
         let can_expand = v.count != 0 && depth < 12;
+        let fields = row()
+            .id(format!("var-{id}"))
+            .h(px(25.))
+            .min_w_0()
+            .flex_1()
+            .gap_1()
+            .cursor_pointer()
+            .child(row().flex_none().w(px(13.)).when(can_expand, |d| {
+                d.child(glyph(
+                    if page.is_some() {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.,
+                    MUTED,
+                ))
+            }))
+            .child(
+                div()
+                    .max_w(px(102.))
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .child(v.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_color(rgb(QUIET))
+                    .text_size(px(11.))
+                    .truncate()
+                    .child(v.ty.clone()),
+            )
+            .child(
+                div()
+                    .max_w(px(140.))
+                    .text_color(rgb(GREEN))
+                    .truncate()
+                    .child(v.value.clone()),
+            )
+            .tooltip(ui::tip(format!("{}: {}  =  {}", v.name, v.ty, v.value)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if can_expand {
+                    if s.expanded.remove(&key).is_none() {
+                        s.expanded.insert(key.clone(), 0);
+                    }
+                } else {
+                    s.inspect_address(address, bytes);
+                }
+                cx.notify();
+            }));
         list = list.child(
             row()
-                .pl(px((depth * 9) as f32))
-                .child(
-                    button(format!("var-{id}"), label, cx, move |s, _, cx| {
-                        if can_expand {
-                            if s.expanded.remove(&key).is_none() {
-                                s.expanded.insert(key.clone(), 0);
-                            }
-                        } else {
-                            s.inspect_address(address, bytes);
-                        }
-                        cx.notify();
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-                )
+                .flex_none()
+                .pl(px(7. + (depth.min(6) * 9) as f32))
+                .pr_1()
+                .gap_1()
+                .hover(|r| r.bg(rgb(ACTIVE)))
+                .child(fields)
                 .child(
                     button(
                         format!("addr-{id}"),
@@ -72,7 +141,10 @@ fn variable_tree(
                         cx,
                         move |s, _, _| s.inspect_address(address, bytes),
                     )
-                    .text_color(rgb(GREEN)),
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(LINK))
+                    .tooltip(ui::tip(format!("Inspect 0x{address:05X} in memory"))),
                 ),
         );
         if let Some(start) = page
@@ -90,19 +162,28 @@ fn variable_tree(
             ));
             if v.count > 32 {
                 let next = if start + 32 >= v.count { 0 } else { start + 32 };
-                list = list.child(button(
-                    format!("more-{id}"),
-                    format!("Show from {next} of {}", v.count),
-                    cx,
-                    move |s, _, _| {
-                        s.expanded.insert(id.clone(), next);
-                    },
-                ));
+                list = list.child(
+                    button(
+                        format!("more-{id}"),
+                        format!(
+                            "Show {} to {} of {}",
+                            next + 1,
+                            (next + 32).min(v.count),
+                            v.count
+                        ),
+                        cx,
+                        move |s, _, _| {
+                            s.expanded.insert(id.clone(), next);
+                        },
+                    )
+                    .text_color(rgb(LINK)),
+                );
             }
         }
     }
     list
 }
+
 impl Ide {
     fn inspect_address(&mut self, address: u32, bytes: u32) {
         self.panel = Panel::Memory;
@@ -162,178 +243,430 @@ impl Ide {
         self.highlight = at..at + self.unit;
         Ok(())
     }
+    // Prefix with a colon, which cannot occur in a project directory.
+    fn section(&self, label: &'static str, count: Option<usize>, cx: &mut Cx) -> (Div, bool) {
+        let key = format!(":cpu:{label}");
+        let open = !self.collapsed.contains(&key);
+        let caption = row()
+            .id(key.clone())
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .gap_1()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(MUTED))
+            .hover(|d| d.text_color(rgb(TEXT)))
+            .child(glyph(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                14.,
+                MUTED,
+            ))
+            .child(label)
+            .when_some(count, |d, n| {
+                d.child(
+                    div()
+                        .px_1()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(11.))
+                        .child(n.to_string()),
+                )
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if !s.collapsed.remove(&key) {
+                    s.collapsed.insert(key.clone());
+                }
+                cx.notify();
+            }));
+        (
+            row()
+                .h(px(29.))
+                .w_full()
+                .flex_none()
+                .px_1()
+                .bg(rgb(SECTION))
+                .border_t_1()
+                .border_color(rgb(EDGE))
+                .child(caption),
+            open,
+        )
+    }
+
+    fn cpu_registers(&self, cx: &mut Cx) -> Div {
+        let labels = ["A", "B", "C", "D", "E", "F", "PC", "SP", "S", "CAUSE"];
+        let mut table = col()
+            .px_2()
+            .py_1()
+            .flex_none()
+            .font_family(MONO)
+            .text_size(px(12.));
+        for (i, pair) in labels.chunks_exact(2).enumerate() {
+            let mut line = row().w_full().h(px(26.)).flex_none().gap_1();
+            for (j, &label) in pair.iter().enumerate() {
+                if j == 1 {
+                    line = line.child(divider_line());
+                }
+                let value = self
+                    .frame
+                    .as_ref()
+                    .and_then(|f| f.regs.iter().find(|(k, _)| *k == label).map(|(_, n)| *n));
+                let target = value.filter(|a| self.frame.as_ref().is_some_and(|f| *a < f.top()));
+                let text = value.map_or_else(|| "········".into(), |v| format!("{v:08X}"));
+                let color = match label {
+                    _ if value.is_none() => QUIET,
+                    "PC" => ORANGE,
+                    "SP" => GREEN,
+                    "CAUSE" if value != Some(0) => RED,
+                    _ => TEXT,
+                };
+                let mut cell = row()
+                    .id(("reg", i * 2 + j))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(24.))
+                    .px_1()
+                    .rounded(px(3.))
+                    .justify_between()
+                    .child(div().text_color(rgb(MUTED)).text_size(px(11.)).child(label))
+                    .child(div().flex_none().text_color(rgb(color)).child(text));
+                if let Some(n) = value {
+                    cell = cell.tooltip(ui::tip(if target.is_some() {
+                        format!("{label} = {n}   ·   Inspect in memory")
+                    } else {
+                        format!("{label} = {n}")
+                    }));
+                }
+                if let Some(n) = target {
+                    cell =
+                        cell.cursor_pointer()
+                            .hover(|d| d.bg(rgb(ACTIVE)))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.inspect_address(n, 4);
+                                cx.notify();
+                            }));
+                }
+                line = line.child(cell);
+            }
+            table = table.child(line);
+        }
+        if let Some(frame) = &self.frame {
+            let mut metrics = row()
+                .h(px(42.))
+                .flex_none()
+                .mt_1()
+                .border_t_1()
+                .border_color(rgb(EDGE))
+                .gap_1();
+            for (label, n) in [
+                ("Cycles", frame.cycles),
+                ("Instructions", frame.instructions),
+            ] {
+                if label == "Instructions" {
+                    metrics = metrics.child(divider_line());
+                }
+                metrics = metrics.child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .px_1()
+                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
+                        .child(div().truncate().text_color(rgb(TEXT)).child(n.to_string())),
+                );
+            }
+            table = table.child(metrics);
+        }
+        table
+    }
+
     pub fn cpu(&self, cx: &mut Cx) -> Stateful<Div> {
+        let frame = self.frame.as_ref();
+        let (state, ink) = match frame {
+            None => ("Idle", MUTED),
+            Some(f) if f.running => ("Running", GREEN),
+            Some(f) if f.finished => ("Halted", ORANGE),
+            _ => ("Paused", ORANGE),
+        };
+        let heading = row()
+            .h(px(36.))
+            .flex_none()
+            .pl_3()
+            .pr_1()
+            .gap_1()
+            .child(glyph("chip", 16., MUTED))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .child("CPU"),
+            )
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_2()
+                    .gap_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(ink))
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
+                    .child(state),
+            )
+            .child(ui::shortcut(
+                "cpu-speed",
+                "dashboard",
+                "Set execution speed",
+                Action::Ask(Prompt::Speed),
+                cx,
+            ))
+            .when(frame.is_some(), |d| {
+                d.child(tool(
+                    "copy-regs",
+                    "copy",
+                    "Copy register values",
+                    cx,
+                    |s, _, cx| {
+                        if let Some(f) = &s.frame {
+                            let text = f
+                                .regs
+                                .iter()
+                                .map(|(label, value)| format!("{label} = 0x{value:08X}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            s.status = "Copied register values".into();
+                        }
+                    },
+                ))
+            });
         let mut view = col()
             .id("cpu")
             .h_full()
             .w(px(self.cpu_width))
             .flex_none()
-            .overflow_y_scroll()
-            .bg(rgb(BASE))
-            .border_l_1()
-            .border_color(rgb(EDGE))
-            .p_1()
-            .gap_1()
-            .child(
-                row()
-                    .justify_between()
-                    .child(title("EMBER CPU"))
-                    .child(action("Speed", Action::Ask(Prompt::Speed), cx))
-                    .child(action("Reset", Action::Debug, cx)),
-            );
-        let mut regs = row()
-            .flex_wrap()
-            .font_family(MONO)
             .text_size(px(12.))
-            .gap_1();
-        for (i, label) in ["A", "B", "C", "D", "E", "F", "PC", "SP", "S", "CAUSE"]
-            .iter()
-            .enumerate()
-        {
-            let v = self
-                .frame
-                .as_ref()
-                .and_then(|f| f.regs.iter().find(|(k, _)| k == label).map(|(_, v)| *v));
-            let n = v.map_or("········".to_string(), |v| format!("{v:08X}"));
-            regs = regs.child(
-                row()
-                    .id(("reg", i))
-                    .cursor_pointer()
-                    .w(px(125.))
-                    .flex_none()
-                    .h(px(28.))
-                    .px_2()
-                    .rounded_md()
-                    .bg(rgb(BG))
-                    .justify_between()
-                    .child(div().text_color(rgb(MUTED)).child(*label))
-                    .child(
-                        div()
-                            .text_color(rgb(if *label == "PC" { ORANGE } else { GREEN }))
-                            .child(n),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(a) = v
-                            && s.frame.as_ref().is_some_and(|f| a < f.top())
-                        {
-                            s.inspect_address(a, 4);
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        view = view.child(regs.flex_none()).child(
-            row()
-                .child(action("Memory", Action::Panel(Panel::Memory), cx))
-                .child(action("Stack", Action::Panel(Panel::Stack), cx))
-                .child(action("Devices", Action::Panel(Panel::Devices), cx)),
-        );
-        if let Some(f) = &self.frame {
-            view = view.child(
+            .bg(rgb(BASE))
+            .child(heading);
+        let mut body = col()
+            .id("cpu-sections")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb_2();
+        let (head, open) = self.section("REGISTERS", None, cx);
+        body = body.child(
+            head.child(
                 div()
                     .px_2()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(format!(
-                        "{} cycles    {} instructions",
-                        f.cycles, f.instructions
-                    )),
-            );
-            view = view.child(title("CALL STACK"));
-            for (i, call) in f.stack.iter().enumerate() {
-                let mut r = row().child(
-                    button(
-                        format!("frame-{i}"),
-                        format!("{}{}", if i == 0 { "→ " } else { "" }, call.name),
-                        cx,
-                        move |s, _, _| s.call = i,
-                    )
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(self.call == i, |b| b.bg(rgb(ACTIVE))),
-                );
-                if let Some(loc) = &call.location {
-                    let at = loc.clone();
-                    r = r.child(
-                        button(
-                            format!("go-{i}"),
-                            format!("{}:{}", loc.path.rsplit('/').next().unwrap_or(""), loc.line),
-                            cx,
-                            move |s, w, cx| s.open(&at.path, Some(&at), w, cx),
-                        )
-                        .max_w(px(118.))
-                        .truncate()
-                        .text_color(rgb(GREEN)),
-                    );
+                    .text_size(px(10.))
+                    .text_color(rgb(QUIET))
+                    .child("HEX"),
+            ),
+        );
+        if open {
+            body = body.child(self.cpu_registers(cx));
+        }
+
+        let (head, open) = self.section("CALL STACK", frame.map(|f| f.stack.len()), cx);
+        body = body.child(head);
+        if open {
+            match frame {
+                Some(f) if !f.stack.is_empty() => {
+                    let mut list = col()
+                        .id("stack-list")
+                        .overflow_y_scroll()
+                        .max_h(px(210.))
+                        .flex_none()
+                        .py_1();
+                    for (i, call) in f.stack.iter().enumerate() {
+                        let active = self.call == i;
+                        let mut line = row()
+                            .h(px(26.))
+                            .flex_none()
+                            .px_1()
+                            .font_family(MONO)
+                            .when(active, |d| d.bg(rgb(EMPHASIS)));
+                        let pick = row()
+                            .id(("stack-frame", i))
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap_1()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(ACTIVE)))
+                            .child(
+                                row()
+                                    .w(px(18.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .when(i == 0, |d| d.child(glyph("arrow-right", 14., ORANGE)))
+                                    .when(i != 0, |d| d.child(i.to_string())),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(if active { ORANGE } else { TEXT }))
+                                    .child(call.name.clone()),
+                            )
+                            .tooltip(ui::tip(call.name.clone()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.call = i;
+                                cx.notify()
+                            }));
+                        line = line.child(pick);
+                        if let Some(loc) = &call.location {
+                            let at = loc.clone();
+                            line = line.child(
+                                button(
+                                    format!("go-{i}"),
+                                    format!(
+                                        "{}:{}",
+                                        loc.path.rsplit('/').next().unwrap_or(""),
+                                        loc.line
+                                    ),
+                                    cx,
+                                    move |s, w, cx| s.open(&at.path, Some(&at), w, cx),
+                                )
+                                .max_w(px(118.))
+                                .px_1()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(LINK))
+                                .tooltip(ui::tip(format!("{}:{}", loc.path, loc.line))),
+                            );
+                        }
+                        list = list.child(line);
+                    }
+                    body = body.child(list);
                 }
-                view = view.child(r);
+                Some(_) => body = body.child(note("No active frames")),
+                None => body = body.child(note("Start debugging to inspect frames.")),
             }
+        }
+        if let Some(f) = frame {
             if let Some(call) = f.stack.get(self.call) {
-                view = view
-                    .child(title("PARAMETERS & LOCALS"))
-                    .child(variable_tree(
-                        self,
-                        f,
-                        &call.locals,
-                        &format!("frame{}", self.call),
-                        0,
-                        cx,
-                    ));
+                let (head, open) = self.section("PARAMETERS & LOCALS", Some(call.locals.len()), cx);
+                body = body.child(head);
+                if open {
+                    body = body.child(if call.locals.is_empty() {
+                        note("No variables in scope")
+                    } else {
+                        variable_tree(self, f, &call.locals, &format!("frame{}", self.call), 0, cx)
+                    });
+                }
             }
             if !f.statics.is_empty() {
-                view = view
-                    .child(title("STATICS"))
-                    .child(variable_tree(self, f, &f.statics, "static", 0, cx));
+                let (head, open) = self.section("STATICS", Some(f.statics.len()), cx);
+                body = body.child(head);
+                if open {
+                    body = body.child(variable_tree(self, f, &f.statics, "static", 0, cx));
+                }
             }
-        } else {
-            view = view.child(title("CALL STACK")).child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_color(rgb(MUTED))
-                    .child("Debug to load the program at its first instruction."),
-            );
         }
-        view = view.child(
-            row()
-                .justify_between()
-                .child(title("BREAKPOINTS"))
-                .child(action("Toggle   F9", Action::Breakpoint, cx)),
-        );
-        for (i, (path, line)) in self.project.breaks.iter().enumerate() {
-            let p = path.clone();
-            let l = *line;
-            let name = if path == LISTING { "EmberASM" } else { path };
-            view = view.child(
-                row()
+        let (head, open) = self.section("BREAKPOINTS", Some(self.project.breaks.len()), cx);
+        body = body.child(head.child(ui::shortcut(
+            "toggle-break",
+            "add",
+            "Toggle breakpoint at cursor (F9)",
+            Action::Breakpoint,
+            cx,
+        )));
+        if open {
+            if self.project.breaks.is_empty() {
+                body = body.child(
+                    row()
+                        .id("empty-toggle")
+                        .flex_none()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .cursor_pointer()
+                        .text_color(rgb(MUTED))
+                        .hover(|row| row.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
+                        .child(ui::keycap("F9"))
+                        .child("Toggle at cursor")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.act(Action::Breakpoint, w, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            for (i, (path, line)) in self.project.breaks.iter().enumerate() {
+                let p = path.clone();
+                let l = *line;
+                let name = if path == LISTING {
+                    "EmberASM"
+                } else {
+                    path.rsplit('/').next().unwrap_or(path)
+                };
+                let jump = row()
+                    .id(("jump-bp", i))
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(glyph("debug-breakpoint", 14., RED))
+                    .child(div().flex_1().min_w_0().truncate().child(name.to_string()))
                     .child(
-                        button(
-                            format!("bp-{i}"),
-                            format!("●   {name}:{line}"),
-                            cx,
-                            move |s, w, cx| s.jump_to(&p, l, w, cx),
-                        )
-                        .flex_1()
-                        .truncate()
-                        .text_color(rgb(RED)),
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(format!("Ln {l}")),
                     )
-                    .child(button(format!("del-bp-{i}"), "×", cx, {
-                        let p = path.clone();
-                        move |s, _, cx| s.toggle(p.clone(), l, cx)
-                    })),
-            );
+                    .tooltip(ui::tip(format!("{path}:{l}")))
+                    .on_click(cx.listener(move |s, _, w, cx| s.jump_to(&p, l, w, cx)));
+                let p = path.clone();
+                body = body.child(
+                    row()
+                        .h(px(27.))
+                        .flex_none()
+                        .pl_2()
+                        .pr_1()
+                        .gap_1()
+                        .hover(|d| d.bg(rgb(ACTIVE)))
+                        .child(jump)
+                        .child(tool(
+                            format!("del-bp-{i}"),
+                            "close",
+                            "Remove breakpoint",
+                            cx,
+                            move |s, _, cx| s.toggle(p.clone(), l, cx),
+                        )),
+                );
+            }
         }
+        view = view.child(body);
         view
     }
     pub fn memory_panel(&self, cx: &mut Cx) -> Div {
         let Some(f) = &self.frame else {
-            return col().p_3().child("Start debugging to inspect the CPU.");
+            return col()
+                .child(report(
+                    "debug-alt",
+                    MUTED,
+                    if self.panel == Panel::Stack {
+                        "Load a program to inspect its stack."
+                    } else {
+                        "Load a program to inspect memory."
+                    },
+                ))
+                .child(
+                    row()
+                        .px_3()
+                        .child(action("Debug from entry", Action::Debug, cx).bg(rgb(ACTIVE))),
+                );
         };
         let stack = self.panel == Panel::Stack;
         let lower = if stack {
             let Some(bottom) = self.stack_bottom(f) else {
-                return col().p_3().child("Stack disabled by @conf:noStack.");
+                return col().child(report("info", MUTED, "Stack disabled by @conf:noStack."));
             };
             bottom
         } else {
@@ -362,21 +695,57 @@ impl Ide {
         };
         let next = if base + page < top { base + page } else { base };
         let mut controls = row()
+            .flex_none()
             .flex_wrap()
+            .w_full()
+            .px_2()
+            .py_1()
             .gap_1()
-            .child(action("Address", Action::Ask(Prompt::Address), cx))
+            .text_size(px(12.))
+            .border_b_1()
+            .border_color(rgb(EDGE))
             .child(
-                button("prev", "‹ Prev", cx, move |s, _, _| {
-                    s.memory_page(stack, previous)
-                })
-                .when(previous == base, |b| b.text_color(rgb(MUTED))),
+                tool(
+                    "page-back",
+                    "chevron-left",
+                    "Previous page",
+                    cx,
+                    move |s, _, _| {
+                        if previous != base {
+                            s.memory_page(stack, previous)
+                        }
+                    },
+                )
+                .when(previous == base, |d| d.opacity(0.4)),
             )
             .child(
-                button("next", "Next ›", cx, move |s, _, _| {
-                    s.memory_page(stack, next)
+                button("mem-address", format!("0x{base:05X}"), cx, |s, w, cx| {
+                    s.act(Action::Ask(Prompt::Address), w, cx)
                 })
-                .when(next == base, |b| b.text_color(rgb(MUTED))),
+                .font_family(MONO)
+                .bg(rgb(BG))
+                .border_1()
+                .border_color(rgb(EDGE))
+                .gap_2()
+                .text_color(rgb(LINK))
+                .child(glyph("search", 13., MUTED))
+                .tooltip(ui::tip("Go to address or label")),
             )
+            .child(
+                tool(
+                    "page-forward",
+                    "chevron-right",
+                    "Next page",
+                    cx,
+                    move |s, _, _| {
+                        if next != base {
+                            s.memory_page(stack, next)
+                        }
+                    },
+                )
+                .when(next == base, |d| d.opacity(0.4)),
+            )
+            .child(divider_line())
             .child(
                 button(
                     "follow",
@@ -394,40 +763,55 @@ impl Ide {
                 )
                 .when(follow, |b| b.bg(rgb(ACTIVE)).text_color(rgb(GREEN))),
             )
-            .child(button(
-                "unit",
-                if unit == 4 { "Words" } else { "Bytes" },
-                cx,
-                |s, _, _| {
-                    s.unit = 5 - s.unit;
-                    if s.unit == 1 && s.format == DISASSEMBLY {
+            .child(divider_line());
+        let mut units = row().rounded(px(4.)).flex_none().bg(rgb(BG));
+        for (bytes, name) in [(4, "Words"), (1, "Bytes")] {
+            units = units.child(
+                button(name, name, cx, move |s, _, _| {
+                    s.unit = bytes;
+                    if bytes == 1 && s.format == DISASSEMBLY {
                         s.format = 0;
                     }
-                },
-            ))
-            .child(button("format", FORMATS[self.format], cx, |s, _, _| {
+                })
+                .text_color(rgb(if unit == bytes { TEXT } else { MUTED }))
+                .when(unit == bytes, |b| b.bg(rgb(ACTIVE))),
+            );
+        }
+        controls = controls.child(units).child(
+            button("format", FORMATS[self.format], cx, |s, _, _| {
                 s.format = (s.format + 1) % FORMATS.len();
                 if s.format == DISASSEMBLY {
                     s.unit = 4;
                 }
-            }));
+            })
+            .gap_1()
+            .child(glyph("arrow-swap", 13., MUTED))
+            .tooltip(ui::tip("Cycle value format")),
+        );
         if stack {
-            let label = if f.sp < lower || f.sp > top || f.sp % 4 != 0 {
+            let invalid = f.sp < lower || f.sp > top || f.sp % 4 != 0;
+            let label = if invalid {
                 format!("Invalid SP 0x{:05X}", f.sp)
             } else if f.sp == top {
                 "Empty stack".into()
             } else {
                 format!("{} / {} words", (top - f.sp) / 4, (top - lower) / 4)
             };
-            controls = controls.child(div().text_color(rgb(MUTED)).child(label));
-        }
-        let mut view = col().w_full().p_2().gap_1().child(controls);
-        if stack && follow && f.sp == top {
-            return view.child(
+            controls = controls.child(
                 div()
-                    .text_color(rgb(MUTED))
-                    .child("Use Prev or Address to inspect reserved stack memory."),
+                    .pl_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(if invalid { RED } else { MUTED }))
+                    .child(label),
             );
+        }
+        let view = col().size_full().child(controls);
+        if stack && follow && f.sp == top {
+            return view.child(report(
+                "layers",
+                MUTED,
+                "Stack is empty. Go to an address to inspect reserved memory.",
+            ));
         }
         let cols = if self.format == 3 || self.format == DISASSEMBLY {
             1
@@ -436,37 +820,47 @@ impl Ide {
         } else {
             4
         };
-        let width = px(match cols {
-            1 => 315.,
-            4 => 107.,
-            _ => 50.,
-        });
+        let asm = self.format == DISASSEMBLY;
+        let cell = || div().flex_1().min_w_0().px_2().truncate();
+        let address = || div().w(px(84.)).flex_none().pl_3().text_color(rgb(MUTED));
         let mut head = row()
+            .h(px(23.))
             .flex_none()
-            .font_family(MONO)
-            .text_size(px(12.))
+            .bg(rgb(SECTION))
+            .text_size(px(11.))
             .text_color(rgb(MUTED))
-            .child(div().w(px(78.)).child("Address"));
+            .child(address().child("Address"));
         for i in 0..cols {
-            head = head.child(div().w(width).child(format!("+{}", i * unit)));
+            head = head.child(cell().child(if asm {
+                "Instruction".to_owned()
+            } else {
+                format!("+{:02X}", i * unit)
+            }));
         }
-        view = view.child(head);
+        let min_width = if unit == 4 && matches!(self.format, 1 | 2) {
+            480.
+        } else {
+            448.
+        };
+        let mut table = col()
+            .min_w(px(min_width))
+            .w_full()
+            .text_size(px(12.))
+            .font_family(MONO)
+            .child(head);
         let end = (base + page).min(top);
+        let sp_visible = self.stack_bottom(f).is_some();
         for start in (base..end).step_by((unit * cols) as usize) {
             let mut line = row()
+                .h(px(22.))
                 .flex_none()
-                .font_family(MONO)
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .w(px(78.))
-                        .text_color(rgb(MUTED))
-                        .child(format!("0x{start:05X}")),
-                );
+                .hover(|d| d.bg(rgb(SECTION)))
+                .child(address().child(format!("0x{start:05X}")));
             for i in 0..cols {
                 let a = start + i * unit;
                 if a >= end {
-                    break;
+                    line = line.child(cell());
+                    continue;
                 }
                 let n = if unit == 1 {
                     f.byte(a) as u32
@@ -474,17 +868,25 @@ impl Ide {
                     f.word(a)
                 };
                 let selected = a < self.highlight.end && a + unit > self.highlight.start;
+                let value = value_text(n, unit, self.format);
+                let detail = if asm {
+                    format!("{n:08X}    {value}")
+                } else {
+                    value
+                };
                 line = line.child(
-                    div()
+                    cell()
                         .id(("mem", a as usize))
-                        .w(width)
+                        .h_full()
+                        .line_height(px(22.))
                         .cursor_pointer()
-                        .when(a == f.pc, |d| d.bg(rgb(0x50392b)).text_color(rgb(ORANGE)))
-                        .when(a == f.sp && self.stack_bottom(f).is_some(), |d| {
-                            d.bg(rgb(0x23464b)).text_color(rgb(GREEN))
+                        .text_color(rgb(if n == 0 { QUIET } else { TEXT }))
+                        .when(a == f.pc, |d| d.bg(rgb(EMPHASIS)).text_color(rgb(ORANGE)))
+                        .when(a == f.sp && sp_visible, |d| {
+                            d.bg(rgb(0x1d3638)).text_color(rgb(GREEN))
                         })
-                        .when(selected, |d| d.bg(rgb(0x674226)).text_color(rgb(ORANGE)))
-                        .hover(|d| d.bg(rgb(ACTIVE)))
+                        .when(selected, |d| d.bg(rgb(0x414056)).text_color(rgb(0xffdb97)))
+                        .hover(|d| d.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.highlight = a..a + unit;
                             s.status = format!(
@@ -498,30 +900,67 @@ impl Ide {
                             );
                             cx.notify();
                         }))
-                        .child(value_text(n, unit, self.format)),
+                        .child(detail),
                 );
             }
-            view = view.child(line);
+            table = table.child(line);
         }
-        view
+        view.child(
+            div()
+                .id(("memory-grid", base as usize))
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .child(table),
+        )
     }
+
     pub fn problems(&self, cx: &mut Cx) -> Div {
-        let mut view = col().gap_1().p_2();
-        if let Some(out) = &self.output {
-            if out.diagnostics.is_empty() {
-                return view.child(format!("{}   ·   No problems", out.entry));
-            }
-            for (i, (loc, msg)) in out.diagnostics.iter().enumerate() {
-                view = view.child(
-                    link(
-                        format!("problem-{i}"),
-                        format!("{}:{}:{}   {msg}", loc.path, loc.line, loc.col),
-                        Action::Jump(loc.clone()),
-                        cx,
-                    )
-                    .text_color(rgb(RED)),
-                );
-            }
+        let mut view = col().py_1().text_size(px(12.));
+        let Some(out) = &self.output else {
+            return view.child(report(
+                "info",
+                MUTED,
+                if self.busy {
+                    "Checking project…"
+                } else {
+                    "Build a program to see diagnostics."
+                },
+            ));
+        };
+        if out.diagnostics.is_empty() {
+            return view.child(report(
+                "check",
+                GREEN,
+                format!("No problems in {}", out.entry),
+            ));
+        }
+        for (i, (loc, msg)) in out.diagnostics.iter().enumerate() {
+            let at = loc.clone();
+            let path = format!("{}:{}:{}", loc.path, loc.line, loc.col);
+            let go = row()
+                .id(("diagnostic", i))
+                .w_full()
+                .flex_none()
+                .py_1()
+                .px_3()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(ACTIVE)))
+                .child(glyph("error", 15., RED))
+                .child(div().flex_1().min_w_0().child(msg.clone()))
+                .child(
+                    div()
+                        .max_w(px(196.))
+                        .font_family(MONO)
+                        .text_size(px(11.))
+                        .text_color(rgb(LINK))
+                        .truncate()
+                        .child(path.clone()),
+                )
+                .tooltip(ui::tip(path))
+                .on_click(cx.listener(move |s, _, w, cx| s.open(&at.path, Some(&at), w, cx)));
+            view = view.child(go);
         }
         view
     }
@@ -529,25 +968,18 @@ impl Ide {
         const PAGE: usize = 80;
         let Some(out) = &self.output else {
             return col()
-                .p_3()
-                .child("Build a program to inspect its compiler stages.");
+                .child(report(
+                    "tools",
+                    MUTED,
+                    "Build a program to inspect its compiler stages.",
+                ))
+                .child(
+                    row()
+                        .px_3()
+                        .child(action("Build", Action::Build, cx).bg(rgb(ACTIVE))),
+                );
         };
         let b = &out.build;
-        let mut controls = row().flex_wrap().gap_1();
-        for (i, t) in ["Tokens", "AST", "Types", "Functions", "Assembly", "Words"]
-            .iter()
-            .enumerate()
-        {
-            controls = controls.child(
-                button(format!("stage-{i}"), *t, cx, move |s, _, _| {
-                    s.stage = i;
-                    s.page = 0;
-                })
-                .when(i == self.stage, |v| {
-                    v.bg(rgb(ACTIVE)).text_color(rgb(GREEN))
-                }),
-            );
-        }
         let count = match self.stage {
             0 => b.tokens.len(),
             1 => b.nodes.len(),
@@ -557,50 +989,110 @@ impl Ide {
             _ => b.program.as_ref().map_or(0, |p| p.words.len()),
         };
         let start = self.page.min(count.saturating_sub(1) / PAGE) * PAGE;
-        controls = controls
-            .child(button("stage-prev", "‹", cx, |s, _, _| {
-                s.page = s.page.saturating_sub(1)
-            }))
-            .child(format!(
-                "{} / {}",
-                if count == 0 { 0 } else { start / PAGE + 1 },
-                count.div_ceil(PAGE)
-            ))
-            .child(button("stage-next", "›", cx, move |s, _, _| {
-                if start + PAGE < count {
-                    s.page += 1;
-                }
-            }));
-        let mut view = col().p_2().child(controls);
+        let mut tabs = row()
+            .id("stage-options")
+            .overflow_x_scroll()
+            .min_w_0()
+            .flex_1()
+            .gap_1();
+        for (i, name) in ["Tokens", "AST", "Types", "Functions", "Assembly", "Words"]
+            .into_iter()
+            .enumerate()
+        {
+            tabs = tabs.child(
+                button(format!("stage-{i}"), name, cx, move |s, _, _| {
+                    s.stage = i;
+                    s.page = 0;
+                })
+                .px_1()
+                .text_color(rgb(MUTED))
+                .when(i == self.stage, |d| d.bg(rgb(ACTIVE)).text_color(rgb(TEXT))),
+            );
+        }
+        let controls = row()
+            .flex_none()
+            .h(px(34.))
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .child(tabs)
+            .when(count > PAGE, |d| {
+                d.child(divider_line())
+                    .child(
+                        tool(
+                            "stage-prev",
+                            "chevron-left",
+                            "Previous page",
+                            cx,
+                            move |s, _, _| s.page = (start / PAGE).saturating_sub(1),
+                        )
+                        .when(start == 0, |d| d.opacity(0.4)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.))
+                            .child(format!("{} / {}", start / PAGE + 1, count.div_ceil(PAGE))),
+                    )
+                    .child(
+                        tool(
+                            "stage-next",
+                            "chevron-right",
+                            "Next page",
+                            cx,
+                            move |s, _, _| {
+                                if start + PAGE < count {
+                                    s.page = start / PAGE + 1;
+                                }
+                            },
+                        )
+                        .when(start + PAGE >= count, |d| d.opacity(0.4)),
+                    )
+            });
+        let view = col().size_full().text_size(px(12.)).child(controls);
+        if count == 0 {
+            return view.child(report("info", MUTED, "No data for this stage."));
+        }
+        let mut records = col()
+            .id(format!("stage-{}-{start}", self.stage))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .font_family(MONO);
         let mut asm = out.assembly.lines().skip(start);
         for i in start..(start + PAGE).min(count) {
-            let (text, at) = match self.stage {
+            let (key, value, at) = match self.stage {
                 0 => {
                     let tok = &b.tokens[i];
                     (
-                        format!("{:12}  {}", tok.kind, tok.text),
+                        tok.kind.to_string(),
+                        tok.text.clone(),
                         Some(out.source(tok.span)),
                     )
                 }
                 1 => {
-                    let n = &b.nodes[i];
+                    let node = &b.nodes[i];
                     (
-                        format!("#{i}  {}  {}   {:?}", n.kind, n.text, n.children),
-                        Some(out.source(n.span)),
+                        node.kind.to_string(),
+                        format!("{}   {:?}", node.text, node.children),
+                        Some(out.source(node.span)),
                     )
                 }
                 2 => {
                     let (id, t) = b.analysis.as_ref().unwrap().types.get_index(i).unwrap();
-                    let n = &b.nodes[*id];
+                    let node = &b.nodes[*id];
                     (
-                        format!("{}  {}   →   {t}", n.kind, n.text),
-                        Some(out.source(n.span)),
+                        node.kind.to_string(),
+                        format!("{}   →   {t}", node.text),
+                        Some(out.source(node.span)),
                     )
                 }
                 3 => {
                     let (name, f) = b.analysis.as_ref().unwrap().functions.get_index(i).unwrap();
                     (
-                        format!("{name}   {}   0x{:05X}   {} slots", f.ty, f.entry, f.slots),
+                        name.to_string(),
+                        format!("{}   0x{:05X}   {} slots", f.ty, f.entry, f.slots),
                         Some(out.source(b.nodes[f.node].span)),
                     )
                 }
@@ -611,10 +1103,11 @@ impl Ide {
                         .and_then(|p| p.addresses.get(i))
                         .copied()
                         .flatten()
-                        .map(|r| format!("{:05X}", r.start))
-                        .unwrap_or_else(|| "     ".into());
+                        .map(|r| format!("0x{:05X}", r.start))
+                        .unwrap_or_default();
                     (
-                        format!("{address}   {}", asm.next().unwrap_or("")),
+                        address,
+                        asm.next().unwrap_or_default().to_owned(),
                         out.lines[i].clone(),
                     )
                 }
@@ -622,22 +1115,54 @@ impl Ide {
                     let word = b.program.as_ref().unwrap().words[i];
                     let pc = i as u32 * 4;
                     (
-                        format!("{pc:05X}   {word:08X}   {}", ember_asm::disassemble(word)),
+                        format!("0x{pc:05X}"),
+                        format!("{word:08X}    {}", ember_asm::disassemble(word)),
                         out.at(pc).cloned(),
                     )
                 }
             };
-            view = view.child(
-                button(format!("record-{i}"), text, cx, move |s, w, cx| {
-                    if let Some(at) = &at {
-                        s.open(&at.path, Some(at), w, cx)
-                    }
-                })
-                .font_family(MONO)
-                .text_size(px(12.))
-                .truncate(),
-            );
+            let mut record = row()
+                .id(("record", i))
+                .h(px(23.))
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .child(
+                    div()
+                        .w(px(48.))
+                        .flex_none()
+                        .text_color(rgb(QUIET))
+                        .child(format!("#{i}")),
+                )
+                .child(
+                    div()
+                        .w(px(110.))
+                        .truncate()
+                        .text_color(rgb(LINK))
+                        .child(key.clone()),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(value.clone()))
+                .tooltip(ui::tip(format!("{key}    {value}")));
+            if let Some(loc) = at {
+                record = record
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(ACTIVE)))
+                    .child(
+                        div()
+                            .max_w(px(135.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "{}:{}",
+                                loc.path.rsplit('/').next().unwrap_or_default(),
+                                loc.line
+                            )),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.open(&loc.path, Some(&loc), w, cx)));
+            }
+            records = records.child(record);
         }
-        view
+        view.child(records)
     }
 }
