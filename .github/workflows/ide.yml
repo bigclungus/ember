@@ -112,16 +112,27 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path out
           Copy-Item ide/target/release/ember-ide.exe out/Ember-windows-x64.exe
-      - name: Package macOS application
-        if: runner.os == 'macOS'
+      # Gate the entire step so no other event receives the signing identity.
+      - name: Sign macOS application with Developer ID
+        id: macos-sign
+        if: >-
+          runner.os == 'macOS' && github.repository == 'bigclungus/ember' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/native-ide' || github.ref == 'refs/heads/main' ||
+           startsWith(github.ref, 'refs/tags/ide-v'))
         env:
           PLATFORM: ${{ matrix.platform }}
-          APPLE_P12_BASE64: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_P12_BASE64 || '' }}
-          APPLE_P12_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_P12_PASSWORD || '' }}
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
           APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_ID || '' }}
           APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_TEAM_ID || '' }}
           APPLE_APP_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_APP_PASSWORD || '' }}
-        run: bash ide/packaging/macos.sh
+        run: bash ide/packaging/macos.sh developer-id
+      - name: Package ad hoc macOS preview
+        if: runner.os == 'macOS' && steps.macos-sign.outcome == 'skipped'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash ide/packaging/macos.sh adhoc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Ember-${{ matrix.platform }}
