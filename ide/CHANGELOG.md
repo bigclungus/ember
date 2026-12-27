@@ -1,5 +1,13 @@
 # Ember IDE changelog
 
+## 0.1.9
+
+- Local folders now pick up file and directory changes from disk automatically, including edits to clean tabs. Use **Refresh Folder** to rescan manually.
+- Explorer shows empty folders. Create nested directories with **New Folder** (Ctrl+Shift+N or Command+Shift+N). Named workspaces and ZIP exports retain empty folders.
+- **New File** creates files on disk immediately in local folders. You can rename saved files or permanently delete them after confirmation.
+- Unsaved edits survive external changes and deletions. Conflict indicators appear in tabs and Explorer. Export a copy before choosing **Reload Active File from Disk** to discard local edits.
+- Automatic refresh pauses while sharing. Hosts can confirm a refresh before sharing external changes with collaborators.
+
 ## 0.1.8
 
 - Added multi-project workspaces using `ember.workspace.toml` in the desktop IDE, web IDE and CLI.
