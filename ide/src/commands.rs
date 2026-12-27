@@ -11,6 +11,7 @@ pub enum Prompt {
     Symbols,
     Workspace,
     New,
+    NewFolder,
     NewWorkspace,
     Fork,
     Rename,
@@ -34,6 +35,7 @@ impl Prompt {
             Self::Symbols => "Go to symbol",
             Self::Workspace => "Open saved workspace",
             Self::New => "New file · relative path",
+            Self::NewFolder => "New folder · relative path",
             Self::NewWorkspace => "New workspace",
             Self::Fork => "Fork into a named local workspace",
             Self::Rename => "Rename file",
@@ -72,6 +74,8 @@ pub enum Action {
     Save,
     SaveAll,
     Folder,
+    RefreshFolder,
+    ReloadFile,
     Import,
     Zip,
     Export,
@@ -104,12 +108,15 @@ fn palette() -> Vec<(&'static str, Action)> {
     use Action::*;
     vec![
         ("Open local folder", Folder),
+        ("Refresh folder from disk", RefreshFolder),
+        ("Reload active file from disk", ReloadFile),
         ("Open workspace ZIP", Import),
         ("Open saved workspace", Ask(Prompt::Workspace)),
         ("Open Starter workspace", Switch("Starter".into())),
         ("New workspace", Ask(Prompt::NewWorkspace)),
         ("Fork current workspace", Ask(Prompt::Fork)),
         ("New file", Ask(Prompt::New)),
+        ("New folder", Ask(Prompt::NewFolder)),
         ("Quick open  ·  Ctrl P", Ask(Prompt::Open)),
         ("Search workspace  ·  Ctrl Shift F", Ask(Prompt::Search)),
         ("Go to symbol", Ask(Prompt::Symbols)),
@@ -176,6 +183,16 @@ impl Ide {
             return items;
         };
         let mut add = |name: String, action: Action| {
+            if matches!(action, Action::RefreshFolder) && self.project.root.is_none() {
+                return;
+            }
+            if matches!(action, Action::ReloadFile)
+                && (self.project.root.is_none()
+                    || self.session.is_some()
+                    || !self.project.files.contains_key(&self.project.active))
+            {
+                return;
+            }
             if name.to_lowercase().contains(&text) && items.len() < 120 {
                 items.push((name, action));
             }
@@ -186,6 +203,8 @@ impl Ide {
                     if matches!(
                         a,
                         Action::Folder
+                            | Action::RefreshFolder
+                            | Action::ReloadFile
                             | Action::Import
                             | Action::Zip
                             | Action::Save
@@ -194,6 +213,7 @@ impl Ide {
                             | Action::Ask(
                                 Prompt::Rename
                                     | Prompt::New
+                                    | Prompt::NewFolder
                                     | Prompt::Fork
                                     | Prompt::Workspace
                                     | Prompt::NewWorkspace
@@ -323,21 +343,15 @@ impl Ide {
         }
         let result = (|| -> Result<()> {
             match p {
+                Prompt::NewFolder => self.create_folder(&value)?,
                 Prompt::New | Prompt::Rename => {
-                    ensure!(
-                        project::valid(&value),
-                        "Expected a relative Ember, assembly, TypeScript or configuration filename"
-                    );
-                    ensure!(
-                        !self
-                            .project
-                            .files
-                            .keys()
-                            .any(|name| name.eq_ignore_ascii_case(&value)),
-                        "File already exists"
-                    );
+                    self.project.validate_new_file(&value)?;
                     let text = if p == Prompt::Rename {
                         let old = self.mutable_file()?;
+                        if self.project.root.is_some() {
+                            self.project.rename_local(&old, &value)?;
+                            self.folders.cancel_scan();
+                        }
                         let text = self.project.files.remove(&old).unwrap();
                         if self.project.entry == old {
                             self.project.entry = value.clone();
@@ -361,6 +375,10 @@ impl Ide {
                     } else {
                         String::new()
                     };
+                    if self.project.root.is_some() && p == Prompt::New {
+                        self.project.create_local(&value, &text)?;
+                        self.folders.cancel_scan();
+                    }
                     self.put(value.clone(), text, w, cx);
                     if value == project::WORKSPACE {
                         self.project.entry = project::primary(&self.project.files);
@@ -427,8 +445,8 @@ impl Ide {
     fn mutable_file(&self) -> Result<String> {
         let path = &self.project.active;
         ensure!(
-            self.project.root.is_none(),
-            "Rename or delete local files in Finder or Explorer, then reopen the folder"
+            self.project.root.is_none() || self.session.is_none(),
+            "Stop sharing before renaming or deleting local files"
         );
         ensure!(self.project.files.contains_key(path), "Read only");
         ensure!(
@@ -448,7 +466,7 @@ impl Ide {
             "Save local edits before switching workspaces"
         );
         ensure!(
-            !self.project.guest || self.project.files.is_empty(),
+            !self.project.guest || (self.project.files.is_empty() && self.project.dirs.is_empty()),
             "Fork the temporary workspace before switching"
         );
         self.project.autosave()
@@ -548,13 +566,8 @@ impl Ide {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .to_string();
-                            if !project::valid(&name)
-                                || s.project
-                                    .files
-                                    .keys()
-                                    .any(|p| p.eq_ignore_ascii_case(&name))
-                            {
-                                s.error(format!("Duplicate or unsupported file {name}"));
+                            if let Err(e) = s.project.validate_new_file(&name) {
+                                s.error(e);
                                 break;
                             }
                             match std::fs::File::open(path)
@@ -589,12 +602,32 @@ impl Ide {
         } else {
             self.project.active.rsplit('/').next().unwrap_or("")
         };
+        // A live folder update can change or close the active tab while
+        // the system save dialog is open. Export what the user picked.
+        let snapshot = Project {
+            active: self.project.active.clone(),
+            files: if zip {
+                self.project.files.clone()
+            } else {
+                self.project
+                    .files
+                    .get_key_value(&self.project.active)
+                    .map(|(p, t)| Files::from([(p.clone(), t.clone())]))
+                    .unwrap_or_default()
+            },
+            dirs: if zip {
+                self.project.dirs.clone()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
         let pick = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn_in(w, async move |this, cx| {
             if let Ok(Ok(Some(path))) = pick.await {
                 let _ = cx.update(|_, cx| {
                     this.update(cx, |s, cx| {
-                        match s.project.export(&path, zip) {
+                        match snapshot.export(&path, zip) {
                             Ok(()) => s.log("Exported"),
                             Err(e) => s.error(e),
                         }
@@ -661,15 +694,20 @@ impl Ide {
                 self.status = "Saved".into();
             }
             Action::Folder => self.picker(true, w, cx),
+            Action::RefreshFolder => self.refresh_folder(w, cx)?,
+            Action::ReloadFile => self.reload_file(w, cx)?,
             Action::Import => self.picker(false, w, cx),
             Action::Export | Action::Zip => self.export(matches!(a, Action::Zip), w, cx),
             Action::Close => self.close_tab(&file, w, cx),
             Action::Delete => {
                 let path = self.mutable_file()?;
+                let root = self.project.root.clone();
+                let original = self.project.files[&path].clone();
                 let result = w.prompt(
                     PromptLevel::Warning,
-                    &format!("Delete {path} from the workspace?"),
-                    None,
+                    &format!("Delete {path}?"),
+                    root.as_ref()
+                        .map(|_| "This permanently deletes the file from disk."),
                     &["Cancel", "Delete"],
                     cx,
                 );
@@ -679,6 +717,21 @@ impl Ide {
                             this.update(cx, |s, cx| {
                                 if s.mutable_file().ok().as_ref() != Some(&path) {
                                     return;
+                                }
+                                if s.project.root != root
+                                    || s.project.files.get(&path) != Some(&original)
+                                {
+                                    s.error("The file changed. Delete cancelled.");
+                                    cx.notify();
+                                    return;
+                                }
+                                if root.is_some() {
+                                    if let Err(e) = s.project.delete_local(&path) {
+                                        s.error(e);
+                                        cx.notify();
+                                        return;
+                                    }
+                                    s.folders.cancel_scan();
                                 }
                                 s.project.files.remove(&path);
                                 s.index.borrow_mut().remove(&path);

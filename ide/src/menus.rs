@@ -7,7 +7,10 @@ gpui::actions!(
     ember,
     [
         NewFile,
+        NewFolder,
         OpenFolder,
+        RefreshFolder,
+        ReloadFile,
         SaveFile,
         SaveAll,
         CloseTab,
@@ -47,7 +50,10 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("File").items([
             M::action("New File…", NewFile),
+            M::action("New Folder…", NewFolder),
             M::action("Open Folder…", OpenFolder),
+            M::action("Refresh Folder", RefreshFolder),
+            M::action("Reload Active File from Disk", ReloadFile),
             M::action("Quick Open…", QuickOpen),
             M::separator(),
             M::action("Save", SaveFile),
@@ -94,7 +100,9 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         return route!(view, Quit=>Action::Quit);
     }
     route!(view,
-        NewFile=>Action::Ask(Prompt::New),OpenFolder=>Action::Folder,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
+        NewFile=>Action::Ask(Prompt::New),NewFolder=>Action::Ask(Prompt::NewFolder),
+        OpenFolder=>Action::Folder,RefreshFolder=>Action::RefreshFolder,
+        ReloadFile=>Action::ReloadFile,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,
         ShowPreferences=>Action::Preferences,CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,

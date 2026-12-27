@@ -109,7 +109,7 @@ pub(crate) fn changed_span(old: &str, next: &str) -> (usize, usize, usize) {
     (prefix, old.len() - suffix, suffix)
 }
 
-fn validate(files: &Files) -> Result<()> {
+pub(super) fn validate(files: &Files) -> Result<()> {
     ensure!(
         files.len() <= 1024 && files.values().map(String::len).sum::<usize>() <= 16_000_000,
         "Shared workspace too large"

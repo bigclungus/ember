@@ -8,6 +8,7 @@ mod commands;
 mod devices;
 mod display;
 mod engine;
+mod folders;
 mod hardware;
 mod icons;
 mod inspector;
@@ -80,6 +81,7 @@ enum Panel {
 }
 struct Ide {
     project: Project,
+    folders: folders::FolderSync,
     references: Files,
     editors: BTreeMap<String, Entity<EditorState>>,
     index: language::Shared,
@@ -179,6 +181,7 @@ impl Ide {
         .detach();
         let mut s = Self {
             project,
+            folders: Default::default(),
             references: Files::new(),
             editors: BTreeMap::new(),
             index,
@@ -268,6 +271,7 @@ impl Ide {
         s
     }
     fn initialize(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.watch_folder(w, cx);
         for name in [MANUAL, SDK] {
             self.references.insert(
                 name.into(),
@@ -721,6 +725,7 @@ impl Ide {
             self.engine.send(Command::RenderDevices(self.drawing));
         }
         let now = Instant::now();
+        self.poll_folder(now, w, cx);
         let save = self.persist.is_some_and(|t| now >= t);
         let compile = self.pending.is_some_and(|t| now >= t);
         if (save || compile) && !self.pending_symbols.is_empty() {

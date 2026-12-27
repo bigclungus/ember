@@ -70,6 +70,7 @@ impl Ide {
                     cx,
                     |s, _, cx| {
                         if let Some(session) = s.session.take() {
+                            s.folders.cancel_scan();
                             session.stop();
                         }
                         s.peers.clear();
@@ -95,6 +96,7 @@ impl Ide {
                     |s, _, cx| {
                         match share::Session::host(&s.name, &s.project.files, &s.project.entry) {
                             Ok(session) => {
+                                s.folders.cancel_scan();
                                 s.session = Some(session);
                                 s.share_status = "Connecting…".into();
                                 s.peers.clear();
@@ -113,7 +115,7 @@ impl Ide {
                 |s, w, cx| s.ask(Prompt::Join, "", w, cx),
             ));
         }
-        if self.project.guest && !self.project.files.is_empty() {
+        if self.project.guest && (!self.project.files.is_empty() || !self.project.dirs.is_empty()) {
             controls = controls.child(command(
                 "share-fork",
                 "repo-forked",
@@ -125,8 +127,10 @@ impl Ide {
 
         let notice = if self.project.guest {
             "Shared files stay in memory. Fork to keep a copy. Review shared TypeScript before running it."
+        } else if self.project.root.is_some() {
+            "Anyone with the link can edit every file, including unsaved changes. Automatic disk updates pause while sharing. Use Refresh Folder to include external changes and Save to write to disk."
         } else {
-            "Anyone with the link can edit every file, including unsaved changes. Save to write changes to your local folder."
+            "Anyone with the link can edit every file, including unsaved changes."
         };
         let mut body = col().flex_none().p_3().gap_2().child(
             row()
@@ -282,6 +286,7 @@ impl Ide {
                     self.marks(cx);
                 }
                 share::Event::Ended(reason) => {
+                    self.folders.cancel_scan();
                     self.session = None;
                     self.peers.clear();
                     self.share_status = reason;
@@ -371,7 +376,11 @@ impl Ide {
 
 // GPUI selections are byte ranges. Keep both ends anchored to unaffected text
 // when another peer inserts or deletes content above the visible selection.
-fn map_selection(old: &str, next: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+pub(crate) fn map_selection(
+    old: &str,
+    next: &str,
+    range: std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
     let (start, end, suffix) = share::changed_span(old, next);
     let map = |offset: usize| {
         if offset <= start {

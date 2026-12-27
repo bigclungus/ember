@@ -1,3 +1,7 @@
+mod local;
+mod refresh;
+pub(super) mod watch;
+
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,8 +39,13 @@ pub fn supported(p: &str) -> bool {
         )
 }
 pub fn valid(p: &str) -> bool {
-    supported(p)
-        && p.len() <= 1024
+    supported(p) && valid_path(p)
+}
+fn excluded(part: &str) -> bool {
+    part.starts_with('.') || matches!(part, "target" | "node_modules" | "dist" | "build")
+}
+fn valid_path(p: &str) -> bool {
+    p.len() <= 1024
         && p.split('/').all(|part| {
             let name = part.split('.').next().unwrap_or("").to_ascii_uppercase();
             !part.is_empty()
@@ -49,6 +58,41 @@ pub fn valid(p: &str) -> bool {
                     && (name.starts_with("COM") || name.starts_with("LPT"))
                     && name.as_bytes()[3].is_ascii_digit())
         })
+}
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i])
+}
+
+// Recheck the root and every component at write time. create_dir_all would
+// follow a symlink substituted for a folder since the last disk scan.
+fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
+    ensure!(
+        valid_path(path) && path.split('/').count() <= 32 && !path.split('/').any(excluded),
+        "Choose a relative path outside hidden or generated directories"
+    );
+    ensure!(
+        root.symlink_metadata()?.is_dir() && root.canonicalize()? == root,
+        "Workspace folder changed"
+    );
+    for dir in parents(path) {
+        let folder = root.join(dir);
+        let meta = match folder.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !create_parents {
+                    break;
+                }
+                fs::create_dir(&folder)?;
+                folder.symlink_metadata()?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            meta.is_dir() && folder.canonicalize()?.starts_with(root),
+            "Invalid or changed folder {dir}"
+        );
+    }
+    Ok(root.join(path))
 }
 pub fn workspace(files: &Files) -> ember_compiler::Result<Option<ember_compiler::Workspace>> {
     files
@@ -135,6 +179,8 @@ pub struct Project {
     pub tabs: Vec<String>,
     pub breaks: BTreeSet<(String, usize)>,
     pub files: Files,
+    /// Workspace-relative folders, including empty ones, without a trailing slash.
+    pub dirs: BTreeSet<String>,
     #[serde(skip)]
     pub root: Option<PathBuf>,
     #[serde(skip)]
@@ -206,6 +252,64 @@ fn atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>, new: boo
 impl Project {
     pub const DEFAULT_NAME: &'static str = "Workspace";
 
+    // Check the entire namespace independently of archive order. A folder
+    // may be implied only by a descendant, and file and folder names must
+    // remain distinct on case-insensitive filesystems.
+    fn checked_dirs(&self, file: Option<&str>, folder: Option<&str>) -> Result<BTreeSet<String>> {
+        let mut dirs = BTreeSet::new();
+        let mut used = BTreeSet::new();
+        for p in self.files.keys().map(String::as_str).chain(file) {
+            ensure!(
+                valid(p) && used.insert(p.to_ascii_lowercase()),
+                "Invalid or duplicate file {p}"
+            );
+            dirs.extend(parents(p).map(str::to_owned));
+        }
+        for p in &self.dirs {
+            ensure!(valid_path(p), "Invalid folder {p}");
+            dirs.insert(p.clone());
+            dirs.extend(parents(p).map(str::to_owned));
+            ensure!(dirs.len() <= 5000, "Too many folders");
+        }
+        if let Some(p) = folder {
+            ensure!(
+                valid_path(p),
+                "Use a relative folder path inside the workspace"
+            );
+            ensure!(dirs.insert(p.to_owned()), "Folder already exists");
+            dirs.extend(parents(p).map(str::to_owned));
+        }
+        ensure!(used.len() + dirs.len() <= 5000, "Select a smaller project");
+        for dir in &dirs {
+            ensure!(
+                used.insert(dir.to_ascii_lowercase()),
+                "File or folder name conflict at {dir}"
+            );
+        }
+        Ok(dirs)
+    }
+    pub fn validate_new_file(&self, path: &str) -> Result<()> {
+        self.checked_dirs(Some(path), None)?;
+        if let Some(root) = &self.root {
+            let target = destination(root, path, false)?;
+            match target.symlink_metadata() {
+                Ok(_) => return Err(anyhow!("{path} already exists on disk")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+    pub fn new_folder(&mut self, path: &str) -> Result<()> {
+        ensure!(!self.guest, "Fork the temporary workspace first");
+        let dirs = self.checked_dirs(None, Some(path))?;
+        if let Some(root) = &self.root {
+            fs::create_dir(destination(root, path, true)?)?;
+        }
+        self.dirs = dirs;
+        Ok(())
+    }
+
     pub fn load(name: &str) -> Result<Self> {
         Self::load_at(name, &store(name)?)
     }
@@ -220,7 +324,7 @@ impl Project {
             return Ok(Self::from_files(name, files));
         }
         let mut p: Self = serde_json::from_slice(&fs::read(path)?)?;
-        ensure!(p.files.keys().all(|s| valid(s)), "Invalid workspace path");
+        p.dirs = p.checked_dirs(None, None)?;
         p.name = name.into();
         p.normalize();
         Ok(p)
@@ -261,32 +365,42 @@ impl Project {
         Ok(())
     }
     pub fn fork(&self, name: &str) -> Result<Self> {
+        self.fork_at(name, &store(name)?)
+    }
+    fn fork_at(&self, name: &str, path: &Path) -> Result<Self> {
         let mut p = Self::from_files(name, self.files.clone());
+        p.dirs = self.checked_dirs(None, None)?;
         p.entry = self.entry.clone();
         p.active = self.active.clone();
         p.breaks = self.breaks.clone();
         p.normalize();
-        atomic(
-            &store(name)?,
-            |file| Ok(serde_json::to_writer(file, &p)?),
-            true,
-        )?;
+        atomic(path, |file| Ok(serde_json::to_writer(file, &p)?), true)?;
         Ok(p)
     }
     pub fn open(path: &Path) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut bytes = 0;
         let mut files = Files::new();
+        let mut dirs = BTreeSet::new();
         if path.is_file() {
             let mut zip = ZipArchive::new(fs::File::open(path)?)?;
             ensure!(zip.len() <= 5000, "Archive too large");
             for i in 0..zip.len() {
                 let f = zip.by_index(i)?;
-                if f.is_file() && supported(f.name()) {
+                if f.is_dir() {
+                    let dir = f
+                        .name()
+                        .strip_suffix('/')
+                        .ok_or_else(|| anyhow!("Invalid archive folder"))?;
+                    ensure!(valid_path(dir), "Invalid archive folder {dir}");
+                    dirs.insert(dir.to_owned());
+                } else if f.is_file() && supported(f.name()) {
                     insert(&mut files, f.name().into(), f, &mut bytes)?;
                 }
             }
             let mut p = Self::from_files(&name, files);
+            p.dirs = dirs;
+            p.dirs = p.checked_dirs(None, None)?;
             p.guest = true;
             return Ok(p);
         }
@@ -300,13 +414,17 @@ impl Project {
                 let e = entry?;
                 let nm = e.file_name();
                 let Some(n) = nm.to_str() else { continue };
-                if n.starts_with('.') || matches!(n, "target" | "node_modules" | "dist" | "build") {
+                if excluded(n) {
                     continue;
                 }
                 let target = e.path();
                 let rel = target.strip_prefix(&root)?;
                 ensure!(rel.components().count() <= 32, "Directory too deep");
                 if e.file_type()?.is_dir() {
+                    dirs.insert(
+                        rel.to_string_lossy()
+                            .replace(std::path::MAIN_SEPARATOR, "/"),
+                    );
                     pending.push(target);
                 } else if e.file_type()?.is_file() && supported(n) {
                     insert(
@@ -320,6 +438,8 @@ impl Project {
             }
         }
         let mut p = Self::from_files(&name, files);
+        p.dirs = dirs;
+        p.dirs = p.checked_dirs(None, None)?;
         p.root = Some(root);
         p.disk = p.files.clone();
         Ok(p)
@@ -335,30 +455,15 @@ impl Project {
         let Some(root) = &self.root else {
             return self.autosave();
         };
-        ensure!(valid(p), "Invalid path");
-        let text = &self.files.get(p).ok_or_else(|| anyhow!("Read only"))?;
-        let mut parent = root.clone();
-        let mut parts = p.split('/').peekable();
-        while let Some(part) = parts.next() {
-            parent.push(part);
-            if parts.peek().is_none() {
-                break;
-            }
-            if !parent.try_exists()? {
-                fs::create_dir(&parent)?;
-            }
-            ensure!(
-                parent.symlink_metadata()?.is_dir() && parent.canonicalize()?.starts_with(root),
-                "Folder changed"
-            );
-        }
-        let path = parent;
+        let text = self.files.get(p).ok_or_else(|| anyhow!("Read only"))?;
+        self.checked_dirs(None, None)?;
+        let path = destination(root, p, true)?;
         if let Some(old) = self.disk.get(p) {
             ensure!(
                 path.symlink_metadata()?.is_file()
                     && path.canonicalize()?.starts_with(root)
                     && fs::read_to_string(&path)? == *old,
-                "{p} changed on disk. Export a copy and reopen."
+                "{p} changed on disk. Export your edits, then choose Reload active file from disk."
             );
         }
         atomic(
@@ -366,7 +471,8 @@ impl Project {
             |f| Ok(f.write_all(text.as_bytes())?),
             !self.disk.contains_key(p),
         )?;
-        self.disk.insert(p.into(), (*text).clone());
+        self.disk.insert(p.into(), text.clone());
+        self.dirs.extend(parents(p).map(str::to_owned));
         Ok(())
     }
     pub fn export(&self, path: &Path, all: bool) -> Result<()> {
@@ -375,8 +481,10 @@ impl Project {
             |f| {
                 if all {
                     let mut zip = ZipWriter::new(f);
+                    for dir in self.checked_dirs(None, None)? {
+                        zip.add_directory(format!("{dir}/"), SimpleFileOptions::default())?;
+                    }
                     for (name, text) in &self.files {
-                        ensure!(valid(name), "Invalid path");
                         zip.start_file(name, SimpleFileOptions::default())?;
                         zip.write_all(text.as_bytes())?;
                     }
@@ -463,6 +571,102 @@ mod tests {
         let imported = Project::open(&archive)?;
         assert_eq!(imported.entry, project.entry);
         assert_eq!(imported.files, project.files);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_folders_survive_disk_zip_and_named_forks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("one/empty"))?;
+        fs::create_dir(root.join(".git"))?;
+        fs::create_dir(root.join("target"))?;
+        let mut p = Project::open(&root)?;
+        assert_eq!(p.dirs, BTreeSet::from(["one".into(), "one/empty".into()]));
+        p.new_folder("one/nested/leaf")?;
+        assert!(root.join("one/nested/leaf").is_dir());
+        assert!(p.dirs.contains("one/nested"));
+        assert!(p.files.is_empty());
+        assert_eq!(p.dirs, Project::open(&root)?.dirs);
+        let archive = dir.path().join("empty.zip");
+        p.export(&archive, true)?;
+        let mut temporary = Project::open(&archive)?;
+        assert_eq!(temporary.dirs, p.dirs);
+        assert!(temporary.new_folder("guest").is_err());
+        let path = dir.path().join("saved.json");
+        let mut fork = temporary.fork_at("Saved", &path)?;
+        assert_eq!(fork.dirs, p.dirs);
+        assert_eq!(Project::load_at("Saved", &path)?.dirs, p.dirs);
+        fork.new_folder("extra")?;
+        fs::write(&path, serde_json::to_vec(&fork)?)?;
+        assert_eq!(Project::load_at("Saved", &path)?.dirs, fork.dirs);
+        assert!(!root.join("extra").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_and_file_names_share_a_namespace() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = Project::open(dir.path())?;
+        p.new_folder("a/b.mbr")?;
+        for path in [
+            "a",
+            "A",
+            "a/b.mbr",
+            "a/../outside",
+            "a//b",
+            "a/",
+            "/bad",
+            "a/.git",
+            "build",
+            "a/node_modules",
+            "CON",
+            "a\\b",
+        ] {
+            assert!(p.new_folder(path).is_err(), "{path}");
+        }
+        for path in [
+            "a/b.mbr",
+            "a/B.mbr",
+            "a/.env/main.mbr",
+            "dist/test.mbr",
+            "a/../out.mbr",
+        ] {
+            assert!(p.validate_new_file(path).is_err(), "{path}");
+        }
+        let file = "a/new/lib.mbr";
+        p.validate_new_file(file)?;
+        assert!(!dir.path().join("a/new").exists());
+        p.files.insert(file.into(), "fn test() {}".into());
+        assert!(p.new_folder("a/new").is_err());
+        assert!(p.new_folder("a/new/lib.mbr/child").is_err());
+        assert!(p.validate_new_file("a/new/lib.mbr/main.mbr").is_err());
+        p.save(file)?;
+        assert!(p.dirs.contains("a/new"));
+        assert_eq!(fs::read_to_string(dir.path().join(file))?, "fn test() {}");
+        fs::write(dir.path().join("external.mbr"), "")?;
+        assert!(p.validate_new_file("external.mbr").is_err());
+        assert!(p.new_folder("external.mbr/child").is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_folders_cannot_redirect_writes_through_symlinks() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let child = dir.path().join("child");
+        fs::create_dir(&child)?;
+        let mut p = Project::open(dir.path())?;
+        fs::remove_dir(&child)?;
+        symlink(outside.path(), &child)?;
+        assert!(p.new_folder("child/escape/nested").is_err());
+        let file = "child/escape/lib.mbr";
+        assert!(p.validate_new_file(file).is_err());
+        p.files.insert(file.into(), String::new());
+        assert!(p.save(file).is_err());
+        assert!(!outside.path().join("escape").exists());
         Ok(())
     }
 

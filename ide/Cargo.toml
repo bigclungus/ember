@@ -31,6 +31,7 @@ sha2 = "0.10"
 tempfile = "3"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 directories = "6"
+notify = "9.0.1"
 image = { version = "0.25", default-features = false }
 lsp-types = "0.97"
 similar = "2"

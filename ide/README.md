@@ -62,14 +62,20 @@ Use Ctrl on Windows and Linux or Command on macOS.
 | Ctrl+B, Ctrl+J | Toggle Explorer, toggle last panel |
 | Ctrl+P, Ctrl+Shift+F | Quick open, workspace search |
 | Ctrl+F, Ctrl+G | Find in file, go to line |
-| Ctrl+N, Ctrl+O | New file, open folder |
+| Ctrl+N, Ctrl+Shift+N, Ctrl+O | New file, new folder, open folder |
 | Ctrl+S, Ctrl+Shift+S | Save file, save all |
 | F12, Ctrl+click | Go to definition |
 | Ctrl+Shift+B, Ctrl+I | Build, toggle Chat |
 | F5, Shift+F5 | Run, pause or resume, stop |
 | F9, F10, F11, Shift+F11 | Breakpoint, step over, step into, step out |
 
-**Open local folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. Use the operating system for local rename and delete, then reopen the folder. Named workspaces autosave in the per-user app data folder. Click the arrow at the right of the workspace name to switch. The **…** menu in Explorer contains file and workspace actions.
+**Open local folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. In a local folder, **New File** creates the file on disk immediately. **Rename file** and **Delete file** in the File actions menu operate on saved, unchanged files. Stop sharing first. Deletion requires confirmation and permanently removes the file. Named workspaces autosave in the per-user app data folder. Click the arrow at the right of the workspace name to switch. The **…** menu in Explorer contains file and workspace actions.
+
+**New Folder** accepts relative paths such as `drivers/uart`. In a local project it creates the directories on disk immediately. Empty directories also survive named workspace saves and desktop ZIP export and import. Shared sessions transmit files, so peers see a folder once it contains a shared file.
+
+Ember watches local folders for changes, including empty directories. External edits update clean tabs automatically. Hidden paths, generated directories (`build`, `dist`, `node_modules`, `target`), symlinks and unsupported files are skipped. Use **Refresh Folder** in Explorer or the **File** menu to rescan manually. Automatic refresh pauses while sharing. Hosts can explicitly refresh to share disk changes.
+
+If a file with unsaved edits changes or disappears on disk, the editor keeps your edits and marks the conflict in the tab and Explorer. **Output** lists the affected paths. Save checks the original contents and refuses to overwrite external changes. To keep a copy, use **Export active file** with a different filename. Choose **Reload Active File from Disk** and confirm to discard that buffer and use the disk version. Other unsaved edits stay intact.
 
 For a [multi-project workspace](../docs/projects.md#multi-project-workspaces), open the parent directory and expand **Dependencies**. Use **Create ember.workspace.toml** to list your projects and set local overrides. **Select project** picks the application or library to build and test. Go to definition opens editable workspace sources.
 

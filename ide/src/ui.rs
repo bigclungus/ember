@@ -311,6 +311,7 @@ impl Ide {
                 "i" if cmd => Action::Chat,
                 "," if cmd => Action::Preferences,
                 "o" if cmd => Action::Folder,
+                "n" if cmd && shift => Action::Ask(Prompt::NewFolder),
                 "n" if cmd => Action::Ask(Prompt::New),
                 "w" if cmd => Action::Close,
                 "q" if cmd => Action::Quit,
@@ -406,6 +407,7 @@ impl Ide {
             let active = p == &self.project.active;
             let name = p.rsplit('/').next().unwrap_or(p).to_owned();
             let dirty = self.project.dirty(p);
+            let conflict = self.folders.conflicts.contains(p);
             let close = hit(format!("close-{p}"), cx, {
                 let path = p.clone();
                 move |s, w, cx| s.close_tab(&path, w, cx)
@@ -426,7 +428,11 @@ impl Ide {
             .pr(px(8.))
             .border_r_1()
             .border_color(rgb(EDGE))
-            .tooltip(tip(p.clone()))
+            .tooltip(tip(if conflict {
+                format!("{p} changed on disk. Export your edits before reloading.")
+            } else {
+                p.clone()
+            }))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |b| {
                 b.bg(rgb(BG)).child(
@@ -444,7 +450,8 @@ impl Ide {
             })
             .child(file_mark(p))
             .child(div().max_w(px(200.)).truncate().child(name))
-            .when(dirty, |b| {
+            .when(conflict, |b| b.child(glyph("warning", 15., ORANGE)))
+            .when(dirty && !conflict, |b| {
                 b.child(div().size(px(6.)).rounded_full().bg(rgb(ORANGE)))
             })
             .child(close);

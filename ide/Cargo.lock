@@ -1924,6 +1924,7 @@ dependencies = [
  "indexmap",
  "libc",
  "lsp-types",
+ "notify",
  "oxc",
  "pi-agent",
  "pi-core",

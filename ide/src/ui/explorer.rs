@@ -38,6 +38,7 @@ enum TreeRow {
 #[derive(Default)]
 pub(crate) struct FileTree {
     workspace: Vec<String>,
+    directories: Vec<String>,
     references: Vec<String>,
     collapsed: BTreeSet<String>,
     rows: Vec<TreeRow>,
@@ -71,20 +72,33 @@ impl FileTree {
         }
         self.target = Some(path.to_owned());
     }
-    fn update(&mut self, files: &Files, refs: &Files, collapsed: &BTreeSet<String>) {
+    fn update(
+        &mut self,
+        files: &Files,
+        dirs: &BTreeSet<String>,
+        refs: &Files,
+        collapsed: &BTreeSet<String>,
+    ) {
         if self.collapsed != *collapsed
             || !self.workspace.iter().eq(files.keys())
+            || !self.directories.iter().eq(dirs)
             || !self.references.iter().eq(refs.keys())
         {
             self.workspace = files.keys().cloned().collect();
+            self.directories = dirs.iter().cloned().collect();
             self.references = refs.keys().cloned().collect();
             self.collapsed.clone_from(collapsed);
             self.rows.clear();
             if !collapsed.contains("workspace") {
-                Self::append(&mut self.rows, files, collapsed);
+                Self::append(
+                    &mut self.rows,
+                    &self.workspace,
+                    &self.directories,
+                    collapsed,
+                );
             }
             self.dependency_rows.clear();
-            Self::append(&mut self.dependency_rows, refs, collapsed);
+            Self::append(&mut self.dependency_rows, &self.references, &[], collapsed);
         }
         if let Some(path) = self.target.take() {
             let (rows, scroll) = if refs.contains_key(&path) {
@@ -92,36 +106,44 @@ impl FileTree {
             } else {
                 (&self.rows, &self.scroll)
             };
-            if let Some(i) = rows
-                .iter()
-                .position(|row| matches!(row,TreeRow::File(p,_) if path==*p))
-            {
+            if let Some(i) = rows.iter().position(|row| match row {
+                TreeRow::File(p, _) | TreeRow::Folder(p, _, _) => *p == path,
+            }) {
                 scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
             }
         }
     }
-    fn append(rows: &mut Vec<TreeRow>, files: &Files, collapsed: &BTreeSet<String>) {
+    fn append(
+        rows: &mut Vec<TreeRow>,
+        files: &[String],
+        directories: &[String],
+        collapsed: &BTreeSet<String>,
+    ) {
+        // Give an explicit folder the same sort key as the corresponding
+        // parent of a file. This keeps empty and populated folders together.
         let mut paths = files
-            .keys()
+            .iter()
             .filter(|p| !p.starts_with("docs:"))
+            .map(|p| (p, true))
+            .chain(directories.iter().map(|p| (p, false)))
             .collect::<Vec<_>>();
-        paths.sort_by_cached_key(|p| {
+        paths.sort_by_cached_key(|(p, is_file)| {
             let mut parts = p.split('/').collect::<Vec<_>>();
-            let file = parts.pop().unwrap_or_default();
+            let name = parts.pop().unwrap_or_default();
             let mut key: Vec<_> = parts
                 .into_iter()
                 .map(|s| (false, s.to_lowercase(), s.to_owned()))
                 .collect();
-            key.push((true, file.to_lowercase(), file.to_owned()));
+            key.push((*is_file, name.to_lowercase(), name.to_owned()));
             key
         });
         let mut dirs = BTreeSet::new();
-        for p in paths {
+        for (p, is_file) in paths {
             let mut depth = 0.;
             let mut prefix = String::new();
             let mut parts = p.split('/').filter(|s| !s.is_empty()).peekable();
             while let Some(part) = parts.next() {
-                if parts.peek().is_some() {
+                if !is_file || parts.peek().is_some() {
                     prefix.push_str(part);
                     prefix.push('/');
                     let closed = collapsed.contains(&prefix);
@@ -370,6 +392,7 @@ impl Ide {
                 let path = p.clone();
                 let active = self.project.active == *p;
                 let entry = self.project.entry == *p;
+                let conflict = self.folders.conflicts.contains(p);
                 hit(format!("file-{p}"), cx, move |s, w, cx| {
                     s.act(Action::Open(path.clone()), w, cx)
                 })
@@ -396,7 +419,8 @@ impl Ide {
                 })
                 .child(file_mark(p))
                 .child(div().flex_1().truncate().child(part.to_owned()))
-                .when(self.project.dirty(p), |b| {
+                .when(conflict, |b| b.child(glyph("warning", 15., ORANGE)))
+                .when(self.project.dirty(p) && !conflict, |b| {
                     b.child(div().rounded_full().size(px(6.)).bg(rgb(ORANGE)))
                 })
                 .when(entry, |b| b.child(glyph("play", 12., GREEN)))
@@ -405,8 +429,12 @@ impl Ide {
         }
     }
     pub(super) fn explorer(&mut self, cx: &mut Cx) -> Div {
-        self.file_tree
-            .update(&self.project.files, &self.references, &self.collapsed);
+        self.file_tree.update(
+            &self.project.files,
+            &self.project.dirs,
+            &self.references,
+            &self.collapsed,
+        );
         let root_closed = self.collapsed.contains("workspace");
         let mut tree = col().flex_1().min_h_0().pt_1().child(
             hit("workspace-root", cx, |s, _, _| {
@@ -447,7 +475,7 @@ impl Ide {
                 .size(px(21.)),
             ),
         );
-        if !root_closed && self.project.files.is_empty() {
+        if !root_closed && self.file_tree.rows.is_empty() {
             tree = tree.child(
                 div()
                     .pl(px(27.))
@@ -473,6 +501,8 @@ impl Ide {
         if !self.file_tree.rows.is_empty() {
             tree = tree.child(list);
         }
+        // Fit all five actions at the minimum Explorer width of 182px.
+        let mut icon = |id, name, help, action| shortcut(id, name, help, action, cx).w(px(21.));
         col()
             .w(px(self.explorer_width))
             .h_full()
@@ -483,31 +513,48 @@ impl Ide {
                 row()
                     .flex_none()
                     .h(px(36.))
-                    .pr(px(6.))
+                    .pr(px(4.))
                     .border_b_1()
                     .border_color(rgb(EDGE))
-                    .child(title("EXPLORER"))
+                    .child(title("EXPLORER").pl(px(9.)).pr(px(0.)))
                     .child(div().flex_1())
-                    .child(shortcut(
+                    .child(icon(
                         "file-new",
                         "new-file",
                         "New file",
                         Action::Ask(Prompt::New),
-                        cx,
                     ))
-                    .child(shortcut(
+                    .when(!self.project.guest, |b| {
+                        b.child(icon(
+                            "folder-new",
+                            "new-folder",
+                            if cfg!(target_os = "macos") {
+                                "New folder  ·  ⌘ Shift N"
+                            } else {
+                                "New folder  ·  Ctrl Shift N"
+                            },
+                            Action::Ask(Prompt::NewFolder),
+                        ))
+                    })
+                    .when(self.project.root.is_some(), |b| {
+                        b.child(icon(
+                            "folder-refresh",
+                            "refresh",
+                            "Refresh folder from disk",
+                            Action::RefreshFolder,
+                        ))
+                    })
+                    .child(icon(
                         "file-folder",
                         "folder-opened",
                         "Open local folder",
                         Action::Folder,
-                        cx,
                     ))
-                    .child(shortcut(
+                    .child(icon(
                         "file-more",
                         "ellipsis",
                         "File and workspace actions",
                         Action::Ask(Prompt::Files),
-                        cx,
                     )),
             )
             .child(tree)
@@ -583,6 +630,7 @@ mod tests {
 
     #[test]
     fn explorer_sorts_folders_first_and_reveals_nested_files() {
+        let dirs = BTreeSet::new();
         let mut files: Files = ["a.mbr", "z/last.mbr", "z/sub/first.mbr"]
             .into_iter()
             .map(|p| (p.into(), String::new()))
@@ -594,18 +642,74 @@ mod tests {
         .into();
         let mut closed: BTreeSet<String> = ["z/".into(), "z/sub/".into(), "std:/".into()].into();
         let mut tree = FileTree::default();
-        tree.update(&files, &refs, &closed);
+        tree.update(&files, &dirs, &refs, &closed);
         assert_eq!(tree.rows.len(), 2);
         assert!(matches!(&tree.rows[0],TreeRow::Folder(p,_,_) if p=="z/"));
         tree.reveal("z/sub/first.mbr", &mut closed);
-        tree.update(&files, &refs, &closed);
+        tree.update(&files, &dirs, &refs, &closed);
         assert!(matches!(&tree.rows[2],TreeRow::File(p,_) if p=="z/sub/first.mbr"));
         assert_eq!(closed.len(), 1);
         files.remove("z/last.mbr");
         files.insert("b.mbr".into(), String::new());
-        tree.update(&files, &refs, &closed);
+        tree.update(&files, &dirs, &refs, &closed);
         assert!(matches!(&tree.rows[4],TreeRow::File(p,_) if p=="b.mbr"));
     }
+
+    fn visible_paths(tree: &FileTree) -> Vec<&str> {
+        tree.rows
+            .iter()
+            .map(|row| match row {
+                TreeRow::File(p, _) | TreeRow::Folder(p, _, _) => p.as_str(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn empty_folders_sort_with_implied_folders_and_refresh_independently_of_files() {
+        let mut tree = FileTree::default();
+        let files = Files::from([
+            ("a.mbr".into(), String::new()),
+            ("src/lib.mbr".into(), String::new()),
+        ]);
+        let mut dirs = BTreeSet::from(["src".into(), "src/tests".into(), "Zed".into()]);
+        let closed = BTreeSet::new();
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert_eq!(
+            visible_paths(&tree),
+            ["src/", "src/tests/", "src/lib.mbr", "Zed/", "a.mbr"]
+        );
+        dirs.remove("Zed");
+        dirs.insert("docs".into());
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert_eq!(
+            visible_paths(&tree),
+            ["docs/", "src/", "src/tests/", "src/lib.mbr", "a.mbr"]
+        );
+        dirs.clear();
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert_eq!(visible_paths(&tree), ["src/", "src/lib.mbr", "a.mbr"]);
+    }
+
+    #[test]
+    fn reveal_empty_folder_expands_the_workspace_and_its_ancestors() {
+        let mut tree = FileTree::default();
+        let files = Files::new();
+        let dirs = BTreeSet::from(["foo/bar".into()]);
+        let mut closed = BTreeSet::from(["foo/".into(), "foo/bar/".into()]);
+        tree.update(&files, &dirs, &files, &closed);
+        assert_eq!(visible_paths(&tree), ["foo/"]);
+        closed.insert("workspace".into());
+        tree.update(&files, &dirs, &files, &closed);
+        assert!(tree.rows.is_empty());
+        tree.reveal("foo/bar/", &mut closed);
+        tree.update(&files, &dirs, &files, &closed);
+        assert!(closed.is_empty());
+        assert_eq!(visible_paths(&tree), ["foo/", "foo/bar/"]);
+        assert!(
+            matches!(&tree.rows[1], TreeRow::Folder(_, depth, name) if *depth == 15. && name == "bar")
+        );
+    }
+
     #[test]
     fn dependencies_reveal_without_opening_an_empty_workspace_or_outline() {
         let mut tree = FileTree::default();
@@ -614,11 +718,11 @@ mod tests {
             ("std://lib.mbr".into(), String::new()),
         ]);
         let mut closed = BTreeSet::from(["workspace".into(), "std:/".into()]);
-        tree.update(&Files::new(), &refs, &closed);
+        tree.update(&Files::new(), &BTreeSet::new(), &refs, &closed);
         assert!(!tree.outline_open && !tree.dependencies_open);
         assert_eq!(tree.dependency_rows.len(), 1);
         tree.reveal("std://lib.mbr", &mut closed);
-        tree.update(&Files::new(), &refs, &closed);
+        tree.update(&Files::new(), &BTreeSet::new(), &refs, &closed);
         assert!(tree.dependencies_open && !tree.outline_open);
         assert!(closed.contains("workspace"));
         assert!(tree.rows.is_empty());
