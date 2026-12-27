@@ -1,4 +1,5 @@
 use super::*;
+use crate::project;
 use ember_compiler::{Lock, Project, TestReport};
 
 /// All editor coordinates are one-based and workspace-relative. The compiler
@@ -8,6 +9,7 @@ pub struct Output {
     pub assembly: String,
     pub diagnostics: Vec<(Location, String)>,
     pub definitions: BTreeMap<String, Location>,
+    aliases: BTreeMap<String, usize>,
     pub lines: Vec<Option<Location>>,
     pub build: Build,
     // One four-byte slot per instruction, rather than a map per byte.
@@ -34,15 +36,18 @@ fn is_asm(entry: &str) -> bool {
     )
 }
 
-fn location(entry: &str, d: &Diagnostic) -> Location {
-    let path = match d.file.as_deref() {
+fn source_path(entry: &str, key: Option<&str>) -> String {
+    match key {
         None | Some("/main") => entry.into(),
         Some("/lib.mbr") if library(entry) => entry.into(),
         Some(key) if key.starts_with('/') => format!("{}{}", prefix(entry), &key[1..]),
-        Some(remote) => remote.into(),
-    };
+        Some(key) => key.strip_prefix("workspace:/").unwrap_or(key).into(),
+    }
+}
+
+fn location(entry: &str, d: &Diagnostic) -> Location {
     Location {
-        path,
+        path: source_path(entry, d.file.as_deref()),
         line: d.at.line.max(1),
         col: d.at.col.max(1),
     }
@@ -55,6 +60,17 @@ fn source(entry: &str, build: &Build, span: Span) -> Location {
 }
 
 impl Output {
+    pub fn qualified(&self, path: &str, word: &str) -> Option<String> {
+        let (alias, tail) = word.split_once("::")?;
+        let group = &self.build.package_aliases[*self.aliases.get(path)?];
+        Some(format!("{}::{tail}", group.redirects.get(alias)?))
+    }
+
+    pub fn definition(&self, path: &str, word: &str) -> Option<&Location> {
+        let qualified = self.qualified(path, word);
+        self.definitions.get(qualified.as_deref().unwrap_or(word))
+    }
+
     pub fn source(&self, span: Span) -> Location {
         source(&self.entry, &self.build, span)
     }
@@ -88,6 +104,12 @@ impl Output {
             .iter()
             .map(|(name, &span)| (name.clone(), source(&entry, &build, span)))
             .collect();
+        let mut aliases = BTreeMap::new();
+        for (i, group) in build.package_aliases.iter().enumerate() {
+            for file in &group.files {
+                aliases.insert(source_path(&entry, Some(file)), i);
+            }
+        }
         let assembly = build.assembly.take().unwrap_or_default();
         let mut asm_lines = Vec::new();
         if let Some(program) = &mut build.program {
@@ -139,6 +161,7 @@ impl Output {
             assembly,
             diagnostics,
             definitions,
+            aliases,
             lines,
             build,
             asm_lines,
@@ -191,6 +214,7 @@ impl Workspace {
     fn load(&mut self, files: Files, entry: String) {
         let base = prefix(&entry);
         if self.entry != entry
+            || self.files.get(project::WORKSPACE) != files.get(project::WORKSPACE)
             || ["ember.toml", "ember.lock"]
                 .iter()
                 .any(|name| self.local(name) != files.get(&format!("{base}{name}")))
@@ -246,6 +270,19 @@ impl Workspace {
             Output::assembly(entry.clone(), src)
         } else {
             let base = prefix(entry);
+            let workspace = match project::workspace(&self.files) {
+                Ok(spec) => {
+                    spec.filter(|ws| ws.members.iter().any(|m| m == base.trim_end_matches('/')))
+                }
+                Err(error) => {
+                    let mut b = Build::default();
+                    b.error = Some(error.clone());
+                    b.diagnostics.push(error);
+                    let output = Output::from(entry.clone(), b);
+                    let _ = tx.send((revision, Event::Built(Arc::new(output))));
+                    return Ok(());
+                }
+            };
             let manifest = self
                 .files
                 .get(&format!("{base}ember.toml"))
@@ -262,15 +299,10 @@ impl Workspace {
                 Lock::default()
             };
             let empty = Lock::default();
-            let project = Project {
-                manifest,
-                library: library(entry) && expr.is_none(),
-                io_base: if expr.is_some() {
-                    None
-                } else {
-                    hardware::base(&self.board)
-                },
-                ..Default::default()
+            let io_base = if expr.is_some() {
+                None
+            } else {
+                hardware::base(&self.board)
             };
             let mut changed = Files::new();
             // Resolve only compiler-requested modules. A local file can never
@@ -279,8 +311,28 @@ impl Workspace {
                 if stale() {
                     return Ok(());
                 }
+                let project = Project {
+                    manifest,
+                    workspace: workspace.as_ref(),
+                    pins: Some(&self.deps.pins),
+                    library: library(entry) && expr.is_none(),
+                    io_base,
+                    ..Default::default()
+                };
                 let read = |key: &str| {
-                    if let Some(path) = key.strip_prefix('/') {
+                    if let Some(path) = key.strip_prefix("workspace:/") {
+                        // Only an explicit override can request a sibling. Absolute
+                        // Ember includes still resolve inside the selected member.
+                        let ws = workspace.as_ref()?;
+                        ws.members
+                            .iter()
+                            .any(|dir| {
+                                path.strip_prefix(dir)
+                                    .is_some_and(|tail| tail.starts_with('/'))
+                            })
+                            .then(|| self.files.get(path).cloned())
+                            .flatten()
+                    } else if let Some(path) = key.strip_prefix('/') {
                         let path = format!("{base}{path}");
                         (&path != entry)
                             .then(|| self.files.get(&path).cloned())

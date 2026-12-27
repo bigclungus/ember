@@ -49,6 +49,7 @@ const keywordDocs = new Map([
   ['asm', 'In raw and inline asm, `mov a, myStatic` loads its address, `mov a, [myStatic]` reads a word and `mov [myStatic], a` writes one. Inline `asm(a = &myStatic)` passes the address. A raw `asm fn` receives its first argument word in A. Raw calls do not type check registers.\n\nIn a raw `asm fn`, use `call Foo::bar` or `call devices::Foo::bar`. For a method, put the `self` pointer in A. Raw calls require a standalone body. Inline `asm { ... }` blocks forbid `call`.'],
 ]);
 const symbolCache = new WeakMap<Model, { version: number; items: SymbolInfo[]; headers: Headers; help: Map<string, string> }>();
+const dependencyAliases = new WeakMap<Model, Record<string,string>>();
 const references = new WeakMap<Model, Map<string, string>>();
 export function symbols(model: Model): SymbolInfo[] {
   const version = model.getVersionId();
@@ -161,6 +162,7 @@ export function projectSymbols(files: Map<string, Model>, entry: string, build?:
   const locations = new Map<string, SymbolInfo>();
   for (const [path, model] of files) {
     references.set(model, new Map());
+    dependencyAliases.delete(model);
     for (const s of symbols(model)) {
       const copy = { ...s, path };
       result.push(copy);
@@ -168,6 +170,12 @@ export function projectSymbols(files: Map<string, Model>, entry: string, build?:
     }
   }
   if (!build) return result;
+  for (const group of build.packageAliases ?? []) {
+    for (const path of group.files) {
+      const model = files.get(path);
+      if (model) dependencyAliases.set(model, group.redirects);
+    }
+  }
   const original = (at: Span) => {
     const span = sourceSpan(build, at);
     return { ...span, path: span.file && span.file !== ENTRY ? span.file : entry };
@@ -231,10 +239,14 @@ export function projectSymbols(files: Map<string, Model>, entry: string, build?:
   return result;
 }
 function qualifier(model: Model, line: number, start: number) {
-  return model
+  const prefix = model
     .getLineContent(line)
     .slice(0, start - 1)
     .match(/(?:\w+::)+$/)?.[0];
+  if (!prefix) return;
+  const alias = prefix.slice(0, prefix.indexOf('::'));
+  const names = dependencyAliases.get(model);
+  return names && Object.hasOwn(names, alias) ? names[alias] + prefix.slice(alias.length) : prefix;
 }
 function matches(s: SymbolInfo, prefix: string) {
   return [s.qualified, ...(s.aliases ?? [])].some(

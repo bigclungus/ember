@@ -1,4 +1,4 @@
-import { compile, stopReason, type Build } from './compiler.js';
+import { compile, stopReason, type Build, type Pins } from './compiler.js';
 import { cpuExports, MEMORY_BYTES, type Cpu } from './cpu.js';
 import { cpuModule, disconnected } from './toolchain.js';
 import { displayWord, type Ty } from './types.js';
@@ -10,8 +10,8 @@ const faults: Record<number,string> = {
   14:'Invalid software interrupt vector', 15:'Nested software interrupt'
 };
 
-export function evaluate(main:string, files:Map<string,string>, expression:string, entry?:string) {
-  const build = compile(main,files,expression,entry);
+export function evaluate(main:string, files:Map<string,string>, expression:string, entry?:string, pins?:Pins) {
+  const build = compile(main,files,expression,entry,pins);
   if (build.error) throw build.error;
   const result = build.analysis!.main.variables.find(v=>v.node.text==='<value>')!;
   const cpu = cpuExports(new WebAssembly.Instance(cpuModule,disconnected));
@@ -124,7 +124,7 @@ function render(state:State, name:string, type:Ty, at:number, offset:number | nu
   return box;
 }
 
-export function valueView(project:()=>{entry?:string;main:string;files:Map<string,string>;loading:boolean}) {
+export function valueView(project:()=>{entry?:string;pins?:Pins;main:string;files:Map<string,string>;loading:boolean}) {
   const input = document.getElementById('value-expr') as HTMLInputElement;
   const form = document.getElementById('value-form') as HTMLFormElement;
   const status = document.getElementById('value-status')!;
@@ -136,9 +136,9 @@ export function valueView(project:()=>{entry?:string;main:string;files:Map<strin
     clear();
     status.classList.remove('error');
     try {
-      const {main,files,loading,entry} = project();
+      const {main,files,loading,entry,pins} = project();
       if (loading) throw Error('Resolve library imports before inspecting a value.');
-      const state = evaluate(main,files,input.value,entry);
+      const state = evaluate(main,files,input.value,entry,pins);
       tree.append(render(state,'result',state.type,state.address,null,[]));
       status.textContent = state.type.name+' · '+state.type.bytes+' bytes · '+state.steps+' instructions';
     } catch (error) {

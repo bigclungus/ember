@@ -77,7 +77,7 @@ pub(super) fn project_tests(
         source,
         read,
         None,
-        project.manifest,
+        project,
         Build {
             library: project.library,
             target: project.target,

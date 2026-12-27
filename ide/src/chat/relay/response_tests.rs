@@ -238,3 +238,56 @@ fn interrupted_stream_never_dispatches_unconfirmed_tools() {
             .any(|r| matches!(r, Reply::Review(_) | Reply::Answer(..)))
     );
 }
+
+#[test]
+fn agent_tool_schemas_match_the_web_ide() {
+    // Import the web declarations directly with the same Node used by build.rs.
+    // Keep the desktop tool allowlist explicit even if the web client adds tools.
+    let output = std::process::Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "--input-type=module",
+            "-e",
+            r#"
+            import { tools } from "../web/ide-relay.ts";
+            console.log(JSON.stringify(tools.map(t => t.function)));
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let browser: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let reply = json!({"status":"completed","output":[message()]});
+    let (result, _, requests) = run(
+        prompt(true),
+        vec![("200 OK", "application/json", reply.to_string())],
+    );
+    result.unwrap();
+    fn schemas(tools: &[Value]) -> Value {
+        let mut schemas = json!({});
+        for tool in tools {
+            let mut parameters = tool["parameters"].clone();
+            for property in parameters["properties"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                property.as_object_mut().unwrap().remove("description");
+            }
+            parameters["required"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(Value::to_string);
+            schemas[tool["name"].as_str().unwrap()] = parameters;
+        }
+        schemas
+    }
+    assert_eq!(
+        schemas(requests[0]["tools"].as_array().unwrap()),
+        schemas(&browser)
+    );
+}

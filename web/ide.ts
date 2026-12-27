@@ -1,4 +1,5 @@
 import type { StdLibrary } from './ide-stdlib.js';
+import { registerToml } from './ide-toml.js';
 import { workspaceZip } from './ide-zip.js';
 import { collaboration, type SharedProject } from './collab.js';
 import { nativeEditor, textChange } from './ide-text.js';
@@ -10,6 +11,8 @@ import {
   projectBoard,
   checkLocal,
   primaryEntry,
+  memberEntries,
+  workspaceTemplate,
   availablePath,
   playgroundFiles,
   projectKey,
@@ -30,7 +33,7 @@ import {
   type Project,
 } from './ide-files.js';
 import type { TestLocation, TestReport } from './test-worker.js';
-import { compile, projectInput, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
+import { compile, projectInput, projectPath, workspaceManifest, workspaceMembers, sourceSpan, validPath, ENTRY, type Build } from './compiler.js';
 import { assemble, type Program, type LineAddresses } from './assembler.js';
 import { cpuExports, STACK_BOTTOM } from './cpu.js';
 import { valueView } from './value.js';
@@ -116,13 +119,6 @@ const m = await new Promise<typeof M>((resolve, reject) =>
   $('loading').textContent = 'Monaco failed to load. Reload the page to retry.';
   throw e;
 });
-m.languages.register({ id: 'ember-toml' });
-m.languages.setLanguageConfiguration('ember-toml', { comments: { lineComment: '#' } });
-m.languages.setMonarchTokensProvider('ember-toml', { tokenizer: { root: [
-  [/#.*/, 'comment'], [/^\s*\[+[^\]]+\]+/, 'type'],
-  [/"(?:[^"\\]|\\.)*"|'[^']*'/, 'string'], [/[\w-]+(?=\s*=)/, 'keyword'],
-  [/\b(?:true|false)\b/, 'keyword'], [/\b(?:0x[\da-fA-F_]+|[\d_]+)\b/, 'number'],
-] } });
 m.languages.register({id:'peripheral-ts'});
 m.languages.setMonarchTokensProvider('peripheral-ts',{tokenizer:{root:[
   [/\/\/.*/, 'comment'], [/'[^']*'|"[^"]*"/,'string'], [/\b(?:const|let|function|export|import|default|return|if|else|from|type|interface|new)\b/,'keyword'],
@@ -167,6 +163,7 @@ let pending = 0,
 const bp = new Map<string, number[]>();
 const narrow = matchMedia('(max-width:700px)'),
   compact = matchMedia('(max-width:920px)');
+registerToml(m, () => files.keys());
 registerLanguages(
   m,
   () => index,
@@ -449,8 +446,11 @@ const chat = createChat(m, {
 });
 chat.register(editor);
 
+function members() {
+  return workspaceMembers(files.get(workspaceManifest)?.getValue());
+}
 function primary() {
-  return primaryEntry(files.keys());
+  return primaryEntry(files.keys(), members());
 }
 const boardSection = $('board-section') as HTMLDetailsElement;
 function openBoard() {
@@ -755,6 +755,13 @@ function drawFiles() {
   const manifest = configPaths(entry).manifest;
   dependencies.prepend(row('settings-gear', files.has(manifest) ? 'Open manifest' : 'Create ember.toml',
     () => files.has(manifest) ? show(manifest) : add(manifest, manifestTemplate)));
+  if (files.has(workspaceManifest)) {
+    dependencies.prepend(row('folder-opened', 'Workspace settings', () => show(workspaceManifest)));
+    dependencies.prepend(row('list-selection', 'Select project', () => btn('target').click(), entry.split('/').at(-2)));
+  } else if ([...files.keys()].some(p => /^\/.+\/(main|lib)\.(mbr|ember)$/.test(p))) {
+    dependencies.prepend(row('new-file', 'Create ember.workspace.toml',
+      () => add(workspaceManifest, workspaceTemplate(files.keys()))));
+  }
   $('dependencies').hidden = false;
   if (!tree.childElementCount) tree.append(element('div', 'muted', 'No files'));
   tree.scrollTop = scroll;
@@ -779,7 +786,9 @@ function drawFiles() {
   $('source-link').hidden = !active || isAsm(active);
   $('source-link').textContent = active === generated ? 'Go to source' : 'EmberASM';
   btn('rename').disabled = btn('delete').disabled = boardSelected || !writable(active);
-  $('target').textContent = empty ? '' : 'Entry · ' + display(isAsm(active) ? active : entry || active);
+  const multi = files.has(workspaceManifest);
+  btn('target').title = multi ? 'Select project or entry file for Build, Run and Tests' : 'Choose Ember entry file';
+  $('target').textContent = empty ? '' : (multi ? 'Project · ' : 'Entry · ') + display(isAsm(active) ? active : entry || active);
   document.title = boardSelected ? 'Hardware · Ember IDE' : active ? nameOf(active) + ' · Ember IDE' : 'Ember IDE';
   const outline = $('outline');
   outline.replaceChildren();
@@ -803,7 +812,7 @@ function newPath(message: string, suggestion: string) {
   if (!raw) return;
   const path = raw.startsWith('/') ? raw : '/' + raw;
   if (!validPath(path) || (!supported(path) && path !== boardPath))
-    throw Error('Use ember.toml, ember.lock or a .mbr, .ember, .ts, .asm, .emberasm or .s file');
+    throw Error('Use ember.workspace.toml, ember.toml, ember.lock or a .mbr, .ember, .ts, .asm, .emberasm or .s file');
   if (path === boardPath) {
     btn('hardware').click();
     return;
@@ -815,13 +824,13 @@ function add(path: string, text: string) {
   invalidate();
   modelFor(path, text);
   if (folder && originals.get(path) !== text) dirty.add(path);
-  if (!entry || /^\/main\.(mbr|ember)$/.test(path)) entry = primary();
+  if (!entry || path === workspaceManifest || /^\/main\.(mbr|ember)$/.test(path)) entry = primary();
   show(path);
   check();
 }
 on('new', () => {
   const path = newPath('New file', hasProjectFiles() ? 'module.mbr' : 'main.mbr');
-  if (path) add(path, path.endsWith('/ember.toml') ? manifestTemplate :
+  if (path) add(path, path === workspaceManifest ? workspaceTemplate(files.keys()) : path.endsWith('/ember.toml') ? manifestTemplate :
     path.endsWith('/ember.lock') ? writeLock(new Map()) : '');
 });
 on('copyasm', () => {
@@ -1082,12 +1091,15 @@ on('quick', () =>
       .map((p) => ({ label: display(p), run: () => show(p) })),
   ),
 );
-on('target', () =>
-  choose('Select entry file', (q) =>
-    [...files.keys()]
+on('target', () => {
+  const targets = new Set(memberEntries(files.keys(), members()));
+  const paths = new Set([...targets, ...files.keys()]);
+  choose(targets.size ? 'Select project or entry file' : 'Select entry file', (q) =>
+    [...paths]
       .filter((p) => writable(p) && !isConfig(p) && !isPeripheral(p) && p.toLowerCase().includes(q))
       .map((p) => ({
         label: display(p),
+        hint: targets.has(p) ? (/\/lib\./.test(p) ? 'Library' : 'Application') : undefined,
         run: () => {
           invalidate();
           if (!isAsm(p)) entry = p;
@@ -1096,8 +1108,8 @@ on('target', () =>
           check();
         },
       })),
-  ),
-);
+  );
+});
 on('search', () =>
   choose('Find in workspace', (q) => {
     const matches: Choice[] = [];
@@ -1126,26 +1138,27 @@ for (const d of document.querySelectorAll('dialog'))
 
 // Pins belong to the selected entry directory. Never reuse loaded files when
 // the entry, manifest or lock changes, including an edit during a fetch.
-type LibraryConfig = { manifest: string; source?: string; lock?: string; pins: Map<string,string> };
+type LibraryConfig = { manifest: string; workspace?:string; source?: string; lock?: string; pins: Map<string,string> };
 let libraryConfig: LibraryConfig | undefined;
 function configureLibraries(update = false) {
   const { manifest, lock } = configPaths(entry);
+  const workspace = files.get(workspaceManifest)?.getValue();
   const source = files.get(manifest)?.getValue();
   const text = source === undefined ? undefined : files.get(lock)?.getValue();
-  if (!update && libraryConfig?.manifest === manifest && libraryConfig.source === source && libraryConfig.lock === text)
+  if (!update && libraryConfig?.manifest === manifest && libraryConfig.workspace === workspace && libraryConfig.source === source && libraryConfig.lock === text)
     return;
   const pins = readLock(text);
   if (library.files.has(active)) show(entry || [...files.keys()].find(writable)!);
   for (const path of library.files.keys()) discard(path);
   library = new Libraries(new Map(), update ? new Map() : pins);
-  libraryConfig = { manifest, source, lock: text, pins };
+  libraryConfig = { manifest, workspace, source, lock: text, pins };
 }
 
 function recordPins(lib: Libraries) {
   const config = libraryConfig;
   if (lib !== library || !config || config.source === undefined || !lib.pins.size) return;
   const { manifest, lock } = configPaths(entry);
-  if (manifest !== config.manifest || files.get(manifest)?.getValue() !== config.source ||
+  if (files.get(workspaceManifest)?.getValue() !== config.workspace || manifest !== config.manifest || files.get(manifest)?.getValue() !== config.source ||
       files.get(lock)?.getValue() !== config.lock) return;
   const commits = new Map(config.pins);
   for (const [key, pin] of lib.pins) commits.set(key, pin.commit);
@@ -1174,7 +1187,7 @@ type Image = { path: string; build?: Build; program: Program; addresses: LineAdd
 function project() {
   const sources = new Map(library.files);
   for (const [p, v] of files) if (writable(p) && p !== entry && !isAsm(p) && !isPeripheral(p)) sources.set(p, v.getValue());
-  return { entry, main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
+  return { entry, pins: library.pins, main: files.get(entry)?.getValue() ?? '', files: sources, loading: loadingLibrary };
 }
 let loadingLibrary = false;
 const values = valueView(project);
@@ -1203,14 +1216,14 @@ function runTests() {
   $('test-state').textContent = 'Testing ' + display(entry) + '…';
   const input = () => {
     const data = project();
-    return projectInput(data.main, data.files, selected);
+    return projectInput(data.main, data.files, selected, undefined, data.pins);
   };
   const {root, library: libraryPath} = input();
   function report(location: TestLocation, label: string, failed: boolean) {
     const {file, at} = location;
     const path = !file || file === ENTRY || (libraryPath && file === '/lib.mbr')
       ? libraryPath ? root + libraryPath : selected
-      : file.startsWith('/') ? root + file : file;
+      : projectPath(file, root);
     const item = row(failed ? 'error' : 'pass', label, () => show(path, at.line, at.col),
       display(path) + ':' + at.line);
     item.classList.add(failed ? 'bad' : 'good');
@@ -1415,7 +1428,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
         return;
       }
       const data = project();
-      const build = compile(data.main, data.files, undefined, data.entry);
+      const build = compile(data.main, data.files, undefined, data.entry, data.pins);
       checked = build;
       if (build.missing && !library.files.has(build.missing)) {
         waiting = true;
@@ -2319,7 +2332,7 @@ stop();
 function receiveWorkspace(shared: SharedProject, initial: boolean, renames: Map<string,string>) {
   const remote = shared.files;
   const root = typeof shared.entry === 'string' && remote.has(shared.entry) &&
-    /\.(mbr|ember)$/i.test(shared.entry) ? shared.entry : primaryEntry(remote.keys());
+    /\.(mbr|ember)$/i.test(shared.entry) ? shared.entry : primaryEntry(remote.keys(), workspaceMembers(remote.get(workspaceManifest)));
   if (initial) {
     workspace({version:2, entry:root, files:[...remote], active:root, tabs:[], breakpoints:[]});
     return;

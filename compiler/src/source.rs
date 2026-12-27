@@ -154,7 +154,7 @@ pub(crate) fn lex_with_origins(
 }
 #[derive(Serialize)]
 pub struct Origin {
-    pub(crate) file: String,
+    pub file: String,
     line: usize,
     delta: isize,
     end: usize,
@@ -376,6 +376,7 @@ impl Expansion {
         src: &str,
         read: &mut impl FnMut(&str) -> Option<String>,
         included: &mut Set<String>,
+        resolver: &project::Resolver,
     ) -> Result<()> {
         static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^\s*@!include\s*\(([^()]*)\)\s*;?\s*(?://.*)?\s*$").unwrap()
@@ -456,6 +457,7 @@ impl Expansion {
                     // original key for master, including an explicit master.
                     let repo = revision(repo, m.get(3).map(|v| v.as_str()))
                         .ok_or_else(|| err("Invalid repository revision".into()))?;
+                    let repo = resolver.resolve(repo);
                     let aliases = self.repos.entry(owner.into()).or_default();
                     if let Some(prev) = aliases.get(&m[1])
                         && prev != &repo
@@ -547,7 +549,7 @@ impl Expansion {
                         return Err(err("Include expansion limit exceeded".into()));
                     }
                     included.insert(name.into());
-                    self.visit(name, &body, read, included)?;
+                    self.visit(name, &body, read, included, resolver)?;
                 }
             } else {
                 self.rows.push(text.into());
@@ -593,6 +595,7 @@ pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> R
                 source
             },
             &mut b.included,
+            &b.resolver,
         )?;
         if !b.included.is_empty()
             || !e.repos.is_empty()
@@ -690,6 +693,7 @@ pub(crate) fn append_module(
             src
         },
         &mut b.included,
+        &b.resolver,
     )?;
     b.repos = e.repos;
     let body = e.rows.join("\n");

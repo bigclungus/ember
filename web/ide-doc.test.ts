@@ -74,6 +74,42 @@ test('repo modules, re-exports, aliases, members and variants use the declaring 
   assert.equal(items.find((s) => s.qualified === 'pkg::math::Test::Wow')?.docs, 'variant');
 });
 
+test('go to definition follows package-scoped aliases to editable files, even when two std versions coexist', () => {
+  const entry = '/app/main.mbr';
+  const source = 'fn main(){ let a = std::read(); let b = drivers::read(); let c = other::read() }';
+  const driver = '@!repo(std, https://github.com/example/std, v1)\nfn read() = std::read()';
+  const files = new Map([
+    ['/ember.workspace.toml', `[workspace]
+members=["app", "drivers", "std"]
+[[dependency-overrides]]
+git="https://github.com/example/std"
+rev="master"
+path="std"
+[[dependency-overrides]]
+git="https://github.com/example/drivers"
+path="drivers"`],
+    ['/app/ember.toml', `[dependencies]
+std={git="https://github.com/example/std"}
+other={git="https://github.com/example/std"}
+drivers={git="https://github.com/example/drivers"}`],
+    ['/std/lib.mbr', 'fn read() = 1'],
+    ['/drivers/lib.mbr', driver],
+    ['https://github.com/example/std.git@v1#/lib.mbr', 'fn read() = 2'],
+  ]);
+  const b = compile(source, files, undefined, entry);
+  assert.ok(b.program, b.error?.message);
+  const models = new Map([...files].filter(([p]) => p.endsWith('.mbr')).map(([p, t]) => [p, model(p, t)]));
+  models.set(entry, model(entry, source));
+  const items = projectSymbols(models, entry, b);
+  for (const alias of ['std', 'other']) {
+    const column = source.indexOf(alias + '::') + alias.length + 3;
+    assert.equal(definition(items, models.get(entry)!, {lineNumber:1,column})?.path, '/std/lib.mbr');
+  }
+  const line = driver.split('\n')[1];
+  assert.equal(definition(items, models.get('/drivers/lib.mbr')!,
+    {lineNumber:2, column:line.lastIndexOf('read')+1})?.path, 'https://github.com/example/std.git@v1#/lib.mbr');
+});
+
 test('KDoc links navigate to source and leave quoted code, ordinary links and unresolved names alone', () => {
   const source = [
     '/// [n] [T] [other] [other<1>] [n.size] [unknown] [other](https://example.com) `[other]`',

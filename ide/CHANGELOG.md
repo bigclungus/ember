@@ -1,5 +1,19 @@
 # Ember IDE changelog
 
+## 0.1.8
+
+- Added multi-project workspaces using `ember.workspace.toml` in the desktop IDE, web IDE and CLI.
+- Added workspace creation and project selection to Dependencies, including library entries for tests.
+- Added local Git overrides for direct and transitive dependencies, including legacy repository directives.
+- Preserved project-specific manifests and locks when switching between workspace members and standalone projects.
+- Unified types for aliases of the same Git commit while keeping types from different commits distinct.
+- Made go to definition open editable sibling sources and refreshed diagnostics when those sources change.
+- Added matching TOML completions and hover help for workspace, package, lock and board files in both editors.
+- Added `emberc --workspace` and workspace-root discovery for builds and tests.
+- Reduced temporary storage for eligible constructors, aggregate returns and inline callbacks by writing directly to the destination.
+- Added workspace, compiler and TOML tests plus a check that web and desktop Agent tool arguments stay compatible.
+- Documented multi-project setup, overrides, standalone builds and destination forwarding.
+
 ## 0.1.7
 
 - Moved native Agent turns, tool validation and tool dispatch to [pi-rs](https://github.com/jhead/pi-rs) with Ember’s five workspace tools and a six-request limit.

@@ -1,6 +1,6 @@
 //! Synchronous requests. JS copies input after reserve and copies the response
 //! before the next call. No host-supplied pointers are dereferenced.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeMap};
 
 thread_local! {
@@ -25,6 +25,23 @@ fn json(value: impl Serialize) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&value)
 }
 
+#[derive(Deserialize, Default)]
+struct Context {
+    workspace: Option<String>,
+    member: Option<String>,
+    #[serde(default)]
+    commits: BTreeMap<String, String>,
+}
+
+// The final fields are optional for standalone requests.
+#[derive(Deserialize)]
+struct Input(
+    String,
+    BTreeMap<String, String>,
+    #[serde(default)] Option<String>,
+    #[serde(default)] Context,
+);
+
 fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
     match op {
         0 => json(serde_json::json!({
@@ -35,17 +52,33 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
         1 => json(ember_asm::assemble(source)),
         2 => json(ember_asm::disassemble(arg)),
         3 | 7 | 8 => {
-            let (entry, files, expr) = if op == 7 {
-                let (entry, files, expr): (String, BTreeMap<String, String>, String) =
-                    serde_json::from_str(source)?;
-                (entry, files, Some(expr))
-            } else {
-                let (entry, files): (String, BTreeMap<String, String>) =
-                    serde_json::from_str(source)?;
-                (entry, files, None)
+            let Input(entry, files, expr, context) = serde_json::from_str(source)?;
+            let workspace = match context
+                .workspace
+                .as_deref()
+                .map(ember_compiler::Workspace::parse)
+                .transpose()
+            {
+                Ok(ws) => ws.filter(|w| context.member.is_some_and(|dir| w.members.contains(&dir))),
+                Err(e) => {
+                    if op == 8 {
+                        return json(ember_compiler::TestReport {
+                            diagnostics: vec![e],
+                            ..Default::default()
+                        });
+                    }
+                    let mut b = ember_compiler::Build::default();
+                    b.error = Some(e.clone());
+                    b.diagnostics.push(e);
+                    return json(b);
+                }
             };
+            let mut pins = ember_compiler::Lock::default();
+            pins.commits = context.commits;
             let project = ember_compiler::Project {
                 manifest: files.get("/ember.toml").map(String::as_str),
+                workspace: workspace.as_ref(),
+                pins: Some(&pins),
                 library: arg == 1,
                 io_base: (arg > 1).then_some(arg),
                 ..Default::default()
@@ -70,6 +103,7 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
                 .map_err(|e| e.to_string()),
         ),
         11 => json(ember_compiler::Lock::parse(source)),
+        12 => json(ember_compiler::Workspace::parse(source).map(|ws| ws.members)),
         _ => json(()),
     }
 }

@@ -232,7 +232,16 @@ impl Ide {
                 }
             }
             Prompt::Entry => {
-                for p in self.project.files.keys().filter(|p| ember(p) || asm(p)) {
+                let members = project::member_entries(&self.project.files);
+                for p in &members {
+                    add(format!("Project · {p}"), Action::Entry(p.clone()))
+                }
+                for p in self
+                    .project
+                    .files
+                    .keys()
+                    .filter(|p| (ember(p) || asm(p)) && !members.contains(p))
+                {
                     add(p.clone(), Action::Entry(p.clone()))
                 }
             }
@@ -345,12 +354,17 @@ impl Ide {
                         self.editors.remove(&old);
                         self.index.borrow_mut().remove(&old);
                         text
+                    } else if value == project::WORKSPACE {
+                        project::workspace_template(&self.project.files)
                     } else if value.ends_with("ember.toml") {
                         "[dependencies]\n# std = { git = \"https://github.com/Centronias/ember-std\", rev = \"master\" }\n".into()
                     } else {
                         String::new()
                     };
                     self.put(value.clone(), text, w, cx);
+                    if value == project::WORKSPACE {
+                        self.project.entry = project::primary(&self.project.files);
+                    }
                     self.project.normalize();
                     self.open(&value, None, w, cx);
                     self.modified(w, cx);
@@ -774,7 +788,7 @@ impl Ide {
                     let at = self
                         .output
                         .as_ref()
-                        .and_then(|out| out.definitions.get(&word))
+                        .and_then(|out| out.definition(&path, &word))
                         .cloned()
                         .or_else(|| found.map(|s| s.at))
                         .ok_or_else(|| anyhow!("No declaration for {word}"))?;

@@ -18,6 +18,8 @@ If Ember IDE 0.1.3 or earlier reports “Application signature mismatch”, quit
 
 ## Publish an update
 
+Before cutting a release, fetch the latest main branch and review changes since the last published IDE tag. For example, run `git log --oneline ide-v0.1.7..origin/main -- web deploy compiler asm src ide` with the previous tag. Include changes to the embedded compiler, SDK, peripherals, workspace formats and shared editor behavior in the release notes. Build and test the web and desktop clients from the same revision. Check for parallel web deployments before updating the relay or publishing the web build.
+
 1. Update the version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release. Add a matching `## X.Y.Z` section in [CHANGELOG.md](CHANGELOG.md) with one `- ` bullet per change since the previous release. Preview the release with `python3 ide/packaging/release_notes.py X.Y.Z` (Python 3.11 or newer). CI reads versions from the locked packages and the web manifest.
 2. Review all three builds before merging to `main`. Verify workspace open and save, run and stop, stepping and hardware output.
 3. On a push to `main`, a successful build of an unpublished version creates an `ide-vX.Y.Z` tag on that commit and a GitHub Release containing all six downloads, the Linux installer and SHA256SUMS. The installer pins the release version and all four Linux checksums. Later builds of the same version leave the release untouched. To release an explicit commit by hand, push a matching tag instead. Only one workflow should own a version.

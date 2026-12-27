@@ -16,6 +16,7 @@ use std::{
     sync::LazyLock,
 };
 
+mod config;
 mod syntax;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +46,7 @@ struct FileSymbols {
 }
 #[derive(Default)]
 pub struct Index {
+    pub output: std::sync::Weak<Output>,
     symbols: BTreeMap<String, FileSymbols>,
     pub marks: BTreeMap<String, BTreeMap<usize, LineDecoration>>,
 }
@@ -206,7 +208,22 @@ impl Index {
     pub fn all(&self) -> impl Iterator<Item = &Symbol> {
         self.symbols.values().flat_map(|file| &file.items)
     }
+    fn at(&self, at: &Location) -> Option<&Symbol> {
+        self.symbols
+            .get(&at.path)?
+            .items
+            .iter()
+            .find(|s| s.at.line == at.line && s.at.col == at.col)
+    }
+
     pub fn lookup(&self, path: &str, query: &str, line: usize) -> Option<&Symbol> {
+        if query.contains("::")
+            && let Some(out) = self.output.upgrade()
+            && let Some(at) = out.definition(path, query)
+            && let Some(s) = self.at(at)
+        {
+            return Some(s);
+        }
         let name = query.rsplit("::").next()?;
         self.all().filter(|s| s.name == name).min_by_key(|s| {
             (
@@ -241,8 +258,11 @@ struct Provider {
 impl CompletionProvider for Provider {
     fn is_completion_trigger(&self, _: usize, s: &str, _: &mut App) -> bool {
         s.len() == 1
-            && s.chars()
+            && (s
+                .chars()
                 .any(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                || config::supported(&self.path)
+                    && matches!(s, "[" | "{" | "," | "=" | "\"" | "'" | "." | "/" | "-"))
     }
     fn completions(
         &self,
@@ -252,6 +272,10 @@ impl CompletionProvider for Provider {
         _: &mut Window,
         _: &mut App,
     ) -> Task<Result<lsp::CompletionResponse>> {
+        if config::supported(&self.path) {
+            let items = config::completions(&self.path, t, o, &self.index.borrow());
+            return Task::ready(Ok(lsp::CompletionResponse::Array(items)));
+        }
         let query = word(t, o, true);
         let prefix = query.rsplit("::").next().unwrap_or("").to_ascii_lowercase();
         let mut items = vec![];
@@ -271,7 +295,32 @@ impl CompletionProvider for Provider {
                 });
             }
         };
-        for s in self.index.borrow().all() {
+        let index = self.index.borrow();
+        if query.contains("::")
+            && let Some(out) = index.output.upgrade()
+        {
+            let resolved = out.qualified(&self.path, &query);
+            let scope = resolved
+                .as_deref()
+                .unwrap_or(&query)
+                .rsplit_once("::")
+                .unwrap()
+                .0;
+            let start = format!("{scope}::");
+            for (key, at) in out
+                .definitions
+                .range(start.clone()..)
+                .take_while(|(k, _)| k.starts_with(&start))
+            {
+                let name = &key[start.len()..];
+                if !name.contains("::")
+                    && let Some(s) = index.at(at)
+                {
+                    add(name, &s.detail, &s.docs, None);
+                }
+            }
+        }
+        for s in index.all() {
             if !query.contains("::") || s.qualified.starts_with(&query) {
                 add(&s.name, &s.detail, &s.docs, None);
             }
@@ -305,6 +354,9 @@ impl HoverProvider for Provider {
         _: &mut Window,
         _: &mut App,
     ) -> Task<Result<Option<lsp::Hover>>> {
+        if config::supported(&self.path) {
+            return Task::ready(Ok(config::hover(&self.path, t, o)));
+        }
         let index = self.index.borrow();
         let s = index.lookup(
             &self.path,

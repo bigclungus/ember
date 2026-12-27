@@ -634,6 +634,7 @@ impl Ide {
                         .update(cx, |ed, cx| ed.set_value(out.assembly.clone(), w, cx));
                 }
                 self.page = 0;
+                self.index.borrow_mut().output = Arc::downgrade(&out);
                 self.output = Some(out);
                 self.marks(cx);
             }

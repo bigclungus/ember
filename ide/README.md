@@ -71,6 +71,8 @@ Use Ctrl on Windows and Linux or Command on macOS.
 
 **Open local folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. Use the operating system for local rename and delete, then reopen the folder. Named workspaces autosave in the per-user app data folder. Click the arrow at the right of the workspace name to switch. The **…** menu in Explorer contains file and workspace actions.
 
+For a [multi-project workspace](../docs/projects.md#multi-project-workspaces), open the parent directory and expand **Dependencies**. Use **Create ember.workspace.toml** to list your projects and set local overrides. **Select project** picks the application or library to build and test. Go to definition opens editable workspace sources.
+
 Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Open workspace ZIP** in Explorer’s **…** menu and **Fork** to save a named workspace. You can also extract it and open the folder directly. The program accepts a folder or ZIP as its first command line argument. Legacy browser storage stays in the browser.
 
 ## Runtime and compatibility

@@ -132,6 +132,105 @@ fn nested_project_respects_manifest_and_reports_workspace_locations() {
 }
 
 #[test]
+fn workspace_aliases_navigate_in_the_callers_package() {
+    let engine = Engine::new();
+    let files = [
+        (
+            "app/main.mbr",
+            "fn main(){ let a=std::read(); let b=drivers::read() }",
+        ),
+        (
+            "app/ember.toml",
+            "[dependencies]\nstd={path='new'}\ndrivers={path='drivers'}",
+        ),
+        ("app/new/lib.mbr", "fn read() = 11;"),
+        ("app/drivers/lib.mbr", "fn read() = std::read();"),
+        ("app/drivers/ember.toml", "[dependencies]\nstd={path='old'}"),
+        ("app/drivers/old/lib.mbr", "fn read() = 22;"),
+    ];
+    let out = build(&engine, &files, None);
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert_eq!(
+        out.definition("app/main.mbr", "std::read").unwrap().path,
+        "app/new/lib.mbr"
+    );
+    assert_eq!(
+        out.definition("app/drivers/lib.mbr", "std::read")
+            .unwrap()
+            .path,
+        "app/drivers/old/lib.mbr"
+    );
+}
+
+#[test]
+fn workspace_edits_map_to_sibling_sources_for_build_tests_and_debug() {
+    let engine = Engine::new();
+    let mut files = [
+        (
+            "app/main.mbr",
+            "fn main(){ let n=kit::read(); }\n@test fn check(){ assert(kit::read()==17, \"wrong\"); }",
+        ),
+        (
+            "app/ember.toml",
+            "[dependencies]\nkit={git='https://github.com/example/drivers'}",
+        ),
+        (
+            "drivers/lib.mbr",
+            "@!repo(base, https://github.com/example/std)\nfn read() = base::value();",
+        ),
+        ("std/lib.mbr", "fn value() = missing();"),
+        (
+            "ember.workspace.toml",
+            r#"[workspace]
+members = ["app", "drivers", "std"]
+[[dependency-overrides]]
+git = "https://github.com/example/drivers"
+path = "./drivers"
+[[dependency-overrides]]
+git = "https://github.com/example/std"
+rev = "master"
+path = "./std"
+"#,
+        ),
+    ];
+    let first = build(&engine, &files, None);
+    assert_eq!(first.diagnostics[0].0.path, "std/lib.mbr");
+    files[3].1 = "fn value() = 17;";
+    let fixed = build(&engine, &files, None);
+    assert!(fixed.diagnostics.is_empty(), "{:?}", fixed.diagnostics);
+    assert!(fixed.definitions.values().any(|p| p.path == "std/lib.mbr"));
+    engine.send(Command::Tests);
+    let Event::Message(report) = next(&engine) else {
+        panic!()
+    };
+    assert!(report.contains("1/1 tests passed"), "{report}");
+    engine.send(Command::Value("kit::read()".into()));
+    let Event::Message(value) = next(&engine) else {
+        panic!()
+    };
+    assert!(value.contains("= 17 "), "{value}");
+    engine.send(Command::Breakpoints([("std/lib.mbr".into(), 1)].into()));
+    build(&engine, &files, Some(Step::Run));
+    let frame = paused(&engine);
+    assert_eq!(frame.status, "Breakpoint");
+    assert_eq!(frame.location.unwrap().path, "std/lib.mbr");
+}
+
+#[test]
+fn invalid_workspace_is_reported_against_the_root_manifest() {
+    let out = build(
+        &Engine::new(),
+        &[
+            ("app/main.mbr", "fn main() {}"),
+            ("ember.workspace.toml", "[workspace]\nmembers = 1"),
+        ],
+        None,
+    );
+    assert_eq!(out.diagnostics[0].0.path, "ember.workspace.toml");
+    assert!(out.build.program.is_none());
+}
+
+#[test]
 fn value_inspection_and_live_rebuild_do_not_clobber_debug_machine() {
     let engine = Engine::new();
     build(

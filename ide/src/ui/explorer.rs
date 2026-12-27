@@ -191,46 +191,88 @@ impl Ide {
             || "ember.toml".to_owned(),
             |(dir, _)| format!("{dir}/ember.toml"),
         );
-        let exists = self.project.files.contains_key(&manifest);
-        let action = hit("dependency-manifest", cx, move |s, w, cx| {
-            if exists {
-                s.open(&manifest, None, w, cx);
+        let has_workspace = self.project.files.contains_key(project::WORKSPACE);
+        let can_create = !has_workspace
+            && self
+                .project
+                .files
+                .keys()
+                .any(|p| project::member_dir(p).is_some());
+        let mut action =
+            |id: &'static str, icon: &'static str, label: &'static str, path: Option<String>| {
+                hit(id, cx, move |s, w, cx| match &path {
+                    Some(p) if s.project.files.contains_key(p) => s.open(p, None, w, cx),
+                    Some(p) => s.ask(Prompt::New, p, w, cx),
+                    None => s.ask(Prompt::Entry, "", w, cx),
+                })
+                .w_full()
+                .h(px(26.))
+                .pl(px(27.))
+                .gap(px(8.))
+                .text_color(rgb(0xc6cfdf))
+                .hover(|b| b.bg(rgb(HOVER)))
+                .child(glyph(icon, 16., 0xe3c38c))
+                .child(label)
+            };
+        let count = self.file_tree.dependency_rows.len();
+        let mut body = section_body(
+            count
+                + 1
+                + if has_workspace {
+                    2
+                } else {
+                    usize::from(can_create)
+                },
+        );
+        if has_workspace {
+            body = body.child(action(
+                "project-select",
+                "folder-opened",
+                "Select project",
+                None,
+            ));
+        }
+        if has_workspace || can_create {
+            let label = if has_workspace {
+                "Workspace settings"
             } else {
-                s.ask(Prompt::New, &manifest, w, cx);
-            }
-        })
-        .w_full()
-        .h(px(26.))
-        .pl(px(27.))
-        .gap(px(8.))
-        .text_color(rgb(0xc6cfdf))
-        .hover(|b| b.bg(rgb(HOVER)))
-        .child(glyph("settings-gear", 16., 0xe3c38c))
-        .child(if exists {
+                "Create ember.workspace.toml"
+            };
+            body = body.child(action(
+                "workspace-manifest",
+                "settings-gear",
+                label,
+                Some(project::WORKSPACE.into()),
+            ));
+        }
+        let label = if self.project.files.contains_key(&manifest) {
             "Open manifest"
         } else {
             "Create ember.toml"
-        });
-        let count = self.file_tree.dependency_rows.len();
-        section_body(count + 1)
-            .child(action)
-            .when(count > 0, |body| {
-                body.child(
-                    gpui::uniform_list(
-                        "dependency-tree",
-                        count,
-                        cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                            range
-                                .filter_map(|i| s.file_tree.dependency_rows.get(i))
-                                .map(|row| s.tree_row(row, cx))
-                                .collect()
-                        }),
-                    )
-                    .track_scroll(&self.file_tree.dependency_scroll)
-                    .flex_1()
-                    .min_h_0(),
+        };
+        body.child(action(
+            "dependency-manifest",
+            "settings-gear",
+            label,
+            Some(manifest),
+        ))
+        .when(count > 0, |body| {
+            body.child(
+                gpui::uniform_list(
+                    "dependency-tree",
+                    count,
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .filter_map(|i| s.file_tree.dependency_rows.get(i))
+                            .map(|row| s.tree_row(row, cx))
+                            .collect()
+                    }),
                 )
-            })
+                .track_scroll(&self.file_tree.dependency_scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+        })
     }
     fn outline(&self, cx: &mut Cx) -> Div {
         let path = &self.project.active;

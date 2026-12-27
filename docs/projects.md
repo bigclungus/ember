@@ -1,6 +1,6 @@
 # Ember projects and the compiler CLI
 
-[Compile](#compile-from-a-terminal) · [Modules](#modules) · [Dependencies](#project-dependencies) · [GitHub libraries](#github-libraries) · [Tests](#unit-tests)
+[Compile](#compile-from-a-terminal) · [Modules](#modules) · [Dependencies](#project-dependencies) · [Workspaces](#multi-project-workspaces) · [GitHub libraries](#github-libraries) · [Tests](#unit-tests)
 
 ## Compile from a terminal
 
@@ -75,6 +75,62 @@ Git dependencies resolve on first use. A successful compile records each used re
 
 - In a browser workspace, the IDE persists the lock with your files. In a local folder, open a modified `ember.lock` and save it with **Ctrl+S**. **Update libraries** resolves the active project's used revisions again. Save the updated lock to share it.
 - `emberc --check main.mbr` reads the same manifest and writes any new pins. Use `--locked` to reject missing pins or `--update` to refresh used revisions. The CLI uses `curl` for unauthenticated public GitHub reads. Without a manifest the CLI only opens local files.
+
+## Multi-project workspaces
+
+Open the folder containing your checkouts. In **Dependencies** choose **Create ember.workspace.toml**, or create that file at the root by hand. This example keeps the workspace settings outside all three repositories.
+
+```text
+ember/
+  ember.workspace.toml
+  sandbox/main.mbr
+  sandbox/ember.toml
+  std/lib.mbr
+  drivers/lib.mbr
+```
+
+Keep the published dependencies in `sandbox/ember.toml`.
+
+```toml
+[dependencies]
+std = { git = "https://github.com/Centronias/ember-std" }
+old_std = { git = "https://github.com/Centronias/ember-std", rev = "v0.1" }
+drivers = { git = "https://github.com/Centronias/ember-drivers" }
+```
+
+In `ember.workspace.toml`, list the member directories in the order you want them in the project picker.
+
+```toml
+[workspace]
+members = ["sandbox", "std", "drivers"]
+
+[[dependency-overrides]]
+git = "https://github.com/Centronias/ember-std"
+rev = "master"
+path = "./std"
+
+[[dependency-overrides]]
+git = "https://github.com/Centronias/ember-drivers"
+path = "./drivers"
+```
+
+Use **Dependencies → Select project** to choose the entry for builds, debugging and tests. Changes in a dependency recheck the selected project. Go to definition opens editable sibling files. Select a library entry to run its own tests. In Monaco, press **Ctrl+Space** for suggestions or hover over TOML keys for help. The browser and desktop editors use the same field descriptions for the workspace, package, lock and board files.
+
+- Each dependency name is local to the declaring package. Rules match Git URLs across the dependency graph, including `@!repo` and `!@repo`. The optional `.git` suffix and GitHub name casing do not affect matching.
+- The first rule redirects `std` and any transitive request for the same repository at `master` to the local checkout. A missing revision in a dependency means `master`. The explicit `v0.1` request still goes to Git. Use an actual tag or commit in your repository.
+- Omitting `rev` in a rule redirects every revision, as shown for `drivers`. Overlapping rules are errors. Paths must name a listed member under the workspace root. An unavailable local library is a build error.
+- Two aliases for one checkout, or the same Git repository at the same resolved commit, share definitions and types. Different commits have distinct nominal types, even if their source text matches.
+- The selected project's manifest and lock govern its build. Local overrides require no pins and leave existing Git pins intact. Opening a member directory by itself restores standalone resolution. Absolute includes still start in the declaring package.
+
+Run the CLI from the workspace root, or pass the file explicitly from a member. The CLI never searches parent directories.
+
+```sh
+emberc --check sandbox/main.mbr
+emberc --test drivers/lib.mbr
+cd sandbox
+emberc --workspace ../ember.workspace.toml --check main.mbr
+emberc --check main.mbr  # standalone
+```
 
 ## GitHub libraries
 

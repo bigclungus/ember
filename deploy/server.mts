@@ -38,6 +38,7 @@ const files: Record<string, [string, string]> = {
   '/collab.js': ['collab.js', 'text/javascript; charset=utf-8'],
   '/collab-license.txt': ['collab-license.txt', 'text/plain; charset=utf-8'],
   '/ide.js': ['ide.js', 'text/javascript; charset=utf-8'],
+  '/ide-toml.js': ['ide-toml.js', 'text/javascript; charset=utf-8'],
   '/ide-language.js': ['ide-language.js', 'text/javascript; charset=utf-8'],
   '/ide-text.js': ['ide-text.js', 'text/javascript; charset=utf-8'],
   '/ide-zip.js': ['ide-zip.js', 'text/javascript; charset=utf-8'],
