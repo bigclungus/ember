@@ -1,0 +1,311 @@
+//! Update from published IDE releases, never from a branch or Actions artifact.
+//! The GitHub repository is the trust root. Download and install off the UI thread.
+use anyhow::{Context, Result, ensure};
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+    time::Duration,
+};
+
+const REPO: &str = "bigclungus/ember";
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    size: u64,
+    digest: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub version: String,
+    url: String,
+    size: u64,
+    hash: [u8; 32],
+}
+
+fn client(seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(concat!("ember-ide/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .build()
+        .new_agent()
+}
+
+fn select(releases: &[Release], name: &str, current: &Version) -> Result<Option<Update>> {
+    let Some((version, asset)) = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let v = Version::parse(r.tag_name.strip_prefix("ide-v")?).ok()?;
+            let asset = r.assets.iter().find(|a| a.name == name)?;
+            Some((v, asset))
+        })
+        .filter(|(v, _)| v > current && v.pre.is_empty() && v.build.is_empty())
+        .max_by(|a, b| a.0.cmp(&b.0))
+    else {
+        return Ok(None);
+    };
+    ensure!((1..=MAX_BYTES).contains(&asset.size), "Invalid update size");
+    let digest = asset
+        .digest
+        .as_deref()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .context("Missing GitHub SHA-256 digest")?;
+    let mut hash = [0; 32];
+    hex::decode_to_slice(digest, &mut hash).context("Invalid update digest")?;
+    Ok(Some(Update {
+        url: format!("https://github.com/{REPO}/releases/download/ide-v{version}/{name}"),
+        version: version.to_string(),
+        size: asset.size,
+        hash,
+    }))
+}
+
+pub fn check() -> Result<Option<Update>, String> {
+    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "Ember-macos-arm64.zip",
+        ("macos", "x86_64") => "Ember-macos-x64.zip",
+        ("windows", "x86_64") => "Ember-windows-x64.exe",
+        _ => return Ok(None),
+    };
+    let releases: Vec<Release> = client(12)
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases?per_page=50"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .and_then(|mut res| {
+            res.body_mut()
+                .with_config()
+                .limit(4 * 1024 * 1024)
+                .read_json()
+        })
+        .map_err(|e| format!("GitHub update check failed: {e}"))?;
+    select(
+        &releases,
+        name,
+        &Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+impl Update {
+    fn verify(&self, mut reader: impl Read, mut output: impl Write) -> Result<()> {
+        let mut hash = Sha256::new();
+        let mut buf = [0; 65536];
+        let mut total = 0;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            ensure!(total <= self.size, "Update exceeds expected size");
+            hash.update(&buf[..n]);
+            output.write_all(&buf[..n])?;
+        }
+        ensure!(total == self.size, "Incomplete update");
+        ensure!(hash.finalize()[..] == self.hash, "Update checksum mismatch");
+        output.flush()?;
+        Ok(())
+    }
+
+    pub fn install(&self) -> Result<(), String> {
+        let run = || -> Result<()> {
+            let tmp = tempfile::tempdir()?;
+            let path = tmp.path().join(if cfg!(windows) {
+                "Ember.exe"
+            } else {
+                "Ember.zip"
+            });
+            let mut response = client(180).get(&self.url).call()?;
+            self.verify(response.body_mut().as_reader(), File::create(&path)?)?;
+            replace(&path, &self.version)
+        };
+        run().map_err(|e| format!("Could not update Ember: {e:#}"))
+    }
+}
+
+#[cfg(windows)]
+fn replace(path: &Path, _: &str) -> Result<()> {
+    let mut magic = [0; 2];
+    File::open(path)?.read_exact(&mut magic)?;
+    ensure!(&magic == b"MZ", "Invalid Windows executable");
+    let exe = std::env::current_exe()?.canonicalize()?;
+    replace_windows(&exe, || self_replace::self_replace(path))
+}
+
+#[cfg(any(windows, test))]
+fn replace_windows(exe: &Path, install: impl FnOnce() -> std::io::Result<()>) -> Result<()> {
+    // self-replace moves the running binary before copying the new one. Keep
+    // a rollback copy on the same volume in case the final copy fails.
+    let parent = exe.parent().context("Missing installation folder")?;
+    let temp = tempfile::tempdir_in(parent).context("Install Ember in a writable folder")?;
+    let backup = temp.path().join("previous.exe");
+    std::fs::copy(exe, &backup)?;
+    if let Err(error) = install() {
+        if !exe.exists() && std::fs::rename(&backup, exe).is_err() {
+            let recovery = temp.keep();
+            anyhow::bail!(
+                "Update failed. Recover previous.exe from {}.",
+                recovery.display()
+            );
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn replace(_: &Path, _: &str) -> Result<()> {
+    anyhow::bail!("Updates require a supported Ember package")
+}
+
+#[cfg(target_os = "macos")]
+fn replace(zip: &Path, version: &str) -> Result<()> {
+    use std::{
+        ffi::{CString, OsStr},
+        os::unix::ffi::OsStrExt,
+        process::Command,
+    };
+    let exe = std::env::current_exe()?;
+    let app = exe.ancestors().nth(3).context("Install Ember.app first")?;
+    ensure!(
+        app.extension() == Some(OsStr::new("app")) && exe.ends_with("Contents/MacOS/ember-ide"),
+        "Run this update from Ember.app"
+    );
+    let parent = app.parent().context("Missing application folder")?;
+    let stage = tempfile::tempdir_in(parent).context("Move Ember.app to a writable folder")?;
+    ensure!(
+        Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(zip)
+            .arg(stage.path())
+            .status()?
+            .success(),
+        "Failed to unpack Ember"
+    );
+    let next = stage.path().join("Ember.app");
+    let plist = next.join("Contents/Info.plist");
+    let metadata = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(plist)
+        .output()?;
+    ensure!(
+        metadata.status.success() && String::from_utf8_lossy(&metadata.stdout).trim() == version,
+        "Unexpected application version"
+    );
+    let identity = Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=4"])
+        .arg(app)
+        .output()?;
+    ensure!(
+        identity.status.success(),
+        "Cannot verify the current application identity"
+    );
+    let info = String::from_utf8_lossy(&identity.stderr);
+    let mut requirement = String::from("identifier \"us.clung.ember.ide\"");
+    if !info.lines().any(|s| s == "Signature=adhoc") {
+        let team = info
+            .lines()
+            .find_map(|s| s.strip_prefix("TeamIdentifier="))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .context("Missing signing team")?;
+        requirement.push_str(&format!(
+            " and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+        ));
+    }
+    ensure!(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "-R", &requirement])
+            .arg(&next)
+            .status()?
+            .success(),
+        "Application signature mismatch"
+    );
+    let old = CString::new(app.as_os_str().as_bytes())?;
+    let new = CString::new(next.as_os_str().as_bytes())?;
+    // SAFETY: Both paths are NUL-terminated and live through the call. Swap the
+    // whole bundle atomically on the same volume. Failure leaves Ember in place.
+    if unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn release(tag: &str, name: &str) -> Release {
+        Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: name.into(),
+                size: 2,
+                digest: Some(format!("sha256:{:x}", Sha256::digest(b"ok"))),
+            }],
+        }
+    }
+    #[test]
+    fn stable_newer_ide_for_current_platform_only() {
+        let current = Version::new(0, 2, 0);
+        let mut items = vec![
+            release("ide-v0.2.0", "exe"),
+            release("ide-v1.0.0-alpha", "exe"),
+            release("v1.0.0", "exe"),
+            release("ide-v2.0.0", "zip"),
+            release("ide-v3.0.0", "exe"),
+        ];
+        items.last_mut().unwrap().draft = true;
+        assert!(select(&items, "exe", &current).unwrap().is_none());
+        items.push(release("ide-v0.10.0", "exe"));
+        items.push(release("ide-v0.9.0", "exe"));
+        assert_eq!(
+            select(&items, "exe", &current).unwrap().unwrap().version,
+            "0.10.0"
+        );
+    }
+    #[test]
+    fn restore_previous_exe_after_install_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Ember.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let failure = replace_windows(&exe, || {
+            std::fs::rename(&exe, dir.path().join("moved.exe"))?;
+            Err(std::io::Error::other("installation failed"))
+        });
+        assert!(failure.is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+    }
+    #[test]
+    fn require_exact_size_and_github_digest() {
+        let mut item = release("ide-v1.0.0", "zip");
+        let pick = |r| select(&[r], "zip", &Version::new(0, 0, 0));
+        item.assets[0].digest = None;
+        assert!(pick(item).is_err());
+        let update = pick(release("ide-v1.0.0", "zip")).unwrap().unwrap();
+        for bad in ["o", "ox", "ok!"] {
+            assert!(update.verify(bad.as_bytes(), Vec::new()).is_err());
+        }
+        let mut out = Vec::new();
+        update.verify(&b"ok"[..], &mut out).unwrap();
+        assert_eq!(out, b"ok");
+    }
+}

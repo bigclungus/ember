@@ -1,6 +1,6 @@
 # Ember
 
-[Open the IDE](https://apps.clung.us/ember/) · [Language](docs/language.md) · [EmberASM](docs/assembly.md) · [EmberCPU](docs/cpu.md)
+[Open the IDE](https://apps.clung.us/ember/) · [Desktop app](ide/README.md) · [Language](docs/language.md) · [EmberASM](docs/assembly.md) · [EmberCPU](docs/cpu.md)
 
 Ember is a systems programming language for **EmberCPU**, a simulated 32-bit processor with six general-purpose registers and byte-addressed memory. The Rust compiler translates Ember into **EmberASM**, the processor’s assembly language. You can write, compile and debug programs entirely in your browser.
 

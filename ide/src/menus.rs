@@ -1,0 +1,96 @@
+//! Native application menu. The same handlers serve the toolbar and palette.
+use super::*;
+use gpui::{Menu, MenuItem};
+use gpui_component::input as edit;
+
+gpui::actions!(
+    ember,
+    [
+        NewFile,
+        OpenFolder,
+        SaveFile,
+        SaveAll,
+        CloseTab,
+        QuickOpen,
+        SearchAll,
+        Palette,
+        ToggleListing,
+        BuildProject,
+        TestProject,
+        RunProgram,
+        DebugProgram,
+        StopProgram,
+        CheckUpdates,
+        ShowManual,
+        Quit
+    ]
+);
+
+pub fn init(cx: &mut App) {
+    use MenuItem as M;
+    cx.set_menus([
+        Menu::new("Ember").items([
+            M::action("Check for Updates…", CheckUpdates),
+            M::separator(),
+            M::action("Quit Ember", Quit),
+        ]),
+        Menu::new("File").items([
+            M::action("New File…", NewFile),
+            M::action("Open Folder…", OpenFolder),
+            M::action("Quick Open…", QuickOpen),
+            M::separator(),
+            M::action("Save", SaveFile),
+            M::action("Save All", SaveAll),
+            M::action("Close Tab", CloseTab),
+        ]),
+        Menu::new("Edit").items([
+            M::action("Undo", edit::Undo),
+            M::action("Redo", edit::Redo),
+            M::separator(),
+            M::action("Cut", edit::Cut),
+            M::action("Copy", edit::Copy),
+            M::action("Paste", edit::Paste),
+            M::action("Select All", edit::SelectAll),
+            M::separator(),
+            M::action("Find", edit::Search),
+            M::action("Replace", edit::Replace),
+            M::action("Find in Workspace…", SearchAll),
+        ]),
+        Menu::new("View").items([
+            M::action("Command Palette…", Palette),
+            M::action("Live Assembly", ToggleListing),
+        ]),
+        Menu::new("Run").items([
+            M::action("Build", BuildProject),
+            M::action("Run Tests", TestProject),
+            M::separator(),
+            M::action("Run", RunProgram),
+            M::action("Debug from Entry", DebugProgram),
+            M::action("Stop", StopProgram),
+        ]),
+        Menu::new("Help").items([M::action("Ember Manual", ShowManual)]),
+    ]);
+}
+pub fn handlers(view: Div, cx: &mut Cx) -> Div {
+    macro_rules! route {
+        ($view:expr,$($name:ident=>$action:expr),* $(,)?)=>{
+            $view$(.on_action(cx.listener(|s,_:&$name,w,cx|s.act($action,w,cx))))*
+        }
+    }
+    route!(view,
+        NewFile=>Action::Ask(Prompt::New),OpenFolder=>Action::Folder,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
+        CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
+        ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,
+        CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,
+    )
+    .capture_action(cx.listener(|s,_:&edit::MoveDown,_,cx|if s.prompt.is_some(){
+        s.choice=(s.choice+1).min(s.choices(cx).len().saturating_sub(1));cx.stop_propagation();cx.notify();
+    }))
+    .capture_action(cx.listener(|s,_:&edit::MoveUp,_,cx|if s.prompt.is_some(){
+        s.choice=s.choice.saturating_sub(1);cx.stop_propagation();cx.notify();
+    }))
+    .capture_action(cx.listener(|s,_:&edit::Escape,w,cx|if s.prompt.is_some(){s.dismiss(w,cx);cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if s.shared_history(false,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if s.shared_history(true,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::GoToDefinition,w,cx|{s.act(Action::Definition,w,cx);cx.stop_propagation();}))
+}

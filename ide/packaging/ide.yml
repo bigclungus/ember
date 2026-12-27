@@ -1,0 +1,117 @@
+name: Ember IDE
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main, native-ide]
+    tags: ['ide-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ide-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, os: macos-15 }
+          - { platform: macos-x64, os: macos-15-intel }
+          - { platform: windows-x64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Centronias/ember-std
+          path: build/ember-std
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Select stable Rust and validate release version
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          version=$(cargo metadata --manifest-path ide/Cargo.toml --no-deps --format-version=1 | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).packages.find(p=>p.name==="ember-ide").version')
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "ide-v$version" ]] || {
+              echo "Expected tag ide-v$version for ide/Cargo.toml"
+              exit 1
+            }
+          fi
+          echo "IDE_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ide
+          key: ${{ matrix.platform }}
+      - name: Locate DirectX shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Missing Windows SDK shader compiler' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          $fxc.DirectoryName >> $env:GITHUB_PATH
+      - name: Ensure Metal shader tools are available
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo test --manifest-path ide/Cargo.toml --release --locked --features ui-tests
+      - run: cargo build --manifest-path ide/Cargo.toml --release --locked --bin ember-ide
+      - name: Package Windows portable executable
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Path out
+          Copy-Item ide/target/release/ember-ide.exe out/Ember-windows-x64.exe
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          APPLE_P12_BASE64: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_P12_BASE64 || '' }}
+          APPLE_P12_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_P12_PASSWORD || '' }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/ide-v') && secrets.APPLE_APP_PASSWORD || '' }}
+        run: bash ide/packaging/macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ember-${{ matrix.platform }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ide-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Ember-*
+          merge-multiple: true
+          path: out
+      - name: Publish IDE release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(Ember-macos-arm64.zip Ember-macos-x64.zip Ember-windows-x64.exe)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Ember IDE ${GITHUB_REF_NAME#ide-v}" --generate-notes "${files[@]}" SHA256SUMS

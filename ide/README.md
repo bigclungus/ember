@@ -1,0 +1,59 @@
+# Ember desktop
+
+Ember desktop is a Rust and GPUI application for macOS and Windows. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
+
+See [builds, updates and signing](RELEASE.md) for the distribution process. This branch is in development. Test downloaded builds on a copy of your project.
+
+## Build from source
+
+Use stable Rust 1.98 or newer, Node.js 24 and the version of pnpm in the repository's package.json. On Windows use the MSVC Rust toolchain, Visual Studio's C++ workload and the Windows SDK. On a Mac install Xcode with the Metal tools. Run these commands from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+git clone --depth 1 https://github.com/Centronias/ember-std.git build/ember-std
+cargo run --release --locked --manifest-path ide/Cargo.toml
+```
+
+The second command is optional. The build reads committed source from that checkout for standard library completions, documentation and read-only source tabs. It never reads uncommitted library edits. A project's own dependencies still follow its manifest and lock. The shared CLI resolver uses the system `curl` executable for GitHub dependencies. Node runs esbuild during compilation to embed the simulator and SDK. The desktop crate has a separate lockfile so installing the CLI and building the browser app stay lightweight.
+
+```sh
+cargo test --locked --manifest-path ide/Cargo.toml
+cargo test --locked --manifest-path ide/Cargo.toml --features ui-tests
+cargo test --locked --workspace
+pnpm test
+```
+
+## Try it
+
+Open the Starter workspace, choose **Devices**, and press F5. Expect the display to say “Hello, Ember!” and GPIO pin 0 to light. Open **Live ASM**, select a line in the factorial function and press F9. **Debug** loads the first instruction. F5 continues to the breakpoint. Inspect a call frame, expand locals, and click an address to follow it in Memory.
+
+The two GPUI integration tests exercise tab navigation, edits, breakpoints, loading and continuing the Starter program, inspecting populated device, memory and stack views, and stopping.
+
+Use Ctrl on Windows or Command on macOS.
+
+| Shortcut | Command |
+| --- | --- |
+| F1 | Search commands |
+| Ctrl+P, Ctrl+Shift+F | Quick open, workspace search |
+| Ctrl+F, Ctrl+G | Find in file, go to line |
+| Ctrl+N, Ctrl+O | New file, open folder |
+| Ctrl+S, Ctrl+Shift+S | Save file, save all |
+| F12, Ctrl+click | Go to definition |
+| Ctrl+Shift+B, Ctrl+I | Build, ask about selected code |
+| F5, Shift+F5 | Run, pause or resume, stop |
+| F9, F10, F11, Shift+F11 | Breakpoint, step over, step into, step out |
+
+**Folder** reads UTF-8 project files. Pick an entry to switch between nested projects. An active assembly file builds independently. Changed local files have a dot and require an explicit save. Ember checks for external edits before writing. Use the operating system for local rename and delete, then reopen the folder. Named workspaces autosave in the per-user app data folder. Click the workspace name to switch.
+
+Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Import**, open the ZIP and **Fork** to save a named workspace. You can also extract it and open the folder directly. The program accepts a folder or ZIP as its first command line argument. Legacy browser storage stays in the browser.
+
+## Runtime and compatibility
+
+* **Compiler and debugger** use the same instruction execution and fault mapping as WebAssembly. Build requests coalesce during slow dependency resolution. The simulator paces execution separately from editor redraws, shares copy-on-write RAM with debugger snapshots, and skips hidden screen rendering while running. **Stages** includes tokens, AST nodes, types, specializations, instructions and encoded words.
+* **Hardware** edits board.toml and ordinary TypeScript files. Board form changes reserialize TOML, so use the text editor to retain comments. Configure settings and port maps with JSON objects. Oxc parses and transpiles TypeScript. It does not run a TypeScript type checker. Only imports from ./sdk or ./sdk.js resolve. QuickJS has a memory limit and interrupt deadline. Review untrusted code before running it. The VM runs inside Ember's process.
+* **Screens** use GPUI quads, monospace text and full-frame image buffers. The unchanged Text720 template uses a Rust rasterizer. Edits restore the custom QuickJS rendering path. The canvas adapter supports fillRect, clearRect, fillText, createImageData and full-frame putImageData. Other browser and DOM APIs are unavailable. Audio starts muted.
+* **Share** uses the existing encrypted HTTP relay, Yjs-compatible Yrs updates, participant navigation and local undo. The desktop client has no direct WebRTC transport. Peer positions highlight rows. Shared sessions require explicit builds. Guests can fork before leaving. Links grant edit access to every workspace file.
+* **Ask** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
+* **Updates** check stable GitHub releases at launch. Confirm installation and reopen the app when ready. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
+
+Desktop-specific behavior and performance still need testing on both target operating systems. For comparisons, use the same workspace, clock rate, build mode and visible device panel. Measure cold launch, steady idle and sustained simulation separately.

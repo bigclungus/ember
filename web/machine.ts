@@ -202,16 +202,28 @@ export class Machine {
     this.devices[index].input = value;
     this.event(-1, true);
   }
-  tick() {
-    this.cycles++;
+  // A native CPU can skip the JS bridge between scheduled edges, unless a
+  // bus transaction occurs. Step boundaries must still match the browser.
+  nextWakeup() {
+    for (const bus of this.banks.values()) if (bus.active) return this.cycles + 1;
+    return this.nextEdge;
+  }
+  beforeStep(cycle: number) {
+    this.cycles = cycle;
     while (this.nextEdge < this.cycles) this.event(this.nextEdge, false);
-    const code = this.cpu.step();
-    this.instructions += this.cpu.retired();
+  }
+  afterStep(code: number) {
     if (this.nextEdge === this.cycles || this.touched) {
       this.event(this.cycles, true);
       this.touched = undefined;
     } else if (this.waiting !== !!this.pending) this.lines();
     for (const bus of this.banks.values()) if (bus.active) bus.tick(this.cycles);
     return code === 3 && this.pending ? 1 : code;
+  }
+  tick() {
+    this.beforeStep(this.cycles + 1);
+    const code = this.cpu.step();
+    this.instructions += this.cpu.retired();
+    return this.afterStep(code);
   }
 }

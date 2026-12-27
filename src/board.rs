@@ -76,7 +76,22 @@ fn replace_half(n: u64, off: Word, v: Word) -> u64 {
 fn count(ticks: u64, hz: Word, cpu: Word) -> u64 {
     ticks / cpu as u64 * hz as u64 + ticks % cpu as u64 * hz as u64 / cpu as u64
 }
+#[cfg(feature = "external-board")]
+scoped_tls_hkt::scoped_thread_local!(
+    static BUS: for<'a> &'a dyn Fn(Word, Word, Word) -> Option<Word>
+);
+
 impl Board {
+    /// Borrow a synchronous host bus for this instruction only. A CPU snapshot
+    /// or a different thread never retains access to another session's devices.
+    #[cfg(feature = "external-board")]
+    pub fn with_bus<T>(
+        transfer: &dyn Fn(Word, Word, Word) -> Option<Word>,
+        step: impl FnOnce() -> T,
+    ) -> T {
+        BUS.set(transfer, step)
+    }
+
     pub fn new(start: Word, end: Word, hz: Word, wall: u64) -> Option<Self> {
         if start >= end || start % 4 != 0 || !(1..=100_000_000).contains(&hz) {
             return None;
@@ -358,6 +373,10 @@ impl Board {
             // Synchronous scalar bus. The host never calls back into the CPU here.
             let result = unsafe { transfer(a, write, v) };
             if result >= 0.0 { return Ok(result as Word); }
+        }
+        #[cfg(feature = "external-board")]
+        if (a % 4 == 0 || write >= 2) && BUS.is_set() {
+            return BUS.with(|f| f(a, write, v)).ok_or(MemoryAccessError { address: a });
         }
         let _ = (write, v);
         Err(MemoryAccessError { address: a })

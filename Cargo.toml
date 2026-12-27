@@ -3,6 +3,12 @@ name = "ember-cpu"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+external-board = ["dep:scoped-tls-hkt"]
+
+[dependencies]
+scoped-tls-hkt = { version = "0.1.5", optional = true }
+
 [workspace]
 members = ["asm", "compiler", "web"]
 resolver = "3"

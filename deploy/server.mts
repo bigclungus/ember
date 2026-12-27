@@ -95,11 +95,30 @@ http
     <style>body{background:#13161d;color:#dce2ee;font:16px system-ui;text-align:center;padding:15vh 10px}</style>
     <p>Return to your Ember IDE tab to continue.</p>
     <script>
-      const [challenge,code]=location.hash.slice(1).split('.');
+      const [challenge,code,port]=location.hash.slice(1).split('.');
       history.replaceState(null,'','./connected');
-      if([challenge,code].every(x=>/^[a-f0-9]{64}$/.test(x))){
-        const channel=new BroadcastChannel('ember-'+challenge);
-        channel.postMessage(code);channel.close();setTimeout(()=>window.close(),250);
+      const valid=x=>/^[a-f0-9]{64}$/.test(x);
+      const local=p=>/^[0-9]{4,5}$/.test(p)&&Number(p)>=1024&&Number(p)<=65535;
+      if(challenge==='desktop'&&valid(code)&&local(port)){
+        const message=document.querySelector('p');
+        message.textContent='Continue only if Ember desktop on this computer is showing '+code.slice(0,8)+'.';
+        const start=document.createElement('button');
+        start.textContent='Continue to Pocket ID';
+        start.onclick=()=>{
+          sessionStorage.setItem('ember-desktop-'+code,port);
+          location.replace('https://dashboard.clung.us/ember-connect?challenge='+code);
+        };
+        message.after(start);
+      }else if(valid(challenge)&&valid(code)){
+        const key='ember-desktop-'+challenge;
+        const callback=sessionStorage.getItem(key);
+        if(local(callback)){
+          sessionStorage.removeItem(key);
+          location.replace('http://127.0.0.1:'+callback+'/finish/'+challenge+'#'+code);
+        }else{
+          const channel=new BroadcastChannel('ember-'+challenge);
+          channel.postMessage(code);channel.close();setTimeout(()=>window.close(),250);
+        }
       }
     </script>`);
     }
