@@ -1388,3 +1388,85 @@ fn destination_can_exceed_the_stack_and_preserves_adjacent_bytes() {
     assert_eq!(cpu.memory.read(4000).unwrap(), 0x09090909);
     assert_eq!(cpu.memory.read(4064).unwrap(), 0xff090909);
 }
+
+#[test]
+fn unused_generics_check_independent_errors_without_instances() {
+    use ember_compiler::check_library;
+    let lib = r#"fn takes(n: Uint) {}
+fn missingVar<T>(): Uint = missing
+fn missingFn<T>(a:T) { unknown(a) }
+fn wrongArity<T>() { takes() }
+fn wrongArg<T>() { takes(true) }
+fn id<T>(x: T): T = x
+fn wrongTypes<T>(x: T): T = id<T, T>(x)
+fn badScope<T>() { if true { let n = 1 }
+  takes(n)
+}
+fn wrongReturn<T>(): Bool = sizeOf<T>()"#;
+    let b = check_library(lib, |_| None);
+    for (line, reason) in [
+        (2, "Unknown variable missing"),
+        (3, "Unknown function unknown"),
+        (4, "expects 1 argument"),
+        (5, "Expected Uint, got Bool"),
+        (7, "expects 1 type argument"),
+        (9, "Unknown variable n"),
+        (11, "Expected Bool, got Uint"),
+    ] {
+        assert!(
+            b.diagnostics
+                .iter()
+                .any(|d| d.at.line == line && d.reason.contains(reason)),
+            "{:?}",
+            b.diagnostics
+        );
+    }
+}
+
+#[test]
+fn unused_generics_check_allocator_shapes_and_inline_forwarding() {
+    use ember_compiler::check_library;
+    let lib = r#"fn alloc<T>(size: Uint): *T = 0 as *T
+fn free<T>(p: *T) {}
+fn make<T>(init: () -> T): T = init()
+inline fn forward<T>(init: () -> T): T = make(init)
+fn old<T>(s: &T) { free(s) }
+fn slice<T>(): &T = alloc<T>(1)
+fn ptr<T>(): *T = alloc<Byte>(sizeOf<T>()).ptr
+fn range<T>(p: *T): &T = p[1..]"#;
+    let b = check_library(lib, |_| None);
+    for (line, reason) in [
+        (4, "Inline"),
+        (5, "Expected *T"),
+        (6, "Expected &T"),
+        (7, "no field"),
+        (8, "raw pointer"),
+    ] {
+        assert!(
+            b.diagnostics
+                .iter()
+                .any(|d| d.at.line == line && d.reason.contains(reason)),
+            "{:?}",
+            b.diagnostics
+        );
+    }
+}
+
+#[test]
+fn unused_generics_keep_dependent_operations_and_scopes_deferred() {
+    let src = r#"fn id<T>(x:T):T = x
+inline fn apply<T>(f:(T)->T,x:T):T = f(x)
+fn uses<T>(x:T): T {
+  let (a,b) = (x,x)
+  let a = apply({ it + a }, b)
+  let f: (T) -> T = { v -> v }
+  let id = f
+  id(a)
+}
+fn future<T>(x:T) = x.someMethod(x.field)
+fn recurse<T>(p: T) { recurse<*T>(&p) }
+fn main() {}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(b.analysis.unwrap().functions.len(), 1);
+}

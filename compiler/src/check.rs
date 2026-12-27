@@ -1,6 +1,7 @@
 use super::*;
 mod infer;
 mod methods;
+mod templates;
 #[derive(Default, Serialize, Debug)]
 pub struct Analysis {
     pub functions: Map<String, Function>,
@@ -117,6 +118,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         c.check_named(&name);
         i += 1;
     }
+    templates::check(&mut c);
     c.b.checkpoint()?;
     Ok(c.a)
 }

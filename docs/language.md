@@ -101,7 +101,7 @@ When a use leaves a parameter unknown, supply the type arguments or annotate the
 
 Type arguments can be any value type, including `()`, arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. `main` must be concrete.
 
-Ember parses the template once and checks its operations separately for each requested type combination. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
+Even when nobody calls a generic function, Ember checks its body for unresolved names, incorrect argument counts on known functions and incompatible types it can establish from declarations. This applies to library checks and test builds too. Operations that depend on the concrete types, such as looking up a method on `T`, are checked when a call requests a specialization. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
 A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version. Generated EmberASM marks each function with its concrete signature and a matching end comment. These comments also appear in `emberc --emit asm` output.
 

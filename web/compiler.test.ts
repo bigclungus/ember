@@ -870,9 +870,21 @@ test('compiler diagnostics and runtime failures point into the included file',()
 });
 
 
+test('unused generic bodies report library errors without specializing dependent methods', () => {
+  const files = new Map([['/lib.mbr', 'mod mem'], ['/mem.mbr',
+    'fn later<T>(x:T) = x.operation()\nfn broken<T>():Uint = missing']]);
+  const b = compile('', files);
+  assert.equal(b.diagnostics.length, 1);
+  assert.match(b.error!.message, /mem.mbr.*Line 2.*broken.*Unknown variable mem::missing/);
+  files.set('/mem.mbr', 'fn later<T>(x:T) = x.operation()');
+  const valid = compile('', files);
+  assert.equal(valid.error, undefined);
+  assert.equal(valid.analysis!.functions.size, 0);
+});
+
 const maxSource = 'fn max<T>(a: T, b: T): T { if a > b { a } else { b } }';
 test('only referenced generic instances are emitted, reuse code and compare with concrete signedness',()=>{
-  const lib = maxSource+'\nfn unused<T>(a: T) { unknown(a); }';
+  const lib = maxSource+'\nfn unused<T>(a: T) = a + a;';
   const b = load(`@!include(/math)
     fn main(){
       *(4000 as *Int) = max<Int>(-1, 7);
