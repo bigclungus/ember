@@ -108,14 +108,36 @@ if [[ "$mode" == developer-id ]]; then
   echo '::notice::Verified a Developer ID Application signature'
 fi
 
-if [[ "$mode" == developer-id && -n "${APPLE_ID:-}${APPLE_TEAM_ID:-}${APPLE_APP_PASSWORD:-}" ]]; then
-  : "${APPLE_ID:?}" "${APPLE_TEAM_ID:?}" "${APPLE_APP_PASSWORD:?}"
+if [[ "${NOTARIZE:-false}" == true ]]; then
+  [[ "$mode" == developer-id ]]
+  : "${APPLE_ID:?Missing Apple ID}" "${APPLE_TEAM_ID:?Missing team ID}" "${APPLE_APP_PASSWORD:?Missing app-specific password}"
+  echo 'Submitting signed application for notarization'
   ditto -c -k --keepParent "$app" "$stage/submit.zip"
-  xcrun notarytool submit "$stage/submit.zip" --wait --apple-id "$APPLE_ID" \
-    --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
-  xcrun stapler staple "$app"
+  xcrun notarytool submit "$stage/submit.zip" --wait --output-format json \
+    --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" > "$stage/result.json"
+  unset APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD
+  status=$(plutil -extract status raw -o - "$stage/result.json")
+  if [[ "$status" != Accepted ]]; then
+    echo "::error::Apple notarization was not accepted ($status). Review the submission in the developer account."
+    exit 1
+  fi
+  # Ticket distribution can lag slightly behind Apple's acceptance.
+  for delay in 0 10 30 60; do
+    sleep "$delay"
+    if xcrun stapler staple "$app"; then break; fi
+  done
   xcrun stapler validate "$app"
 fi
 codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" "$zip"
 unzip -tq "$zip"
+
+if [[ "${NOTARIZE:-false}" == true ]]; then
+  # Reopen the actual deliverable to catch lost tickets or bundle metadata.
+  ditto -x -k "$zip" "$stage/unpacked"
+  unpacked="$stage/unpacked/Ember.app"
+  codesign --verify --strict "$unpacked"
+  xcrun stapler validate "$unpacked"
+  spctl --assess --type execute "$unpacked"
+  echo '::notice::Notarization accepted. Verified the stapled ticket and Gatekeeper assessment on the extracted app.'
+fi

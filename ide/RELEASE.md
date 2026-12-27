@@ -2,19 +2,21 @@
 
 ## Download a build
 
-Select a successful [Ember IDE run](https://github.com/bigclungus/ember/actions/workflows/ide.yml) and expand **Artifacts**. Choose `Ember-macos-arm64` for Apple silicon, `Ember-windows-x64` for Windows, or `Ember-linux-x64` for a [Linux ZIP and Arch package](LINUX.md). Extract the Actions archive. On macOS, unzip the enclosed application archive and move Ember.app to a writable Applications folder. On Windows, keep the portable executable in a writable folder.
+Download binaries directly from [GitHub Releases](https://github.com/bigclungus/ember/releases/latest). Choose the ZIP for Apple silicon or Linux, the Windows executable, or the Arch package. Release assets do not require an Actions login.
+
+For development builds, select a successful [Ember IDE run](https://github.com/bigclungus/ember/actions/workflows/ide.yml) and expand **Artifacts**. Choose `Ember-macos-arm64` for Apple silicon, `Ember-windows-x64` for Windows, or `Ember-linux-x64` for a [Linux ZIP and Arch package](LINUX.md). Extract the Actions archive. On macOS, unzip the enclosed application archive and move Ember.app to a writable Applications folder. On Windows, keep the portable executable in a writable folder.
 
 The workflow builds and tests the locked Rust application in release mode. It embeds the [ember-std](https://github.com/Centronias/ember-std) reference from the revision checked out during the build. No Rust toolchain or JavaScript runtime installation is needed on the end user's computer. The Linux package is made from the same binary as the ZIP. CI installs it in a fresh Arch container and checks the desktop entry and executable version.
 
 Each runner caches Cargo registry data and compiled dependencies from `ide/target` separately by platform, toolchain and Cargo inputs. Each platform has an independent build queue per branch. A push lets the active build finish while keeping only the most recent pending build for that platform. Only successful builds populate the Cargo cache. The job summary reports exact cache hits. A new lockfile can still reuse unchanged dependencies from an older cache. The pnpm store is keyed by pnpm-lock.yaml. All runners run the native tests in release mode. Linux also exercises the GPUI test backend, avoiding duplicate GUI library builds on the Mac and Windows runners.
 
-Pushes to `native-ide` and `main` in `bigclungus/ember` and version tags use Developer ID signing. Missing signing secrets or failed verification stop the macOS build. Pull requests, manual runs and forks receive an ad hoc signed preview without access to the certificate. Only tagged releases request notarization. macOS Gatekeeper may still block builds without notarization. Windows binaries are unsigned.
+Pushes to `native-ide` and `main` in `bigclungus/ember` and version tags use Developer ID signing. Missing signing secrets or failed verification stop the macOS build. Pushes and manual builds on `main` and release tag pushes require notarization. CI staples the ticket and verifies the extracted ZIP with codesign, stapler and Gatekeeper. Pull requests, manual runs off main and forks receive an ad hoc signed preview without access to the certificate. macOS Gatekeeper may block previews without notarization. Windows binaries are unsigned.
 
 ## Publish an update
 
-1. Update the package version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release.
-2. Review the build artifacts on all platforms. Verify workspace open and save, run and stop, stepping, and hardware output.
-3. Tag that exact commit with `ide-v` followed by the package version, for example `ide-v0.2.0`. Push just that tag. Only a tag push publishes a [GitHub Release](https://github.com/bigclungus/ember/releases) with four application files and SHA256SUMS. All three builds must pass.
+1. Update the version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release.
+2. Review all three builds before merging to `main`. Verify workspace open and save, run and stop, stepping and hardware output.
+3. On a push to `main`, a successful build of an unpublished version creates an `ide-vX.Y.Z` tag on that commit and a GitHub Release containing all four binaries and SHA256SUMS. Later builds of the same version leave the release untouched. To release an explicit commit by hand, push a matching tag instead. Only one workflow should own a version.
 4. On an older installation, run **Check for updates** in the command palette, install the offered release, save your files and reopen Ember. Check the version again.
 
 The updater checks GitHub at launch and on request. It chooses the highest newer stable IDE version available for the current architecture among the 50 most recent releases. Installation requires a click. It downloads over HTTPS and checks the exact size and SHA-256 against the [GitHub API release asset metadata](https://docs.github.com/en/rest/releases/releases). No workspace contents or credentials go to GitHub for update checks.
@@ -33,7 +35,7 @@ An administrator can configure [Actions secrets](https://github.com/bigclungus/e
 | `APPLE_TEAM_ID` | Apple Developer team identifier |
 | `APPLE_APP_PASSWORD` | App-specific password for notarytool |
 
-The first two secrets enable Developer ID signing. Set the final three together for notarization and stapling. Use a Developer ID Application certificate for direct distribution. The workflow imports it into a temporary keychain and verifies the signature before packaging. Keep the same Apple team for future builds so existing installations can update. Branch builds skip notarization even when those credentials are configured.
+The first two secrets enable Developer ID signing. Set the final three together for notarization and stapling. Use a Developer ID Application certificate for direct distribution. The workflow imports it into a temporary keychain and verifies the signature before packaging. Keep the same Apple team for future builds so existing installations can update. A missing or invalid notarization secret fails the main and release builds.
 
 See [GitHub's signing instructions](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) and [Apple's notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 

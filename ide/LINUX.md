@@ -4,7 +4,7 @@ Use the x86-64 build on an X11 or Wayland desktop. The portable ZIP is built on 
 
 ## Download
 
-Open [Ember IDE builds](https://github.com/bigclungus/ember/actions/workflows/ide.yml) with a GitHub account, select a successful run and download **Ember-linux-x64**. Unzip the Actions artifact once. It contains a portable ZIP and an Arch package. Choose one installation method. [Tagged releases](https://github.com/bigclungus/ember/releases) also offer each file directly and include SHA256SUMS. Check a downloaded release file from the same directory as SHA256SUMS with `sha256sum --check --ignore-missing SHA256SUMS`.
+Get the portable ZIP or Arch package from [the latest GitHub Release](https://github.com/bigclungus/ember/releases/latest). Development builds are available in [Actions](https://github.com/bigclungus/ember/actions/workflows/ide.yml) under **Ember-linux-x64**. Extract the Actions archive once to find the ZIP and package. Choose one installation method. Check a downloaded release file from the same directory as SHA256SUMS with `sha256sum --check --ignore-missing SHA256SUMS`.
 
 ## Option 1. Per-user install with in-app updates
 
@@ -36,7 +36,7 @@ From the download directory, substitute the exact filename you downloaded. Insta
 
 ```sh
 sudo pacman -Syu
-sudo pacman -U ./ember-ide-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ember-ide-0.1.1-1-x86_64.pkg.tar.zst
 ember-ide --version
 ember-ide
 ```
