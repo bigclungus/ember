@@ -15,6 +15,7 @@ pub enum Prompt {
     NewWorkspace,
     Fork,
     Rename,
+    RenameFolder,
     Value,
     Address,
     Speed,
@@ -39,6 +40,7 @@ impl Prompt {
             Self::NewWorkspace => "New workspace",
             Self::Fork => "Fork into a named local workspace",
             Self::Rename => "Rename file",
+            Self::RenameFolder => "Rename folder",
             Self::Value => "Evaluate on an isolated CPU",
             Self::Address => "Memory · address or label",
             Self::Speed => "Cycles per second · 0 restores default",
@@ -315,6 +317,7 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
+        self.folders.rename = None;
         self.focus_editor(w, cx);
     }
     pub(crate) fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -336,6 +339,7 @@ impl Ide {
         if p.list() && selected.is_none() {
             return;
         }
+        let rename_folder = self.folders.rename.take();
         self.dismiss(w, cx);
         if let Some((_, action)) = selected {
             self.act(action, w, cx);
@@ -344,6 +348,10 @@ impl Ide {
         let result = (|| -> Result<()> {
             match p {
                 Prompt::NewFolder => self.create_folder(&value)?,
+                Prompt::RenameFolder => {
+                    let old = rename_folder.ok_or_else(|| anyhow!("Choose a folder first"))?;
+                    self.edit_folder(&old, Some(&value), w, cx)?;
+                }
                 Prompt::New | Prompt::Rename => {
                     self.project.validate_new_file(&value)?;
                     let text = if p == Prompt::Rename {

@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const debug = '127.0.0.1:29421';
-const url = 'http://127.0.0.1:29420/next/';
+const url = 'http://127.0.0.1:29420/';
 const version = await fetch(`http://${debug}/json/version`, { redirect: 'error' }).then(r => r.json());
 const socket = new WebSocket(`ws://${debug}${new URL(version.webSocketDebuggerUrl).pathname}`);
 await once(socket, 'open');
@@ -38,9 +38,50 @@ async function click(x, y) {
   }
 }
 
-async function key(key, code, windowsVirtualKeyCode, text = '') {
-  await send('Input.dispatchKeyEvent', {type: 'keyDown', key, code, windowsVirtualKeyCode, text});
-  await send('Input.dispatchKeyEvent', {type: 'keyUp', key, code, windowsVirtualKeyCode});
+async function key(key, code, windowsVirtualKeyCode, text = '', modifiers = 0) {
+  await send('Input.dispatchKeyEvent', {type: 'keyDown', key, code, windowsVirtualKeyCode, text, modifiers});
+  await send('Input.dispatchKeyEvent', {type: 'keyUp', key, code, windowsVirtualKeyCode, modifiers});
+}
+
+async function inPage(fn) {
+  const reply = await send('Runtime.evaluate', { expression: '(' + fn + ')()', awaitPromise:true, returnByValue:true });
+  if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description ?? 'Page error');
+  return reply.result.value;
+}
+
+async function until(fn) {
+  for (let i = 0; i < 100; i++) {
+    if (await inPage(fn)) return;
+    await wait(150);
+  }
+  throw Error('Timed out waiting for ' + fn);
+}
+
+// Only the model responses are synthetic. Exercise the real chat view, GPUI
+// document, browser persistence and simulator, with no account or credentials.
+function connectAgent() {
+  const frame = document.querySelector('iframe').contentWindow;
+  const field = window.field = id => frame.document.getElementById(id);
+  window.requests = [];
+  const get = frame.fetch.bind(frame);
+  frame.fetch = async (url, opts) => {
+    if (!String(url).startsWith('http://127.0.0.1:29422/')) return get(url, opts);
+    if (!opts.body) return frame.Response.json({data:[{id:'sol-6.2'}]});
+    const index = window.requests.push(JSON.parse(opts.body)) - 1;
+    const call = [
+      ['read', {path:'/main.mbr',line:'1'}],
+      ['propose', {path:'/main.mbr',before:'Click a line number',after:'Select a line number'}],
+      ['check', {language:'run',source:''}],
+      ['propose', {path:'/src/created.mbr',before:'',after:'// hello'}],
+    ][index];
+    const message = {role:'assistant', content:call ? 'Interim '+index : 'Finished'};
+    if (call) message.tool_calls=[{type:'function',id:'call_'+index,
+      function:{name:call[0],arguments:JSON.stringify(call[1])}}];
+    return frame.Response.json({choices:[{message, finish_reason:call?'tool_calls':'stop'}]});
+  };
+  field('manual').click();
+  field('relay-url').value='http://127.0.0.1:29422/v1';
+  field('connect-chat').click();
 }
 
 // Observe the real compiler responses. No test hooks or mock CPU in the app.
@@ -130,6 +171,40 @@ try {
   await send('Page.reload', {ignoreCache: true});
   assert.equal((await result('check')).source, edited.source);
   console.log('Edited source survived reload');
+  await wait(800);
+  await key('i','KeyI',73,'',2);
+  await until(() => !!document.querySelector('iframe')?.contentWindow.document.querySelector('#messages .welcome'));
+  await inPage(connectAgent);
+  await until(() => window.field('connect-status').textContent.includes('1 models'));
+  assert.equal(await inPage(() => {
+    const mode = window.field('chat-mode');
+    mode.value='Agent';
+    mode.onchange();
+    window.field('question').value='Change my comment, run, then create a file.';
+    window.field('send').click();
+    return window.field('scope').value;
+  }), 'workspace');
+  await until(() => window.field('messages').innerText.includes('Finished'));
+  const report = await inPage(() => ({
+    initial: window.requests[0].messages.at(-1).content, messages:window.field('messages').innerText,
+    files:JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
+  }));
+  assert.match(report.initial, /openTabs/);
+  assert.doesNotMatch(report.initial,/triangular/);
+  assert.match(report.messages, /Program halted/);
+  assert.match(report.files['main.mbr'], /Select a line number/);
+  assert.equal(report.files['src/created.mbr'], '// hello');
+  await inPage(() => window.field('close-chat').click());
+  await wait(600);
+  await click(357,61);
+  await wait(500);
+  await click(425,132);
+  await key('z','KeyZ',90,'',2);
+  await until(() => JSON.parse(localStorage.getItem('ember.ide.next.v1')).files['main.mbr'].includes('Click a line number'));
+  const files = await inPage(() => JSON.parse(localStorage.getItem('ember.ide.next.v1')).files);
+  assert.equal(files['main.mbr'], edited.source);
+  assert.equal(files['src/created.mbr'],'// hello');
+  console.log('Agent edited, ran, created a file and allowed per-file undo');
 } finally {
   sessionId = undefined;
   try {

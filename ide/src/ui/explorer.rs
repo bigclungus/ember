@@ -28,6 +28,102 @@ fn folder(id: String, depth: f32, name: String, collapsed: bool, cx: &mut Cx) ->
     ))
     .child(div().ml(px(2.)).flex_1().truncate().child(name))
 }
+#[derive(Clone, Copy)]
+pub(crate) enum TreeAction {
+    Open,
+    Entry,
+    New,
+    NewFolder,
+    Rename,
+    Delete,
+}
+
+impl Ide {
+    // Bind to the path under the pointer, independently of the current tab.
+    // The root has an empty path and other folder paths end in a slash.
+    fn tree_menu(&self, element: Stateful<Div>, path: &str, cx: &mut Cx) -> gpui::AnyElement {
+        use TreeAction::*;
+        use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+        let root = path.is_empty();
+        let folder = root || path.ends_with('/');
+        let workspace = if folder {
+            !path.contains(":/")
+        } else {
+            self.project.files.contains_key(path)
+        };
+        let buildable = workspace && !folder && (ember(path) || asm(path));
+        let folder_key = if root { "workspace" } else { path };
+        let closed = self.collapsed.contains(folder_key);
+        let guest = self.project.guest;
+        let view = cx.weak_entity();
+        let path = path.to_owned();
+        element
+            .context_menu(move |menu, _, _| {
+                let item = |label: &'static str, op| {
+                    let path = path.clone();
+                    let view = view.clone();
+                    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        let _ = view.update(cx, |s, cx| {
+                            s.tree_action(op, &path, w, cx);
+                            cx.notify();
+                        });
+                    })
+                };
+                let mut menu = menu.min_w(px(184.));
+                if folder {
+                    let key = if root {
+                        "workspace".to_owned()
+                    } else {
+                        path.clone()
+                    };
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(if closed { "Expand" } else { "Collapse" }).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |s, cx| {
+                                    if !s.collapsed.remove(&key) {
+                                        s.collapsed.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ),
+                    );
+                } else {
+                    menu = menu.item(item("Open", Open));
+                    if buildable {
+                        menu = menu.item(item("Set as build entry", Entry));
+                    }
+                }
+                if workspace {
+                    menu = menu.separator().item(item("New file…", New));
+                    if !guest {
+                        menu = menu.item(item("New folder…", NewFolder));
+                    }
+                }
+                if !root {
+                    let copy = path.trim_end_matches('/').to_owned();
+                    menu =
+                        menu.separator()
+                            .item(PopupMenuItem::new("Copy relative path").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                },
+                            ));
+                    if workspace && (!folder || !guest) {
+                        menu = menu
+                            .item(item("Rename…", Rename))
+                            .separator()
+                            .item(item("Delete…", Delete).danger());
+                    }
+                }
+                menu
+            })
+            .occlude(true)
+            .into_any_element()
+    }
+}
+
 enum TreeRow {
     Folder(String, f32, String),
     File(String, f32),
@@ -384,7 +480,7 @@ impl Ide {
                             .child(project::REV.get(..7).unwrap_or("").to_owned()),
                     );
                 }
-                item.into_any_element()
+                self.tree_menu(item, prefix, cx)
             }
             TreeRow::File(p, depth) => {
                 let depth = *depth;
@@ -393,7 +489,7 @@ impl Ide {
                 let active = self.project.active == *p;
                 let entry = self.project.entry == *p;
                 let conflict = self.folders.conflicts.contains(p);
-                hit(format!("file-{p}"), cx, move |s, w, cx| {
+                let item = hit(format!("file-{p}"), cx, move |s, w, cx| {
                     s.act(Action::Open(path.clone()), w, cx)
                 })
                 .relative()
@@ -423,8 +519,8 @@ impl Ide {
                 .when(self.project.dirty(p) && !conflict, |b| {
                     b.child(div().rounded_full().size(px(6.)).bg(rgb(ORANGE)))
                 })
-                .when(entry, |b| b.child(glyph("play", 12., GREEN)))
-                .into_any_element()
+                .when(entry, |b| b.child(glyph("play", 12., GREEN)));
+                self.tree_menu(item, p, cx)
             }
         }
     }
@@ -436,45 +532,48 @@ impl Ide {
             &self.collapsed,
         );
         let root_closed = self.collapsed.contains("workspace");
-        let mut tree = col().flex_1().min_h_0().pt_1().child(
-            hit("workspace-root", cx, |s, _, _| {
-                if !s.collapsed.remove("workspace") {
-                    s.collapsed.insert("workspace".into());
-                }
-            })
-            .w_full()
-            .h(px(29.))
-            .pl(px(9.))
-            .pr_2()
-            .gap(px(5.))
-            .hover(|b| b.bg(rgb(HOVER)))
-            .child(glyph(
-                if root_closed {
-                    "chevron-right"
-                } else {
-                    "chevron-down"
-                },
-                13.,
-                MUTED,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.project.name.clone()),
+        let root = hit("workspace-root", cx, |s, _, _| {
+            if !s.collapsed.remove("workspace") {
+                s.collapsed.insert("workspace".into());
+            }
+        })
+        .w_full()
+        .h(px(29.))
+        .pl(px(9.))
+        .pr_2()
+        .gap(px(5.))
+        .hover(|b| b.bg(rgb(HOVER)))
+        .child(glyph(
+            if root_closed {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            },
+            13.,
+            MUTED,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(self.project.name.clone()),
+        )
+        .child(
+            shortcut(
+                "workspaces",
+                "chevron-down",
+                "Switch workspace",
+                Action::Ask(Prompt::Workspace),
+                cx,
             )
-            .child(
-                shortcut(
-                    "workspaces",
-                    "chevron-down",
-                    "Switch workspace",
-                    Action::Ask(Prompt::Workspace),
-                    cx,
-                )
-                .size(px(21.)),
-            ),
+            .size(px(21.)),
         );
+        let mut tree = col()
+            .flex_1()
+            .min_h_0()
+            .pt_1()
+            .child(self.tree_menu(root, "", cx));
         if !root_closed && self.file_tree.rows.is_empty() {
             tree = tree.child(
                 div()

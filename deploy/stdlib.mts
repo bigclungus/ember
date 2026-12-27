@@ -25,7 +25,7 @@ export function standardLibrary() {
   const all = files.flatMap(f => f.symbols);
   if (!all.length) throw Error('Empty Ember standard library');
   for (const file of files) {
-    for (const match of file.source.matchAll(/^use (\w+)::\{([^}]+)\};/gm)) {
+    for (const match of file.source.matchAll(/^use (\w+)::\{([^}]+)\};?/gm)) {
       for (const name of match[2].split(',').map(n => n.trim())) {
         const parent = modulePath(file.path);
         const target = all.find(s => s.qualified === [parent, match[1], name].join('::'));

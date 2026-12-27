@@ -149,5 +149,5 @@ async function mount(bridge:Bridge) {
 
 if (window.parent !== window && location.pathname.endsWith('/next/chat.html')) {
   const bridge=window.parent.emberChat;
-  if (bridge) mount(bridge).catch(()=>{ document.body.textContent='Chat could not load. Reload the preview to retry.'; });
+  if (bridge) mount(bridge).catch(()=>{ document.body.textContent='Chat could not load. Reload the IDE to retry.'; });
 }

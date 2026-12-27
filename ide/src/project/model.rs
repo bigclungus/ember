@@ -222,3 +222,118 @@ impl Project {
         self.root.is_some() && self.files.get(p) != self.disk.get(p)
     }
 }
+
+impl Project {
+    /// Rename an entire folder or delete it when `new` is absent. Path strings
+    /// here have no trailing slash. Check every new descendant before changing
+    /// files on disk, tabs or any of the path-indexed state.
+    pub(crate) fn change_folder(&mut self, old: &str, new: Option<&str>) -> Result<()> {
+        ensure!(!self.guest, "Fork the temporary workspace first");
+        let dirs = self.checked_dirs(None, None)?;
+        ensure!(
+            valid_path(old) && dirs.contains(old),
+            "Folder does not exist"
+        );
+        let prefix = format!("{old}/");
+        if let Some(new) = new {
+            self.checked_dirs(None, Some(new))?;
+            ensure!(
+                !new.starts_with(&prefix) && new != old,
+                "Cannot move a folder into itself"
+            );
+        }
+        let map = |path: &str| -> Option<String> {
+            if path == old || path.starts_with(&prefix) {
+                new.map(|name| format!("{name}{}", &path[old.len()..]))
+            } else {
+                Some(path.to_owned())
+            }
+        };
+        let mut next = Project::default();
+        next.dirs = dirs.iter().filter_map(|d| map(d)).collect();
+        for path in self.files.keys() {
+            if path.starts_with(&prefix) {
+                ensure!(!self.dirty(path), "Save {path} first");
+                ensure!(
+                    !path.ends_with(".ts")
+                        || !self
+                            .files
+                            .get("board.toml")
+                            .is_some_and(|b| b.contains(&format!("/{path}"))),
+                    "Detach this peripheral in board.toml first"
+                );
+            }
+            if let Some(dest) = map(path) {
+                next.files.insert(dest, String::new());
+            }
+        }
+        next.dirs = next.checked_dirs(None, None)?;
+        ensure!(
+            next.files
+                .keys()
+                .chain(&next.dirs)
+                .all(|p| p.split('/').count() <= 32),
+            "Paths can have at most 32 components"
+        );
+
+        #[cfg(not(target_family = "wasm"))]
+        if self.root.is_some() {
+            self.change_folder_local(old, new)?;
+        }
+
+        let move_files = |files: &mut Files| {
+            *files = std::mem::take(files)
+                .into_iter()
+                .filter_map(|(path, text)| map(&path).map(|dest| (dest, text)))
+                .collect();
+        };
+        move_files(&mut self.files);
+        move_files(&mut self.disk);
+        self.dirs = next.dirs;
+        self.tabs = self.tabs.iter().filter_map(|p| map(p)).collect();
+        self.breaks = self
+            .breaks
+            .iter()
+            .filter_map(|(p, l)| Some((map(p)?, *l)))
+            .collect();
+        self.active = map(&self.active).unwrap_or_default();
+        self.entry = map(&self.entry).unwrap_or_default();
+        self.normalize();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn move_and_delete_retarget_tabs_and_breakpoints_without_merging() -> Result<()> {
+        let mut p = Project::from_files(
+            "Test",
+            Files::from([
+                ("app/main.mbr".into(), "source".into()),
+                ("application/lib.mbr".into(), "other".into()),
+            ]),
+        );
+        p.dirs.insert("app/empty".into());
+        p.breaks.insert(("app/main.mbr".into(), 5));
+        for bad in ["app/sub", "application", "Application", "a/../b", ""] {
+            assert!(p.change_folder("app", Some(bad)).is_err());
+            assert_eq!(p.files["app/main.mbr"], "source");
+        }
+        p.change_folder("app", Some("src/new"))?;
+        assert_eq!(p.entry, "src/new/main.mbr");
+        assert_eq!(p.active, p.entry);
+        assert_eq!(p.tabs, [p.entry.clone()]);
+        assert!(p.breaks.contains(&(p.entry.clone(), 5)));
+        assert!(p.dirs.contains("src/new/empty"));
+        assert!(!p.dirs.contains("app"));
+        p.change_folder("src/new", None)?;
+        assert_eq!(p.entry, "application/lib.mbr");
+        assert_eq!(p.files[&p.entry], "other");
+        assert!(p.breaks.is_empty());
+        assert_eq!(p.dirs, BTreeSet::from(["src".into(), "application".into()]));
+        Ok(())
+    }
+}

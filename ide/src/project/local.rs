@@ -201,3 +201,127 @@ mod tests {
         Ok(())
     }
 }
+
+// Keep the user's local tree recoverable without putting private files in a
+// directory that a later git add could include. Never recursively unlink it.
+pub(crate) fn trash() -> Result<PathBuf> {
+    let mut dir = home()?;
+    dir.set_file_name("Trash");
+    Ok(dir)
+}
+
+impl Project {
+    pub(super) fn change_folder_local(&self, old: &str, new: Option<&str>) -> Result<()> {
+        let root = self.local_root()?;
+        let source = destination(root, old, false)?;
+        ensure!(
+            source.symlink_metadata()?.is_dir() && source.canonicalize()?.starts_with(root),
+            "Folder changed on disk. Refresh first."
+        );
+        // Only act on a tree the Explorer could show and the user confirmed.
+        // Revalidate the directory entries as well as each saved buffer.
+        let prefix = format!("{old}/");
+        let mut pending = vec![source.clone()];
+        let mut found = 0;
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(folder)? {
+                let entry = entry?;
+                let path = entry.path();
+                let name = path
+                    .strip_prefix(root)?
+                    .to_str()
+                    .ok_or_else(|| anyhow!("Folder contains a path outside the Explorer"))?
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                if entry.file_type()?.is_dir() && self.dirs.contains(&name) {
+                    pending.push(path);
+                } else if entry.file_type()?.is_file() && self.files.contains_key(&name) {
+                    self.saved_file(&name)?;
+                } else {
+                    return Err(anyhow!(
+                        "Folder contains items outside the Explorer. Use your file manager instead."
+                    ));
+                }
+                found += 1;
+            }
+        }
+        ensure!(
+            self.files
+                .keys()
+                .chain(&self.dirs)
+                .filter(|p| p.starts_with(&prefix))
+                .count()
+                == found,
+            "Folder changed on disk. Refresh first."
+        );
+        if let Some(new) = new {
+            let target = destination(root, new, true)?;
+            // On Unix rename can replace an empty folder, so reserve the
+            // target first. Windows will fail if a directory already exists.
+            #[cfg(unix)]
+            fs::create_dir(&target)?;
+            if let Err(e) = fs::rename(&source, &target) {
+                #[cfg(unix)]
+                let _ = fs::remove_dir(target);
+                return Err(e.into());
+            }
+        } else if found == 0 {
+            fs::remove_dir(source)?;
+        } else {
+            let dir = trash()?;
+            fs::create_dir_all(&dir)?;
+            ensure!(
+                !dir.canonicalize()?.starts_with(root),
+                "Ember trash is inside the workspace"
+            );
+            // Persist the slot *before* moving the directory. No destructor
+            // may recursively remove its contents, even during an error.
+            let slot = tempfile::Builder::new()
+                .prefix("folder-")
+                .tempdir_in(dir)?
+                .keep();
+            let target = slot.join(
+                source
+                    .file_name()
+                    .ok_or_else(|| anyhow!("Missing folder name"))?,
+            );
+            if let Err(e) = fs::rename(&source, target) {
+                let _ = fs::remove_dir(slot);
+                return Err(anyhow!("Unable to move folder to Ember trash. {e}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn folder_edits_keep_unlisted_and_changed_disk_files_safe() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/lib.mbr"), "// one")?;
+        let mut p = Project::open(root)?;
+        fs::write(root.join("src/notes.txt"), "private")?;
+        assert!(p.change_folder("src", None).is_err());
+        assert_eq!(fs::read_to_string(root.join("src/notes.txt"))?, "private");
+        fs::remove_file(root.join("src/notes.txt"))?;
+        fs::write(root.join("src/lib.mbr"), "// external")?;
+        assert!(p.change_folder("src", Some("moved")).is_err());
+        assert_eq!(p.files["src/lib.mbr"], "// one");
+        fs::write(root.join("src/lib.mbr"), "// one")?;
+        fs::create_dir(root.join("moved"))?;
+        assert!(p.change_folder("src", Some("moved")).is_err());
+        fs::remove_dir(root.join("moved"))?;
+        p.change_folder("src", Some("moved"))?;
+        assert!(!p.dirty("moved/lib.mbr"));
+        assert_eq!(fs::read_to_string(root.join("moved/lib.mbr"))?, "// one");
+        assert!(!root.join("src").exists());
+        p.new_folder("empty")?;
+        p.change_folder("empty", None)?;
+        assert!(!root.join("empty").exists());
+        Ok(())
+    }
+}

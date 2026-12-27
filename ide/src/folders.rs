@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct FolderSync {
+    pub(super) rename: Option<String>,
     setup: Option<gpui::Task<()>>,
     watcher: Option<project::watch::Watcher>,
     scan: Option<gpui::Task<()>>,
@@ -28,6 +29,167 @@ enum Scan {
 }
 
 impl Ide {
+    pub(crate) fn tree_action(
+        &mut self,
+        op: ui::TreeAction,
+        path: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        use ui::TreeAction::*;
+        self.release_keyboard();
+        let folder = path.ends_with('/');
+        let name = path.trim_end_matches('/');
+        match op {
+            Open => self.act(Action::Open(path.to_owned()), w, cx),
+            Entry if self.project.files.contains_key(path) => {
+                self.act(Action::Entry(path.to_owned()), w, cx)
+            }
+            Entry => self.error("File no longer exists"),
+            New | NewFolder => {
+                let parent = path.rfind('/').map_or("", |i| &path[..=i]);
+                let prompt = if matches!(op, NewFolder) {
+                    Prompt::NewFolder
+                } else {
+                    Prompt::New
+                };
+                self.ask(prompt, parent, w, cx);
+                self.query.update(cx, |q, cx| {
+                    q.set_selected_range(parent.len()..parent.len(), cx)
+                });
+            }
+            Rename | Delete if folder && self.session.is_some() => {
+                self.error("Stop sharing before renaming or deleting folders");
+            }
+            Delete if folder => self.confirm_delete_folder(name, w, cx),
+            Rename | Delete => {
+                if !folder {
+                    if !self.project.files.contains_key(path) {
+                        self.error("File no longer exists");
+                        return;
+                    }
+                    self.open(path, None, w, cx);
+                    if matches!(op, Delete) {
+                        self.act(Action::Delete, w, cx);
+                        return;
+                    }
+                }
+                if folder {
+                    self.folders.rename = Some(name.to_owned());
+                    self.ask(Prompt::RenameFolder, name, w, cx);
+                } else {
+                    self.ask(Prompt::Rename, name, w, cx);
+                }
+                let start = name.rfind('/').map_or(0, |i| i + 1);
+                self.query
+                    .update(cx, |q, cx| q.set_selected_range(start..name.len(), cx));
+            }
+        }
+    }
+
+    fn confirm_delete_folder(&mut self, name: &str, w: &mut Window, cx: &mut Cx) {
+        let detail = if self.project.root.is_some() {
+            match project::trash() {
+                Ok(path) => format!(
+                    "Nonempty folders move to Ember trash at {}. Unlisted files block deletion.",
+                    path.display()
+                ),
+                Err(e) => return self.error(e),
+            }
+        } else {
+            "All files and subfolders in this folder will be removed from the workspace.".to_owned()
+        };
+        let choice = w.prompt(
+            PromptLevel::Warning,
+            &format!("Delete {name}/?"),
+            Some(&detail),
+            &["Cancel", "Delete"],
+            cx,
+        );
+        let name = name.to_owned();
+        let files = self.project.files.clone();
+        let dirs = self.project.dirs.clone();
+        let root = self.project.root.clone();
+        let workspace = self.project.name.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            if choice.await == Ok(1) {
+                let _ = cx.update(|w, cx| {
+                    this.update(cx, |s, cx| {
+                        if s.project.root != root
+                            || s.project.name != workspace
+                            || s.project.files != files
+                            || s.project.dirs != dirs
+                        {
+                            s.error("Workspace changed. Delete cancelled.");
+                        } else if let Err(e) = s.edit_folder(&name, None, w, cx) {
+                            s.error(e);
+                        }
+                        cx.notify();
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn edit_folder(
+        &mut self,
+        old: &str,
+        new: Option<&str>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<()> {
+        ensure!(
+            self.session.is_none(),
+            "Stop sharing before renaming or deleting folders"
+        );
+        let prefix = format!("{old}/");
+        let previous: Vec<_> = self
+            .project
+            .files
+            .keys()
+            .filter(|p| p.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let active = self.project.active.clone();
+        self.project.change_folder(old, new)?;
+        self.folders.cancel_scan();
+        self.collapsed.retain(|p| !p.starts_with(&prefix));
+        for path in previous {
+            self.editors.remove(&path);
+            self.pending_symbols.remove(&path);
+            self.index.borrow_mut().remove(&path);
+            if let Some(new) = new {
+                let dest = format!("{new}{}", &path[old.len()..]);
+                self.index
+                    .borrow_mut()
+                    .add(&dest, &self.project.files[&dest]);
+            }
+        }
+        if active != self.project.active {
+            self.open(&self.project.active.clone(), None, w, cx);
+            if self.project.active.is_empty() {
+                w.set_window_title(&format!("{}   ·   Ember", self.project.name));
+            }
+        }
+        if let Some(new) = new {
+            self.file_tree
+                .reveal(&format!("{new}/"), &mut self.collapsed);
+        }
+        self.modified(w, cx);
+        self.breakpoints(cx);
+        if !self.should_check_entry() {
+            self.output = None;
+            self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
+        }
+        self.status = if let Some(new) = new {
+            format!("Renamed {old}/ to {new}/")
+        } else {
+            format!("Deleted {old}/")
+        };
+        Ok(())
+    }
+
     pub(super) fn watch_folder(&mut self, w: &mut Window, cx: &mut Cx) {
         self.folders = FolderSync::default();
         let Some(root) = self.project.root.clone() else {
@@ -417,4 +579,40 @@ mod tests {
             assert!(!file.exists());
         });
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn tree_actions_target_the_clicked_path_and_keep_the_parent(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let mut p = Project::from_files(
+            "Tree",
+            Files::from([
+                ("main.mbr".into(), "// active".into()),
+                ("src/lib.mbr".into(), "// right click".into()),
+            ]),
+        );
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            assert_eq!(s.project.active, "main.mbr");
+            s.tree_action(ui::TreeAction::New, "src/lib.mbr", w, cx);
+            assert_eq!(s.query.read(cx).value().to_string(), "src/");
+            assert_eq!(s.query.read(cx).selected_range(), 4..4);
+            s.dismiss(w, cx);
+            s.tree_action(ui::TreeAction::Rename, "src/lib.mbr", w, cx);
+            assert_eq!(s.query.read(cx).selected_range(), 4..11);
+            s.query
+                .update(cx, |q, cx| q.set_value("src/new.mbr", w, cx));
+            s.submit(w, cx);
+            assert_eq!(s.project.files["src/new.mbr"], "// right click");
+            assert_eq!(s.project.files["main.mbr"], "// active");
+            assert!(!s.project.files.contains_key("src/lib.mbr"));
+            s.tree_action(ui::TreeAction::Entry, "src/new.mbr", w, cx);
+            assert_eq!(s.project.entry, "src/new.mbr");
+        })
+    });
 }

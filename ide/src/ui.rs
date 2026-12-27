@@ -10,7 +10,7 @@ mod palette;
 #[cfg(target_family = "wasm")]
 #[path = "../../next/src/shell.rs"]
 mod shell;
-pub(crate) use explorer::FileTree;
+pub(crate) use explorer::{FileTree, TreeAction};
 
 pub const BG: u32 = 0x13161d;
 pub const BASE: u32 = 0x171b24;

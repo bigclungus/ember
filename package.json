@@ -6,9 +6,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "bash deploy/build.sh",
-    "build:next": "pnpm build && bash next/build.sh",
+    "build:next": "pnpm build",
     "test:next": "bash next/test.sh",
-    "test": "pnpm build && node --test build/web/*.test.js"
+    "test": "bash deploy/build.sh --web-only && node --test build/web/*.test.js"
   },
   "devDependencies": {
     "@fontsource/jetbrains-mono": "5.2.5",

@@ -38,3 +38,9 @@ cp node_modules/@vscode/codicons/LICENSE dist/codicon-license.txt
 cp node_modules/@vscode/codicons/LICENSE-CODE dist/codicon-code-license.txt
 node build/deploy/reference.mjs
 node build/deploy/stamp.mjs dist/ide-stdlib.json dist/ide-reference.json dist/{index.html,ide.css,hardware.css} "${modules[@]/#/dist/}"
+
+# The web unit tests only need the shared compiler and Classic assets.
+# Always stage the GPUI entry point for a deployable build.
+if [[ ${1:-} != --web-only ]]; then
+  bash next/build.sh
+fi

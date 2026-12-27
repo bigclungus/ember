@@ -2,7 +2,11 @@
 
 [Open the IDE](https://apps.clung.us/ember/) · [Files](#workspaces-and-files) · [Live assembly](#live-assembly) · [Debugger](#debugger) · [Hardware](hardware.md) · [Sharing](#live-collaboration) · [Chat](#optional-relaypool-chat)
 
-The IDE runs Monaco and the Rust compiler, assembler and CPU in your browser. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
+The web IDE uses the same GPUI editor, Explorer and CPU inspector as the [desktop IDE](../ide/README.md). Right-click a file or folder in Explorer to create, rename or delete items or copy a path. You can also set the build entry from a file's menu. Imported folders are snapshots. Changes stay in this browser until you export a ZIP.
+
+[Ember Classic](https://apps.clung.us/ember/classic/) keeps earlier browser workspaces and shared sessions, board simulation and mobile controls. Use Classic to export an older workspace as a ZIP, then choose **Open workspace ZIP** in the editor. The sections on phone controls, disk access, hardware and collaboration below describe Classic.
+
+Both versions run the Rust compiler, assembler and CPU in your browser. Use Ctrl+P to switch files, Ctrl+Shift+F to search the workspace, F12 to jump to a declaration and F1 for commands. The editor suggests names and snippets. Compiler errors appear inline and in Problems. The entry selector above the editor chooses the root of the Ember build. A standalone assembly tab runs its own program.
 
 On phones the filename opens file tabs and assembly tools. Tap the code to edit with a single toolbar. Tap **Done** to restore the other controls.
 
@@ -78,6 +82,6 @@ You can also connect your own trusted RelayPool API base (including `/v1`) and t
 
 On phones, chat occupies the screen and the gear opens model settings.
 
-`Load models` queries `/models`. Chat selects Sol 6.2 with medium reasoning when the relay advertises it. Otherwise both choices default to auto. You can select another model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Workspace allows reading other project files and diagnostics. Large files are excerpted and Agent mode can request more lines. Agent requires native tool calling and may make up to six model requests per turn. It can search the current manual, read shared code, check a scratch build in a separate worker and offer changes. Review the diff before applying. Local files still require Save.
+`Load models` queries `/models`. Chat selects Sol 6.2 with medium reasoning when the relay advertises it. Otherwise both choices default to auto. You can select another model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Agent uses tools until it finishes or you press Stop. With Workspace selected it starts with open tab names and a short file list, then reads or searches files on demand. The activity feed shows interim replies, public reasoning summaries when available, and tool results. It can build and run the shared project on a separate CPU without peripheral scripts. Edits take effect immediately in the shared scope. Undo in the affected editor to roll back an edit. For disk-backed files in Classic, use Save to write to disk.
 
 Each build indexes the user guides, language and assembly references, and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.

@@ -35,7 +35,7 @@ impl Prompt {
             Self::Entry => "Choose build entry",
             Self::New => "New file · relative path",
             Self::NewFolder => "New folder · relative path",
-            Self::Rename => "Rename file",
+            Self::Rename => "Rename · relative path",
             Self::Theme => "Editor colors",
             Self::Speed => "Cycles per second · 0 restores default",
             Self::Address => "Go to memory address or label",
@@ -120,14 +120,141 @@ impl Action {
 }
 
 impl Ide {
+    pub(crate) fn tree_action(
+        &mut self,
+        op: crate::ui::TreeAction,
+        path: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        use crate::ui::TreeAction::*;
+        match op {
+            Open => self.open(path, None, w, cx),
+            Entry => self.act(Action::Entry(path.into()), w, cx),
+            Rename => self.ask(Prompt::Rename, path, w, cx),
+            Delete => self.delete_path(path, w, cx),
+            New | NewFolder => {
+                let dir = path.rfind('/').map(|i| &path[..=i]).unwrap_or("");
+                self.ask(
+                    if matches!(op, New) {
+                        Prompt::New
+                    } else {
+                        Prompt::NewFolder
+                    },
+                    dir,
+                    w,
+                    cx,
+                )
+            }
+        }
+        cx.notify();
+    }
+
+    // The row can be unrelated to the active editor. Keep unaffected
+    // buffers and their undo stacks intact across subtree operations.
+    fn change_folder(
+        &mut self,
+        dir: &str,
+        new: Option<&str>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> anyhow::Result<()> {
+        let old = dir.trim_end_matches('/');
+        ensure!(!old.is_empty(), "Choose a folder inside the workspace");
+        let prefix = format!("{old}/");
+        let files: Vec<_> = self
+            .project
+            .files
+            .keys()
+            .filter(|p| p.starts_with(&prefix))
+            .cloned()
+            .collect();
+        self.project.change_folder(old, new)?;
+        for path in files {
+            self.editors.remove(&path);
+            self.pending_symbols.remove(&path);
+            self.index.borrow_mut().remove(&path);
+            if let Some(dest) = new {
+                let target = format!("{dest}{}", &path[old.len()..]);
+                self.index
+                    .borrow_mut()
+                    .add(&target, &self.project.files[&target]);
+            }
+        }
+        self.collapsed.retain(|p| !p.starts_with(&prefix));
+        self.project.normalize();
+        self.open(&self.project.active.clone(), None, w, cx);
+        if let Some(dest) = new {
+            self.file_tree
+                .reveal(&format!("{dest}/"), &mut self.collapsed);
+        }
+        self.edited(cx);
+        Ok(())
+    }
+
+    fn delete_path(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
+        if path.ends_with('/') {
+            let count = self
+                .project
+                .files
+                .keys()
+                .filter(|p| p.starts_with(path))
+                .count();
+            if host(
+                "confirm",
+                &format!(
+                    "Delete {path} and all its contents ({count} files) from this browser workspace?"
+                ),
+            ) == "yes"
+            {
+                if let Err(e) = self.change_folder(path, None, w, cx) {
+                    self.error(e.to_string());
+                }
+            }
+        } else if self.project.files.contains_key(path)
+            && host(
+                "confirm",
+                &format!("Delete {path} from this browser workspace?"),
+            ) == "yes"
+        {
+            self.project.files.remove(path);
+            self.project.breaks.retain(|(p, _)| p != path);
+            self.pending_symbols.remove(path);
+            self.index.borrow_mut().remove(path);
+            self.editors.remove(path);
+            self.project.normalize();
+            self.open(&self.project.active.clone(), None, w, cx);
+            self.edited(cx);
+        }
+    }
+
     pub fn ask(&mut self, p: Prompt, initial: &str, w: &mut Window, cx: &mut Cx) {
         self.refresh_symbols();
+        let mut selection = 0..initial.len();
+        let mut initial = initial;
+        if p == Prompt::Rename {
+            self.rename_from = initial.to_owned();
+            let folder = initial.ends_with('/');
+            initial = initial.trim_end_matches('/');
+            let start = initial.rfind('/').map_or(0, |i| i + 1);
+            let end = if folder {
+                initial.len()
+            } else {
+                initial
+                    .rfind('.')
+                    .filter(|i| *i > start)
+                    .unwrap_or(initial.len())
+            };
+            selection = start..end;
+        } else if matches!(p, Prompt::New | Prompt::NewFolder) {
+            selection = initial.len()..initial.len();
+        }
         self.prompt = Some(p);
         self.choice = 0;
         self.query.update(cx, |q, cx| {
             q.set_value(initial.to_owned(), w, cx);
             q.focus(w, cx);
-            q.set_selected_range(0..initial.len(), cx);
+            q.set_selected_range(selection, cx);
         });
         cx.notify();
     }
@@ -163,7 +290,7 @@ impl Ide {
                     ("Close tab", Close),
                     ("New empty workspace", Empty),
                     ("Open example workspace", Example),
-                    ("Open original IDE", Original),
+                    ("Open Ember Classic", Original),
                 ] {
                     add(name.into(), a)
                 }
@@ -335,7 +462,15 @@ impl Ide {
             self.save();
             return Ok(());
         }
-        let old = self.project.active.clone();
+        let old = self.rename_from.clone();
+        if p == Prompt::Rename {
+            if old.trim_end_matches('/') == path {
+                return Ok(());
+            }
+            if old.ends_with('/') {
+                return self.change_folder(&old, Some(path.trim_end_matches('/')), w, cx);
+            }
+        }
         anyhow::ensure!(
             p != Prompt::Rename || self.project.files.contains_key(&old),
             "Select a workspace file"
@@ -397,7 +532,7 @@ impl Ide {
             Empty | Example => {
                 if host(
                     "confirm",
-                    "Replace this preview workspace? Download a ZIP first to keep a copy.",
+                    "Replace this browser workspace? Download a ZIP first to keep a copy.",
                 ) == "yes"
                 {
                     self.replace(
@@ -425,22 +560,7 @@ impl Ide {
                 self.status = "Saved in this browser".into()
             }
             Close => self.close_tab(&active, w, cx),
-            Delete => {
-                if self.project.files.contains_key(&active)
-                    && host(
-                        "confirm",
-                        &format!("Delete {active} from this preview workspace?"),
-                    ) == "yes"
-                {
-                    self.project.files.remove(&active);
-                    self.project.breaks.retain(|(p, _)| p != &active);
-                    self.index.borrow_mut().remove(&active);
-                    self.close_tab(&active, w, cx);
-                    self.project.normalize();
-                    self.open(&self.project.active.clone(), None, w, cx);
-                    self.edited(cx);
-                }
-            }
+            Delete => self.delete_path(&active, w, cx),
             RefreshFolder => {
                 self.status =
                     "Folder imports are snapshots. Import again to read disk changes.".into()

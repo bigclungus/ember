@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after the regular web build. Use the same compiler module in both IDEs.
+# Run after staging the shared compiler and Classic assets in deploy/build.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/node_modules/.bin:$PATH"
@@ -28,11 +28,17 @@ const chat = '<!doctype html><html lang="en"><head><base href="../"><meta charse
   '<style>body{display:block;background:#171b24}#chat{width:100%;height:100%;border-left:1px solid #2b303c}#chat>.bar{height:38px}#chat button{min-width:28px;min-height:28px}#chat .bar .codicon{font-size:15px}</style>'+
   '</head><body><button id="ask" hidden></button>'+panel+preview+
   '<script type="module" src="next/chat.js?v=BUILD_ID"></script></body></html>';
-const version = createHash('sha256').update(chat).update(readFileSync('next/index.html'));
+// The Classic entry includes the stamp for shared chat modules, CSS, the
+// standard library and the manual. Invalidate both clients together.
+const page=readFileSync('next/index.html','utf8');
+const version = createHash('sha256').update(chat).update(page).update(readFileSync('dist/index.html'));
 for (const file of readdirSync(out).sort()) version.update(readFileSync(out+file));
 const key=version.digest('hex').slice(0,16);
 writeFileSync(out+'chat.html',chat.replace('BUILD_ID',key));
-writeFileSync(out+'index.html',readFileSync('next/index.html','utf8').replace('BUILD_ID',key));
+const index=page.replace('BUILD_ID',key);
+writeFileSync(out+'index.html',index);
+// Existing /next/ bookmarks use the same resources relative to their own URL.
+writeFileSync(out+'alias.html',index.replace('<base href="./next/">','<base href="./">'));
 const wasm=out+'ember_next_bg.wasm';
 writeFileSync(wasm+'.br',brotliCompressSync(readFileSync(wasm),{params:{[constants.BROTLI_PARAM_QUALITY]:5}}));
 JS

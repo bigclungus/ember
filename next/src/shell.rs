@@ -102,19 +102,6 @@ impl Ide {
                     .font_weight(FontWeight::BOLD)
                     .child("Ember"),
             )
-            .when(width > 750., |b| {
-                b.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(ORANGE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .bg(rgb(0x372721))
-                        .px(px(6.))
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .child("PREVIEW"),
-                )
-            })
             .child(rule())
             .child(shortcut(
                 "more",
@@ -263,7 +250,7 @@ impl Ide {
             ("beaker", "Run tests", Action::Tests),
             ("split-horizontal", "Live assembly", Action::Split),
             ("file-zip", "Download workspace ZIP", Action::Zip),
-            ("link", "Open original IDE in a new tab", Action::Original),
+            ("link", "Open Ember Classic in a new tab", Action::Original),
             ("settings-gear", "Editor colors", Action::Ask(Prompt::Theme)),
         ] {
             if id == "link" {
@@ -409,7 +396,7 @@ impl Ide {
                     }),
             )
             .child(
-                button("original", "Original IDE ↗", cx, |s, w, cx| {
+                button("original", "Classic ↗", cx, |s, w, cx| {
                     s.act(Action::Original, w, cx)
                 })
                 .text_color(rgb(ORANGE)),

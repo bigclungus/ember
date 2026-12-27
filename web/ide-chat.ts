@@ -387,9 +387,15 @@ export function createChat(m: typeof M | undefined, host: Host) {
       effort: field('effort').value,
     };
   }
+  let chosenScope = false;
+  function defaultScope(ed: Editor) {
+    if (request || chosenScope) return;
+    scope.value = ed.getSelection()?.isEmpty() === false ? 'selection'
+      : field('chat-mode').value === 'Agent' ? 'workspace' : 'docs';
+  }
   function open(ed = target?.getModel() ? target : host.editor()) {
     target = ed;
-    if (!request) scope.value = ed.getSelection()?.isEmpty() === false ? 'selection' : 'docs';
+    defaultScope(ed);
     host.open();
     if (phone.matches) {
       showSettings(!connected);
@@ -419,7 +425,8 @@ export function createChat(m: typeof M | undefined, host: Host) {
   }
   function reset() {
     target = undefined;
-    scope.value = 'docs';
+    chosenScope = false;
+    scope.value = field('chat-mode').value === 'Agent' ? 'workspace' : 'docs';
     clear();
     summary();
   }
@@ -483,8 +490,8 @@ export function createChat(m: typeof M | undefined, host: Host) {
       }
     }
   };
-  scope.onchange = summary;
-  field('chat-mode').onchange = summary;
+  scope.onchange = () => { chosenScope = true; summary(); };
+  field('chat-mode').onchange = () => { defaultScope(target ?? host.editor()); summary(); };
   button('context-info').onclick = () => {
     try {
       if (scope.value === 'workspace' && field('chat-mode').value === 'Agent') {

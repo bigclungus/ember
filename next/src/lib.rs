@@ -141,6 +141,7 @@ struct Ide {
     tab_scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     prompt: Option<Prompt>,
+    rename_from: String,
     query: Entity<InputState>,
     choice: usize,
     generation: u32,
@@ -210,6 +211,7 @@ impl Ide {
             tab_scroll: Default::default(),
             focus: cx.focus_handle(),
             prompt: None,
+            rename_from: String::new(),
             query,
             choice: 0,
             generation: 0,
@@ -263,6 +265,8 @@ impl Ide {
 
     fn replace(&mut self, mut p: Project, w: &mut Window, cx: &mut Cx) {
         self.stop(cx);
+        self.prompt = None;
+        self.rename_from.clear();
         host("reset-chat", "");
         self.chat_open = false;
         self.selection = None;

@@ -3,7 +3,8 @@ import { signal } from './rooms.mjs';
 import { readFile } from 'node:fs/promises';
 
 const files: Record<string, [string, string]> = {
-  '/next/': ['next/index.html', 'text/html; charset=utf-8'],
+  '/': ['next/index.html', 'text/html; charset=utf-8'],
+  '/next/': ['next/alias.html', 'text/html; charset=utf-8'],
   '/next/ember.png': ['next/ember.png', 'image/png'],
   '/next/font-license.txt': ['next/font-license.txt', 'text/plain; charset=utf-8'],
   '/next/chat.js': ['next/chat.js', 'text/javascript; charset=utf-8'],
@@ -13,7 +14,7 @@ const files: Record<string, [string, string]> = {
   '/next/ember_next.js': ['next/ember_next.js', 'text/javascript; charset=utf-8'],
   '/next/ember_next_bg.wasm': ['next/ember_next_bg.wasm', 'application/wasm'],
   '/next/ember_cpu_web.wasm': ['next/ember_cpu_web.wasm', 'application/wasm'],
-  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/classic/': ['index.html', 'text/html; charset=utf-8'],
   '/mono.woff2': ['mono.woff2', 'font/woff2'],
   '/mono-license.txt': ['mono-license.txt', 'text/plain; charset=utf-8'],
   '/hardware.css': ['hardware.css', 'text/css; charset=utf-8'],
@@ -87,15 +88,17 @@ const files: Record<string, [string, string]> = {
 http
   .createServer(async (req, res) => {
     const { pathname: path, search } = new URL(req.url ?? '', 'http://localhost');
-    if (path === '/next' && ['GET', 'HEAD'].includes(req.method ?? '')) {
-      return res.writeHead(308, {location: './next/' + search}).end();
+    if (['/next', '/classic'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
+      return res.writeHead(308, { location: '.' + path + '/' + search }).end();
     }
     if (['/ide', '/ide/', '/ide.html', '/index.html'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
       // Relative locations preserve the app mount point behind a reverse proxy.
       const location = (path === '/ide/' ? '../' : './') + search;
       return res.writeHead(308, { location }).end();
     }
-    if (path === '/signal') return signal(req, res);
+    // Browser peers resolve the signaling endpoint relative to location.href.
+    // Native peers and previously opened tabs still use the root endpoint.
+    if (path === '/signal' || path === '/classic/signal') return signal(req, res);
     if (path === '/healthz') return res.writeHead(200).end('ok');
     if (path === '/connected') {
       res.writeHead(200, {
@@ -170,11 +173,11 @@ http
     const file = files[path];
     if (!file || !['GET', 'HEAD'].includes(req.method ?? '')) return res.writeHead(404).end('Not found');
     try {
-      const previewBinary = path === '/next/ember_next_bg.wasm';
-      const useBrotli = previewBinary && /(?:^|,)\s*br\s*(?:,|$)/i.test(req.headers['accept-encoding'] ?? '');
+      const gpuiBinary = path === '/next/ember_next_bg.wasm';
+      const useBrotli = gpuiBinary && /(?:^|,)\s*br\s*(?:,|$)/i.test(req.headers['accept-encoding'] ?? '');
       const data = await readFile(new URL('./' + file[0] + (useBrotli ? '.br' : ''), import.meta.url));
       res.writeHead(200, {
-        ...(previewBinary ? {'Vary': 'Accept-Encoding'} : {}),
+        ...(gpuiBinary ? {'Vary': 'Accept-Encoding'} : {}),
         ...(useBrotli ? {'Content-Encoding': 'br'} : {}),
         'Content-Type': file[1],
         'X-Content-Type-Options': 'nosniff',

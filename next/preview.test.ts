@@ -9,7 +9,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { brotliDecompressSync } from 'node:zlib';
 
-test('the native preview and original IDE coexist under the same app prefix', async t => {
+test('GPUI opens at the root and existing bookmarks and Classic keep their assets', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ember-next-'));
   const socketPath = path.join(dir, 'test.sock');
   const server = spawn(process.execPath, ['dist/server.mjs'], { env: { SOCKET_PATH: socketPath } });
@@ -28,11 +28,29 @@ test('the native preview and original IDE coexist under the same app prefix', as
     if(await get('/healthz').catch(()=>null)) break;
     await sleep(50);
   }
-  assert.match((await get('/')).body.toString(),/ide\.js/);
   assert.equal((await get('/next?from=ide')).headers.location, './next/?from=ide');
-  const preview = (await get('/next/')).body.toString();
-  assert.match(preview,/app\.js\?v=[\da-f]{16}/);
-  assert.doesNotMatch(preview,/monaco|ide\.js/);
+  assert.equal((await get('/classic?from=ide')).headers.location, './classic/?from=ide');
+  const mount = 'https://example.org/ember/';
+  const root = (await get('/')).body.toString();
+  const key = root.match(/app\.js\?v=([\da-f]{16})/)?.[1];
+  assert.ok(key);
+  for (const path of ['/','/next/']) {
+    const html=(await get(path)).body.toString();
+    assert.doesNotMatch(html,/preview|monaco|ide\.js/i);
+    const base = new URL(html.match(/<base href="([^"]+)"/)![1], mount + path.slice(1));
+    assert.equal(base.href, mount + 'next/');
+    const script = html.match(/<script type="module" src="([^"]+)"/)![1];
+    assert.equal(new URL(script,base).href,mount+'next/app.js?v='+key);
+    assert.equal(new URL(html.match(/<a href="([^"]+)"/)![1],base).href,mount+'classic/');
+  }
+  const classic = (await get('/classic/')).body.toString();
+  assert.match(classic, /ide\.js\?v=[\da-f]{16}/);
+  assert.equal(new URL(classic.match(/<base href="([^"]+)"/)![1], mount+'classic/').href, mount);
+  assert.equal((await get('/classic/signal')).status,403); // Signaling requires JSON POST.
+  assert.equal((await get('/signal')).status,403);
+  assert.equal((await get('/relay/models')).status,401);
+  assert.equal((await get('/connected')).status,200);
+  assert.match((await get('/next/chat.html')).body.toString(), new RegExp('chat\\.js\\?v='+key));
   for (const file of ['app.js','worker.js','chat.html','chat.js','ember_next.js','ember.png','font-license.txt']) {
     assert.equal((await get('/next/'+file)).status,200,file);
   }

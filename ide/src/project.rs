@@ -1,6 +1,7 @@
 mod model;
 pub use model::*;
 mod local;
+pub(crate) use local::trash;
 mod refresh;
 pub(super) mod watch;
 

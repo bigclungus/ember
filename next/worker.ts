@@ -17,7 +17,7 @@ function failure(path: string, message: string, line = 1, col = 1): Reply {
 
 async function execute(command: EngineRequest, program: Program, addresses: LineAddresses, build?: Build): Promise<Reply> {
   if (board && (board.parts.length || board.nodes?.length || board.banks?.length)) {
-    return {ok: false, output: 'Running peripherals is not available in this preview. Open this project in the original IDE.'};
+    return {ok: false, output: 'Open this project in Ember Classic to run its simulated peripherals.'};
   }
   active = new Execution(command.entry, command.files, program, addresses, build);
   return advance(command);

@@ -1,5 +1,12 @@
 # Ember IDE changelog
 
+## 0.1.12
+
+- Right-click an Explorer file or folder to open it, create files and folders, copy relative paths, rename or delete. Source files can also be set as the build entry.
+- Desktop folder operations check for unsaved changes, external edits and hidden files. Deleted nonempty local folders move to Ember's Trash directory.
+- The web IDE at [apps.clung.us/ember](https://apps.clung.us/ember/) now uses the desktop editor and debugger. Older workspaces and shared links remain available in [Classic](https://apps.clung.us/ember/classic/).
+- Agent mode edits directly with per-file undo, streams tool activity and can continue until completion or Stop. Choose Save, update and restart for subsequent desktop updates.
+
 ## 0.1.11
 
 - Agent mode uses tools until the task finishes or you press Stop. The activity feed shows interim replies, tool activity and public reasoning summaries when provided.
