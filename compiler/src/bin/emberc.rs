@@ -10,6 +10,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: emberc [--workspace FILE] [--locked | --update] [--target-memory SIZE] [--target-stack SIZE] [--check | --test | --emit bin|asm|json] [-o PATH] FILE.mbr|FILE.ember
+Use --version to print the compiler version.
 Use lib.mbr or lib.ember to check a library without an entry point.
 Use --test to run local @test functions on isolated CPUs.
 An adjacent ember.toml enables project dependencies. --locked requires existing Git pins.
@@ -136,6 +137,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut emit = String::from("bin");
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("-V" | "--version") => {
+                println!("emberc {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return Ok(());

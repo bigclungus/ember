@@ -163,3 +163,16 @@ fn workspace_symlinks_cannot_cross_member_boundaries() {
         "{bad:?}"
     );
 }
+
+#[test]
+fn compiler_version_needs_no_project() {
+    let output = Command::new(env!("CARGO_BIN_EXE_emberc"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        concat!("emberc ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
+}

@@ -4,7 +4,20 @@
 
 ## Compile from a terminal
 
-Install the native compiler from this checkout with stable Rust and Cargo.
+On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.0). It includes the CPU emulator for unit tests.
+
+```sh
+url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.0
+curl -fsSLO "$url/emberc-linux-x86_64"
+curl -fsSLO "$url/emberc-linux-x86_64.sha256"
+sha256sum --check emberc-linux-x86_64.sha256
+install -Dm755 emberc-linux-x86_64 "$HOME/.local/bin/emberc"
+"$HOME/.local/bin/emberc" --version
+```
+
+Add `$HOME/.local/bin` to your PATH to use `emberc` from any directory. In CI, pin both the release URL and the expected SHA-256 in the workflow. Run `emberc --locked --check lib.mbr` and `emberc --locked --test lib.mbr` from the library root. Projects with Git dependencies need a committed `ember.toml` and `ember.lock`. Generate the lock locally by running the same commands without `--locked` first.
+
+To build from source on any supported platform, install stable Rust and Cargo and run the following from this checkout.
 
 ```sh
 cargo install --locked --path compiler
