@@ -1264,3 +1264,127 @@ fn main() {
     let cpu = execute(b.program.unwrap());
     assert_eq!(cpu.memory.read(4004).unwrap(), 42);
 }
+
+#[test]
+fn destination_reaches_named_and_literal_initializers() {
+    let b = compile(
+        r#"struct Buffer { data: &Char, len: Uint }
+        impl Buffer {
+          fn empty(): Self = Self::new("abc")
+          fn new(s: &Char): Self {
+            return Self { data: s, len: 0 }
+          }
+        }
+        inline fn initAt<T>(address: Uint, init: () -> T): *T {
+          let ptr = address as *T
+          *ptr = init()
+          ptr
+        }
+        fn main() {
+          let a = initAt(4000, Buffer::empty)
+          let b = initAt(4012) { Buffer::new("xyzq") }
+          *(4024 as *Char) = a.data[1]
+          *(4028 as *Char) = b.data[3]
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let analysis = b.analysis.unwrap();
+    let main = &analysis.functions["main"];
+    // Two results (pointers), two addresses and two local pointers.
+    assert_eq!(main.slots, 6);
+    let asm = b.assembly.unwrap();
+    assert!(!asm.contains("push d"), "unexpected copy loop: {asm}");
+    assert_eq!(asm.matches("mov e, [sp + ").count(), 2, "{asm}");
+    let cpu = execute(b.program.unwrap());
+    for (addr, expected) in [
+        (4004, 3),
+        (4008, 0),
+        (4016, 4),
+        (4020, 0),
+        (4024, 98),
+        (4028, 113),
+    ] {
+        assert_eq!(cpu.memory.read(addr).unwrap(), expected);
+    }
+}
+
+#[test]
+fn destination_keeps_old_fields_visible_until_initialization_finishes() {
+    let b = compile(
+        r#"struct Pair { a: Uint, b: Uint }
+        static order: Uint = 0
+        fn read(id: Uint, value: Uint): Uint {
+          order = order * 10 + id
+          value
+        }
+        fn swap(p: *Pair): Pair = Pair { b: read(1, p.a), a: read(2, p.b) }
+        fn main() {
+          let p = 4000 as *Pair
+          *p = Pair { a: 7, b: 8 }
+          *p = swap(p)
+          *(4008 as *Uint) = order
+          *(4012 as *(Uint, Uint)) = (p.b, p.a)
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    for (i, expected) in [8, 7, 12, 7, 8].into_iter().enumerate() {
+        assert_eq!(cpu.memory.read(4000 + 4 * i as u32).unwrap(), expected);
+    }
+}
+
+#[test]
+fn destination_isolates_indirect_asm_and_handles_inline_early_exit() {
+    let b = compile(
+        r#"struct Pair { a: Uint, b: Uint }
+        asm fn raw(): Pair {
+          mov a, 42
+          mov [e], a
+          mov b, [4000]
+          mov [e + 4], b
+          mov a, e
+          ret
+        }
+        inline fn fill(p: *Pair, init: () -> Pair) { *p = init() }
+        fn abort(p: *Pair) {
+          fill(p) { Pair { a: 111, b: { return
+                                        222 } } }
+        }
+        fn main() {
+          let p = 4000 as *Pair
+          *p = Pair { a: 10, b: 20 }
+          fill(p, raw)
+          *(4008 as *Uint) = p.b
+          p.a = 77
+          let f: () -> Pair = raw
+          fill(p, f)
+          abort(p)
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 42);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 77);
+    assert_eq!(cpu.memory.read(4008).unwrap(), 10);
+}
+
+#[test]
+fn destination_can_exceed_the_stack_and_preserves_adjacent_bytes() {
+    let b = compile(
+        r#"@!stack(64)
+        fn make(): &67 Byte = [9 as Byte; 67]
+        inline fn fill(init: () -> &67 Byte) { *(4000 as *&67 Byte) = init() }
+        fn main() {
+          *(4064 as *Uint) = 0xffffffff
+          fill { make() }
+        }"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 0x09090909);
+    assert_eq!(cpu.memory.read(4064).unwrap(), 0xff090909);
+}

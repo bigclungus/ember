@@ -101,3 +101,19 @@ Raw `call` checks the target only. If `foo` is a `Foo`, `mov a, foo` puts its ad
 ## Calling convention
 
 The first three argument words travel in A, B and C. After the normal Ember prologue, the fourth starts at [F + 8]. The caller removes stack arguments. Each argument rounds up to whole word slots. Functions spill arguments into contiguous local storage. [F] stores the caller’s F and [F + 4] holds the return PC. Results use A for scalars and A:B for slices. Array, struct, tuple and enum returns use a caller-provided destination in E. D, E and F are preserved. Function pointers use a trampoline through D. The stack has 16384 words by default, including saved registers, argument copies and temporaries. Use static or heap storage for large buffers.
+
+### Constructing a value at its destination
+
+An assignment such as `*ptr = make()` can pass `ptr` in E all the way to the constructor. This also works through an inline callback. For example, a library can allocate storage before invoking the initializer.
+
+```ember
+inline fn allocWith<T>(init: () -> T): *T {
+  let ptr = alloc<T>(1).ptr
+  *ptr = init()
+  ptr
+}
+```
+
+With `alloc` and `String` in scope, both `allocWith(String::empty)` and `allocWith { String::new(32) }` can build the string directly in its heap storage. Passing an already constructed value by value evaluates it before allocation.
+
+The compiler evaluates the destination once, then evaluates field expressions in source order before writing the result. It can forward simple returns through calls, flat structs, tuples and repeated arrays of scalars. It may spill individual fields to preserve the original inputs. Unknown function pointers, raw assembly, multiple return paths and more complex layouts can still need a temporary. Check Live ASM for the actual storage used.

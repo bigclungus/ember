@@ -126,6 +126,8 @@ pub struct Frame {
     pub base: i32,
     pub variables: Map<Id, Id>,
     pub calls: Map<Id, Dispatch>,
+    // Absolute FP offsets for calls that cannot take the final destination.
+    pub scratch: Map<Id, i32>,
     callbacks: Map<Id, Callback>,
     pub lexical: Option<usize>,
     pub exit: String,
@@ -205,7 +207,25 @@ impl Plan {
                 continue;
             }
             let callee = n.x();
-            let Some(cb) = self.callback(ctx, callee, b, a) else {
+            let callback = self.callback(ctx, callee, b, a);
+            // The same inline parameter may resolve to an Ember constructor
+            // in one expansion and an unknown pointer or raw ASM in another.
+            if a.destinations.contains(&id)
+                && !callback.is_some_and(|cb| a.producers.contains(&cb.function))
+            {
+                self.slots += b.types[&a.types[&id]].size;
+                if self.slots > b.stack_bytes / 4 - 2 {
+                    return Err(n.span.err(format!(
+                        "Frame needs {} bytes including saved F and return PC, stack has {} bytes",
+                        (self.slots + 2) * 4,
+                        b.stack_bytes
+                    )));
+                }
+                self.frames[ctx]
+                    .scratch
+                    .insert(id, -(self.slots as i32) * 4);
+            }
+            let Some(cb) = callback else {
                 continue;
             };
             let def = &b.nodes[cb.function];

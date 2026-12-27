@@ -22,6 +22,12 @@ pub struct Analysis {
     #[serde(skip)]
     pub borrowed: Map<Id, Option<i32>>,
     pub temps: Map<Id, i32>,
+    // Single-exit producers that can commit an aggregate to an arbitrary
+    // address after evaluating all reads. Calls are resolved per expansion.
+    #[serde(skip)]
+    pub(crate) producers: Set<Id>,
+    #[serde(skip)]
+    pub(crate) destinations: Set<Id>,
     pub fields: Map<Id, Member>,
     pub tags: Map<Id, u32>,
     pub decay: Map<Id, u32>,
@@ -74,6 +80,7 @@ struct Checker<'a> {
     env: Vec<Map<String, Id>>,
     boundary: usize,
     lambda_parents: Map<Id, Id>,
+    return_counts: Map<Id, usize>,
     loops: Vec<bool>,
     static_init: bool,
     current: String,
@@ -91,6 +98,7 @@ pub fn analyze(b: &mut Build, root: Id) -> Result<Analysis> {
         env: vec![],
         boundary: 0,
         lambda_parents: Map::new(),
+        return_counts: Map::new(),
         loops: vec![],
         static_init: false,
         current: String::new(),
@@ -433,19 +441,76 @@ impl Checker<'_> {
         }
         self.static_init = false;
     }
-    fn allocate(&mut self, id: Id) -> Result<()> {
+    fn allocate(&mut self, body: Id) -> Result<()> {
+        let function = self.a.functions[&self.current].node;
+        let mut tail = body;
+        while self.b.nodes[tail].kind == "Block" && !self.b.nodes[tail].children.is_empty() {
+            tail = self.b.nodes[tail].last();
+        }
+        // Only a final return or implicit tail may commit directly. Count
+        // nonlocal returns against their lexical target, not the lambda.
+        let explicit = self.a.returns.get(&tail) == Some(&function);
+        let result = if explicit {
+            self.b.nodes[tail].x()
+        } else {
+            tail
+        };
+        if self.return_counts.get(&function).copied().unwrap_or(0) == usize::from(explicit)
+            && (explicit || self.b.types[&self.a.types[&body]].agg())
+            && result != 0
+            && self.can_commit(result)
+        {
+            self.a.producers.insert(function);
+            self.a.destinations.insert(result);
+        }
+        self.allocate_expr(body)
+    }
+
+    fn can_commit(&self, id: Id) -> bool {
+        let n = &self.b.nodes[id];
+        let Some(ty) = self.a.types.get(&id) else {
+            return false;
+        };
+        let t = &self.b.types[ty];
+        if !t.agg() || t.size == 0 {
+            return false;
+        }
+        match n.kind {
+            "Call" => true,
+            "Construct" | "Tuple" => {
+                // Field and spill offsets are signed 16-bit immediates.
+                !t.is("enum")
+                    && t.bytes <= i16::MAX as u32
+                    && t.shapes[0].fields.iter().all(|f| {
+                        let field = &self.b.types[&f.ty];
+                        !field.agg() && field.size > 0
+                    })
+            }
+            "Repeat" => !self.b.types[&t.element].agg(),
+            _ => false,
+        }
+    }
+
+    fn allocate_expr(&mut self, id: Id) -> Result<()> {
         let node = &self.b.nodes[id];
         if node.kind == "Lambda" {
             return Ok(());
         }
-        if matches!(node.kind, "Array" | "Repeat" | "Construct" | "Tuple")
+        if node.kind == "Assign" && self.can_commit(node.y()) {
+            self.a.destinations.insert(node.y());
+        }
+        if matches!(
+            node.kind,
+            "Array" | "Repeat" | "Construct" | "Tuple" | "Call"
+        ) && self.b.types[&self.a.types[&id]].agg()
+            && !self.a.destinations.contains(&id)
             && !self.a.temps.contains_key(&id)
         {
             let offset = self.reserve(id, &self.a.types[&id].clone())?;
             self.a.temps.insert(id, offset);
         }
         for child in self.b.nodes[id].children.clone() {
-            self.allocate(child)?;
+            self.allocate_expr(child)?;
         }
         Ok(())
     }
@@ -959,28 +1024,20 @@ impl Checker<'_> {
                 if op == PROBE && !value(&t) {
                     return Err(self.err(id, "Choose an expression that returns a value"));
                 }
-                // An aggregate call already reserved a fresh result slot for E.
-                // Bind the new local to it so lowering skips the second copy.
-                // Other temporaries (e.g. a switch subject) are not results.
-                let destination = if left.kind == "Call" {
-                    self.a.temps.get(&x).copied()
-                } else {
-                    None
-                };
+                // Reserve the local once. Its initializer can share the slot.
                 let offset = if y == 0 {
-                    self.declare(id, &t, scope, destination)?;
+                    self.declare(id, &t, scope, None)?;
                     self.a.variables[&id].offset
                 } else {
-                    let offset = match destination {
-                        Some(offset) => offset,
-                        None => self.reserve(id, &t)?,
-                    };
+                    let offset = self.reserve(id, &t)?;
                     self.bind_pattern(y, &t, scope, offset)?;
-                    self.a.types.insert(id, t);
                     self.a.temps.insert(id, offset);
+                    self.a.types.insert(id, t.clone());
                     offset
                 };
-                if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat") {
+                if matches!(left.kind, "Construct" | "Tuple" | "Array" | "Repeat")
+                    || (left.kind == "Call" && self.b.types[&t].agg())
+                {
                     self.a.temps.insert(x, offset);
                 }
                 return Ok(result);
@@ -1010,6 +1067,7 @@ impl Checker<'_> {
                     }
                 }
                 self.a.returns.insert(id, target);
+                *self.return_counts.entry(target).or_default() += 1;
                 let ret = self.b.nodes[target].declared.clone();
                 if ret == "!" {
                     return Err(n.span.err("A diverging function cannot return"));
@@ -1142,10 +1200,6 @@ impl Checker<'_> {
                         self.expect(arg, &actual, &want)?;
                     }
                     result = f.result;
-                    if self.b.types[&result].agg() {
-                        let off = self.reserve(id, &result)?;
-                        self.a.temps.insert(id, off);
-                    }
                 }
             }
             "If" => {

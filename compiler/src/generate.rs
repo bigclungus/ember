@@ -4,6 +4,15 @@ use ember_asm::{arguments, branch, code, reg, tokenize};
 use regex::Regex;
 use std::sync::LazyLock;
 type AssemblyBody = (Vec<(Id, String)>, Set<String>);
+// A forwarded address is either the caller's return slot, an absolute
+// frame offset, or an assignment address saved before evaluating its RHS.
+#[derive(Clone, Copy)]
+enum Destination {
+    Caller,
+    Frame(i32),
+    Stack(i32),
+}
+
 struct Generator<'a> {
     b: &'a mut Build,
     modules: &'a modules::Modules,
@@ -201,10 +210,11 @@ impl Generator<'_> {
                 self.a.variables[&v].from = self.pc;
             }
             self.reserve(id, self.plan.slots - word);
-            self.visit(body)?;
+            let direct = self.a.producers.contains(&id);
+            self.visit_into(body, direct.then_some(Destination::Caller))?;
             self.emit(id, format!("{}:", self.exit));
             let ret = self.b.types[&self.b.nodes[id].declared].clone();
-            if ret.agg() {
+            if ret.agg() && !direct {
                 self.emit(id, "mov c, e");
                 self.store(id, &ret);
                 self.emit(id, "mov a, e")
@@ -620,6 +630,97 @@ impl Generator<'_> {
         Ok(())
     }
 
+    fn temp(&self, id: Id) -> Destination {
+        Destination::Frame(self.a.temps[&id] + self.plan.frames[self.context].base)
+    }
+
+    fn destination(&mut self, id: Id, dest: Destination, reg: &str) {
+        match dest {
+            Destination::Caller if reg == "e" => (),
+            Destination::Caller => self.emit(id, format!("mov {reg}, e")),
+            Destination::Frame(off) => self.frame_address(id, off, reg),
+            Destination::Stack(depth) => {
+                let bytes = (self.depth - depth) * 4;
+                if bytes <= i16::MAX as i32 {
+                    self.emit(id, format!("mov {reg}, [sp + {bytes}]"));
+                } else {
+                    emit!(
+                        self,
+                        id,
+                        format!("mov {reg}, sp"),
+                        format!("add {reg}, {bytes}"),
+                        format!("mov {reg}, [{reg}]")
+                    );
+                }
+            }
+        }
+    }
+
+    // Commit flat records in layout order. Evaluate effectful fields first,
+    // in source order, so e.g. swapping fields through an alias is safe.
+    // A leading scalar or slice followed by constants stays in A or A:B.
+    fn record_into(&mut self, id: Id, dest: Destination) -> Result<()> {
+        let n = self.b.nodes[id].clone();
+        let t = self.ty(id);
+        let mut fields = Vec::new();
+        for (i, &init) in n.children.iter().enumerate() {
+            let (field, value) = if n.kind == "Tuple" {
+                (&t.shapes[0].fields[i], init)
+            } else {
+                (&self.a.fields[&init], self.b.nodes[init].x())
+            };
+            fields.push((field.offset, value, self.b.types[&field.ty].size));
+        }
+        let start = self.depth;
+        let mut saved = Map::new();
+        let mut dynamic = fields
+            .iter()
+            .filter(|&&(_, v, _)| {
+                !matches!(self.b.nodes[v].kind, "Number" | "Bool" | "Char" | "Sizeof")
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        let live = dynamic.pop_if(|f| f.0 == 0).map(|f| f.1);
+        for (_, v, words) in dynamic {
+            self.visit(v)?;
+            self.push(v, "a");
+            saved.insert(v, self.depth);
+            if words == 2 {
+                self.push(v, "b");
+            }
+        }
+        if let Some(v) = live {
+            self.visit(v)?;
+        }
+        fields.sort_by_key(|f| f.0);
+        self.destination(id, dest, "c");
+        for (off, v, words) in fields {
+            if let Some(&depth) = saved.get(&v) {
+                for i in 0..words {
+                    self.emit(
+                        v,
+                        format!("mov a, [sp + {}]", (self.depth - depth - i as i32) * 4),
+                    );
+                    self.emit(v, format!("mov [c + {}], a", off + i * 4));
+                }
+            } else {
+                if Some(v) != live {
+                    self.visit(v)?;
+                }
+                self.emit(v, format!("mov [c + {off}], a"));
+                if words == 2 {
+                    self.emit(v, format!("mov [c + {}], b", off + 4));
+                }
+            }
+        }
+        if self.depth > start {
+            self.emit(id, format!("add sp, {}", (self.depth - start) * 4));
+            self.depth = start;
+        }
+        self.emit(id, "mov a, c");
+        Ok(())
+    }
+
     fn expand_call(
         &mut self,
         id: Id,
@@ -627,6 +728,7 @@ impl Generator<'_> {
         callee: Id,
         receiver: Option<Id>,
         args: &[Id],
+        dest: Option<Destination>,
     ) -> Result<()> {
         let def = self.b.nodes[self.plan.frames[child].function].clone();
         let (body, params) = def.children.split_last().unwrap();
@@ -664,7 +766,8 @@ impl Generator<'_> {
             }
         }
         self.emit(id, format!("; inline {}", def.text));
-        self.visit(*body)?;
+        let direct = self.a.producers.contains(&self.plan.frames[child].function);
+        self.visit_into(*body, dest.filter(|_| direct))?;
         self.emit(id, format!("{exit}:"));
         for var in &self.variables {
             let bind = &mut self.a.variables[var];
@@ -675,16 +778,15 @@ impl Generator<'_> {
         self.variables = outer;
         self.context = parent;
         let t = self.ty(id);
-        if t.agg() {
-            let slot = self.a.temps[&id];
-            self.local(id, slot, "c");
+        if let Some(dest) = dest.filter(|_| !direct) {
+            self.destination(id, dest, "c");
             self.store(id, &t);
-            self.local(id, slot, "a");
+            self.destination(id, dest, "a");
         }
         Ok(())
     }
 
-    fn call(&mut self, id: Id) -> Result<()> {
+    fn call(&mut self, id: Id, dest: Option<Destination>) -> Result<()> {
         let n = self.b.nodes[id].clone();
         let callee = n.x();
         let target = &self.b.nodes[callee];
@@ -703,10 +805,10 @@ impl Generator<'_> {
         };
         let args = &n.children[first..];
         if let Some(Dispatch::Inline(child)) = dispatch {
-            return self.expand_call(id, child, callee, receiver, args);
+            return self.expand_call(id, child, callee, receiver, args, dest);
         }
         let count = receiver.is_some() as u32 + args.iter().map(|&c| self.ty(c).size).sum::<u32>();
-        let returning = self.ty(id).agg();
+        let returning = dest.is_some();
         if !direct {
             self.indirect = true;
             self.push(id, "d");
@@ -747,8 +849,8 @@ impl Generator<'_> {
                 format!("mov d, [sp + {}]", (count + returning as u32) * 4),
             )
         }
-        if returning {
-            self.local(id, self.a.temps[&id], "e")
+        if let Some(dest) = dest {
+            self.destination(id, dest, "e")
         }
         for r in ["a", "b", "c"].into_iter().take(count as usize) {
             self.pop(id, r)
@@ -814,6 +916,9 @@ impl Generator<'_> {
         Ok(())
     }
     fn visit(&mut self, id: Id) -> Result<()> {
+        self.visit_into(id, None)
+    }
+    fn visit_into(&mut self, id: Id, dest: Option<Destination>) -> Result<()> {
         self.fit(id)?;
         let n = self.b.nodes[id].clone();
         let (x, y, z) = (n.x(), n.y(), n.z());
@@ -851,8 +956,9 @@ impl Generator<'_> {
                 }
             }
             "Block" => {
+                let last = n.children.last().copied();
                 for child in n.children {
-                    self.visit(child)?
+                    self.visit_into(child, dest.filter(|_| Some(child) == last))?
                 }
                 for v in &self.variables {
                     let b = &mut self.a.variables[v];
@@ -907,6 +1013,7 @@ impl Generator<'_> {
                     }
                 }
             }
+            "Construct" | "Tuple" if dest.is_some() => self.record_into(id, dest.unwrap())?,
             "Construct" | "Tuple" => {
                 let off = self.a.temps[&id];
                 if t.size > 0 {
@@ -981,13 +1088,13 @@ impl Generator<'_> {
                 out!(format!("{end}:"))
             }
             "Repeat" | "Array" => {
-                let off = self.a.temps[&id];
+                let output = dest.unwrap_or_else(|| self.temp(id));
                 if n.kind == "Repeat" && t.size == 0 {
                     // The initializer still runs once, even when there are no bytes to copy.
                     self.visit(x)?;
                 } else if n.kind == "Repeat" {
                     self.visit(x)?;
-                    self.local(id, off, "c");
+                    self.destination(id, output, "c");
                     let again = self.label();
                     let elem = self.ty(x);
                     out!("push e", format!("mov e, {op}"), format!("{again}:"));
@@ -1006,13 +1113,13 @@ impl Generator<'_> {
                         self.visit(child)?;
                         self.local(
                             id,
-                            off + (i as u32 * self.b.types[&t.element].bytes) as i32,
+                            self.a.temps[&id] + (i as u32 * self.b.types[&t.element].bytes) as i32,
                             "c",
                         );
                         self.store(id, &self.ty(child))
                     }
                 }
-                self.local(id, off, "a");
+                self.destination(id, output, "a");
             }
             "Let" => {
                 self.visit(x)?;
@@ -1039,13 +1146,18 @@ impl Generator<'_> {
             "Assign" => {
                 self.address(x)?;
                 self.push(id, "a");
-                self.visit(y)?;
-                self.pop(id, "c");
-                self.store(id, &self.ty(x))
+                if self.a.destinations.contains(&y) {
+                    self.visit_into(y, Some(Destination::Stack(self.depth)))?;
+                    self.pop(id, "c");
+                } else {
+                    self.visit(y)?;
+                    self.pop(id, "c");
+                    self.store(id, &self.ty(x))
+                }
             }
             "Return" => {
                 if x != 0 {
-                    self.visit(x)?
+                    self.visit_into(x, dest)?
                 }
                 let target = self.a.returns[&id];
                 let mut ctx = self.context;
@@ -1073,7 +1185,19 @@ impl Generator<'_> {
                         self.panic(id, &reason)
                     }
                 } else {
-                    self.call(id)?
+                    let frame = &self.plan.frames[self.context];
+                    if let Some(&off) = frame.scratch.get(&id) {
+                        // Unknown and raw callees may write before reading
+                        // their inputs. Isolate them from the final location.
+                        self.call(id, Some(Destination::Frame(off)))?;
+                        let dest = dest.unwrap();
+                        self.destination(id, dest, "c");
+                        self.store(id, &t);
+                        self.destination(id, dest, "a");
+                    } else {
+                        let slot = dest.or_else(|| t.agg().then(|| self.temp(id)));
+                        self.call(id, slot)?
+                    }
                 }
             }
             "If" => {
