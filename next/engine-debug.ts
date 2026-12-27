@@ -28,7 +28,6 @@ export class Execution {
 
   constructor(
     private readonly entry: string,
-    private readonly files: EngineRequest['files'],
     private readonly program: Program,
     addresses: LineAddresses,
     private readonly build?: Build,
@@ -117,11 +116,9 @@ export class Execution {
     return {stack, statics};
   }
 
-  advance({action, entry, files, breakpoints}: EngineRequest, budget = 10_000_000): Reply {
-    if (relative(entry) !== relative(this.entry) || (files !== this.files &&
-      (Object.keys(this.files).length !== Object.keys(files).length ||
-        Object.keys(this.files).some(path => this.files[path] !== files[path])))) {
-      return {ok: false, output: 'The project changed. Start debugging again.'};
+  advance({action, entry, breakpoints}: EngineRequest, budget = 10_000_000): Reply {
+    if (relative(entry) !== relative(this.entry)) {
+      return {ok: false, output: 'Start debugging again to switch entry points.'};
     }
     const stops = new Set<number>();
     for (const {path, line} of breakpoints ?? []) {

@@ -804,10 +804,9 @@ impl Ide {
                 } else {
                     Step::Run
                 };
-                if self.frame.is_none()
-                    || self.changed
-                    || self.frame.as_ref().is_some_and(|f| f.finished)
-                {
+                // Continue and step control the loaded image. A fresh Run
+                // (after Stop or completion) always reads the edited files.
+                if self.frame.as_ref().is_none_or(|f| f.finished) {
                     self.invalidate(w, cx);
                     self.build(Some(mode), cx);
                 } else {
@@ -823,8 +822,12 @@ impl Ide {
                 }
             }
             Action::Stop => {
+                let check = self.debugging() && self.changed;
                 self.invalidate(w, cx);
                 self.pending = None;
+                if check {
+                    self.source_changed();
+                }
                 self.status = "Stopped".into();
                 self.marks(cx);
             }
@@ -866,8 +869,8 @@ impl Ide {
                         self.listing
                             .update(cx, |ed, cx| ed.set_value(out.assembly.clone(), w, cx));
                     }
-                    if self.changed {
-                        self.build(None, cx);
+                    if self.changed && !self.debugging() && !self.busy() {
+                        self.check(cx);
                     }
                 }
                 self.marks(cx);

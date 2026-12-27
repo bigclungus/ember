@@ -3,6 +3,8 @@ use gpui_component::input::{Editor, GutterColumn, GutterStyle, Input, InputHitAr
 
 #[cfg(not(target_family = "wasm"))]
 mod chrome;
+#[path = "editing.rs"]
+mod editing;
 #[path = "ui/explorer.rs"]
 mod explorer;
 #[path = "ui/palette.rs"]
@@ -406,6 +408,9 @@ impl Ide {
                     }
                 }),
             )
+            .when(self.project.files.contains_key(path), |source| {
+                source.capture_key_down(editing::wrap_selection(ed.clone()))
+            })
             .child(
                 Editor::new(ed)
                     .gutter_style(gutter)
@@ -865,7 +870,7 @@ impl Render for Ide {
         let errors = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
         let status_color = if errors > 0 {
             RED
-        } else if self.busy {
+        } else if self.busy() {
             ORANGE
         } else {
             GREEN

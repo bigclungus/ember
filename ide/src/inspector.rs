@@ -943,7 +943,7 @@ impl Ide {
             return view.child(report(
                 "info",
                 MUTED,
-                if self.busy {
+                if self.busy() {
                     "Checking project…"
                 } else {
                     "Build a program to see diagnostics."

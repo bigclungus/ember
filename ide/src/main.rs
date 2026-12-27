@@ -79,6 +79,18 @@ enum Panel {
     Share,
     Hidden,
 }
+// A background check is silent and replaceable. User commands own the
+// compiler through their last reply, including the handoff to the debugger.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Idle,
+    Check,
+    Build,
+    Start,
+    Prepare,
+    Followup,
+}
+
 struct Ide {
     project: Project,
     folders: folders::FolderSync,
@@ -135,7 +147,7 @@ struct Ide {
     chat: chat::Chat,
     confirm_close: bool,
     changed: bool,
-    busy: bool,
+    work: Work,
     stack_page: Option<u32>,
     follow_pc: bool,
     drawing: bool,
@@ -252,7 +264,7 @@ impl Ide {
             stack_page: None,
             follow_pc: false,
             changed: true,
-            busy: false,
+            work: Work::Idle,
             drawing: false,
             dragging: None,
             explorer_width: 216.,
@@ -347,7 +359,7 @@ impl Ide {
         self.changed = true;
         self.pending = None;
         self.persist = None;
-        self.busy = false;
+        self.work = Work::Idle;
         self.panel = Panel::Output;
         self.hardware_ui = Default::default();
         self.initialize(w, cx);
@@ -425,15 +437,15 @@ impl Ide {
                 self.project.tabs.push(name.clone());
             }
             let changed = asm(path) || asm(&self.project.active);
-            if changed && self.project.active != name && at.is_none() {
-                self.invalidate(w, cx);
-                self.pending = Some(Instant::now());
-            }
+            let switch_target = changed && self.project.active != name && at.is_none();
             if let Some(i) = self.project.tabs.iter().position(|tab| tab == &name) {
                 self.tab_scroll.scroll_to_item(i);
             }
             self.file_tree.reveal(&name, &mut self.collapsed);
             self.project.active = name;
+            if switch_target {
+                self.source_changed();
+            }
             self.source_line = 0;
             w.set_window_title(&format!("{}   ·   {}   ·   Ember", path, self.project.name));
             self.editors[path].clone()
@@ -448,40 +460,61 @@ impl Ide {
         cx.notify();
     }
     fn invalidate(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.frame.is_some() || self.busy {
+        if self.frame.is_some() || self.work != Work::Idle {
             self.engine.send(Command::Stop);
             self.release_keyboard();
             self.clear_frame(w);
-            self.busy = false;
+            self.work = Work::Idle;
             self.marks(cx);
         }
         self.changed = true;
     }
     // Let a new file stay blank until the first edit. An explicit Build
     // still runs, and clearing previously compiled source invalidates it.
-    fn should_check_entry(&self) -> bool {
-        let key = if asm(&self.project.active) {
+    fn build_target(&self) -> &str {
+        if asm(&self.project.active) {
             &self.project.active
         } else {
             &self.project.entry
-        };
+        }
+    }
+    fn should_check_entry(&self) -> bool {
         self.project
             .files
-            .get(key)
+            .get(self.build_target())
             .is_some_and(|t| self.output.is_some() || !t.trim().is_empty())
     }
-    fn modified(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.invalidate(w, cx);
-        self.pending = self
-            .should_check_entry()
-            .then(|| Instant::now() + Duration::from_millis(315));
+    fn busy(&self) -> bool {
+        !matches!(self.work, Work::Idle | Work::Check)
+    }
+    fn debugging(&self) -> bool {
+        self.work == Work::Start || self.frame.as_ref().is_some_and(|f| !f.finished)
+    }
+    fn source_changed(&mut self) {
+        // Keep the CPU, breakpoints, hardware and source map on the image
+        // that actually started. Continue and Step still use that image.
+        self.changed = true;
+        self.pending = (!self.debugging()
+            && self.session.is_none()
+            && !self.project.guest
+            && self.should_check_entry())
+        .then(|| Instant::now() + Duration::from_millis(if self.live { 800 } else { 1500 }));
+    }
+    fn modified(&mut self, _w: &mut Window, cx: &mut Cx) {
+        let hide_location = !self.changed && self.frame.is_some();
+        self.source_changed();
+        if hide_location {
+            self.marks(cx);
+        }
         self.persist = Some(Instant::now() + Duration::from_millis(600));
         if let Some(session) = &mut self.session {
             if let Err(e) = session.sync(&self.project.files, &self.project.entry) {
                 self.error(e);
             }
         }
-        self.status = "Edited".into();
+        if !self.debugging() && !self.busy() {
+            self.status = "Edited".into();
+        }
         cx.notify();
     }
     fn put(&mut self, p: String, t: String, w: &mut Window, cx: &mut Cx) {
@@ -502,19 +535,29 @@ impl Ide {
         self.project.files.insert(p, t);
     }
     fn build(&mut self, step: Option<Step>, cx: &mut Cx) {
-        let entry = if asm(&self.project.active) {
-            &self.project.active
+        let work = if step.is_some() {
+            Work::Start
         } else {
-            &self.project.entry
+            Work::Build
         };
-        self.compile(entry.clone(), step, cx);
+        self.compile(self.build_target().to_owned(), step, work, cx);
+    }
+    fn check(&mut self, cx: &mut Cx) {
+        if self.debugging() || self.session.is_some() || self.project.guest {
+            self.pending = None;
+            return;
+        }
+        if self.work != Work::Idle {
+            return;
+        }
+        self.compile(self.build_target().to_owned(), None, Work::Check, cx);
     }
     fn project_command(&mut self, command: Command, cx: &mut Cx) -> Result<()> {
         ensure!(
             ember(&self.project.entry),
             "Select an Ember entry file first"
         );
-        self.compile(self.project.entry.clone(), None, cx);
+        self.compile(self.project.entry.clone(), None, Work::Prepare, cx);
         self.engine.send(command);
         Ok(())
     }
@@ -527,16 +570,22 @@ impl Ide {
             }
         }
     }
-    fn compile(&mut self, entry: String, step: Option<Step>, cx: &mut Cx) {
+    fn compile(&mut self, entry: String, step: Option<Step>, work: Work, cx: &mut Cx) {
         self.pending = None;
         self.refresh_symbols();
         if entry.is_empty() {
-            self.status = "Select an entry file".into();
+            if work != Work::Check {
+                self.status = "Select an entry file".into();
+            }
             return;
         }
-        self.busy = true;
-        self.changed = false;
-        self.status = "Building…".into();
+        if !self.debugging() {
+            self.changed = false;
+        }
+        self.work = work;
+        if work != Work::Check {
+            self.status = "Building…".into();
+        }
         self.engine.send(Command::Build {
             files: self.project.files.clone(),
             entry,
@@ -567,6 +616,7 @@ impl Ide {
                 map.insert(row, d);
             };
         if self.live
+            && !self.changed
             && let Some(out) = &self.output
         {
             for (i, loc) in out.lines.iter().enumerate() {
@@ -603,7 +653,8 @@ impl Ide {
                 Some((icons::path("debug-breakpoint"), 0xff756e)),
             );
         }
-        if let Some(f) = &self.frame
+        if !self.changed
+            && let Some(f) = &self.frame
             && !f.running
         {
             let icon = Some((icons::path("arrow-right"), 0xffc271));
@@ -631,16 +682,27 @@ impl Ide {
     fn receive(&mut self, event: Event, w: &mut Window, cx: &mut Cx) {
         match event {
             Event::Built(out) => {
-                self.busy = false;
-                self.status = if out.diagnostics.is_empty() {
-                    format!("Built {}", out.entry)
-                } else {
-                    self.panel = Panel::Problems;
-                    match out.diagnostics.len() {
-                        1 => "1 problem".into(),
-                        n => format!("{n} problems"),
-                    }
+                let quiet = self.work == Work::Check;
+                self.work = match self.work {
+                    Work::Start if out.build.program.is_some() => Work::Start,
+                    Work::Prepare => Work::Followup,
+                    _ => Work::Idle,
                 };
+                // A slow dependency fetch may have finished after more edits.
+                if quiet && self.changed {
+                    return;
+                }
+                if !quiet {
+                    self.status = if out.diagnostics.is_empty() {
+                        format!("Built {}", out.entry)
+                    } else {
+                        self.panel = Panel::Problems;
+                        match out.diagnostics.len() {
+                            1 => "1 problem".into(),
+                            n => format!("{n} problems"),
+                        }
+                    };
+                }
                 for (path, ed) in &self.editors {
                     ed.update(cx, |ed, cx| {
                         language::diagnostics(ed, path, &out);
@@ -668,6 +730,7 @@ impl Ide {
                         self.references.insert(path, text);
                     } else if project::valid(&path)
                         && path.ends_with("ember.lock")
+                        && !(self.work == Work::Check && self.changed)
                         && self.project.files.get(&path) != Some(&text)
                     {
                         self.put(path, text, w, cx);
@@ -676,6 +739,9 @@ impl Ide {
                 }
             }
             Event::Frame(mut frame) => {
+                if self.work == Work::Start {
+                    self.work = Work::Idle;
+                }
                 self.status = frame.status.clone();
                 for (_, im) in std::mem::take(&mut self.images) {
                     let _ = w.drop_image(im);
@@ -702,6 +768,7 @@ impl Ide {
                         frame.status, frame.pc, frame.cycles
                     ));
                     if let Some(loc) = &frame.location
+                        && !self.changed
                         && self.keyboard.is_none()
                         && self.prompt.is_none()
                         && !self.prefs.visible
@@ -711,24 +778,37 @@ impl Ide {
                     }
                 }
                 let redraw = !frame.running || self.frame.as_ref().is_none_or(|old| !old.running);
+                let finished =
+                    frame.finished && self.frame.as_ref().is_none_or(|old| !old.finished);
                 self.frame = Some(frame);
+                if finished && self.changed {
+                    self.source_changed();
+                }
                 if redraw {
                     self.marks(cx);
                 }
             }
             Event::Message(m) => {
-                self.busy = false;
+                self.work = Work::Idle;
                 self.log(m);
             }
             Event::SimulationError(m) => {
+                if self.work == Work::Start {
+                    self.work = Work::Idle;
+                }
                 self.release_keyboard();
                 self.clear_frame(w);
                 self.marks(cx);
                 self.error(m);
             }
             Event::Error(m) => {
-                self.busy = false;
-                self.error(m);
+                let quiet = self.work == Work::Check;
+                self.work = Work::Idle;
+                if !quiet {
+                    self.error(m);
+                } else if !self.changed && self.logs.front() != Some(&m) {
+                    self.log(m);
+                }
             }
         }
         cx.notify();
@@ -753,19 +833,15 @@ impl Ide {
                 cx.notify();
             }
         }
-        if compile {
-            if self.session.is_some() || self.project.guest {
-                self.pending = None;
-            } else {
-                self.build(None, cx);
-            }
-        }
         for _ in 0..6 {
             if let Some(event) = self.engine.poll() {
                 self.receive(event, w, cx);
             } else {
                 break;
             }
+        }
+        if self.pending.is_some_and(|t| now >= t) {
+            self.check(cx);
         }
         self.poll_share(w, cx);
         if self.poll_chat(w, cx) {
@@ -789,7 +865,9 @@ impl Ide {
                 self.source_line = line;
                 self.asm_line = asm_line;
                 if self.live {
-                    if let Some(out) = &self.output {
+                    if !self.changed
+                        && let Some(out) = &self.output
+                    {
                         if self.listing.focus_handle(cx).is_focused(w) {
                             if let Some(Some(at)) = out.lines.get(asm_line.saturating_sub(1)) {
                                 let at = at.clone();
@@ -814,7 +892,7 @@ impl Ide {
         }
         if self.frame.as_ref().is_some_and(|f| f.running) {
             16
-        } else if self.busy || self.pending.is_some() {
+        } else if self.work != Work::Idle || self.pending.is_some() {
             45
         } else {
             110
@@ -865,6 +943,11 @@ fn main() {
             #[cfg(target_os = "linux")]
             cx.set_app_identity("us.clung.ember.ide", "Ember");
             gpui_kit::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-space",
+                gpui_component::input::ShowCompletions,
+                Some("Input && mode == editor"),
+            )]);
             menus::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             preferences::initialize(cx);
@@ -1000,6 +1083,94 @@ fn editing_and_navigation(cx: &mut gpui::TestAppContext) {
 
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
+fn typing_keeps_the_loaded_program_and_checks_quietly_after_stop(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("main.asm"), "again: jmp again").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        Ide::with_project(Project::open(folder.path()).unwrap(), "Ready".into(), w, cx)
+    });
+    let wait = |cx: &mut gpui::VisualTestContext, ready: fn(&Ide) -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = cx.update(|w, cx| {
+                ide.update(cx, |s, cx| {
+                    s.poll(w, cx);
+                    assert!(Instant::now() < end, "{}", s.status);
+                    ready(s)
+                })
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.engine.send(Command::Speed(1000));
+            s.act(Action::Run, w, cx);
+            // Even an edit between the command and the very first frame
+            // must leave the load intact.
+            s.modified(w, cx);
+            assert!(s.work == Work::Start && s.pending.is_none());
+        })
+    });
+    wait(cx, |s| s.frame.as_ref().is_some_and(|f| f.running));
+    cx.simulate_input("bad instruction ");
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            assert!(s.project.files["main.asm"].contains("bad instruction"));
+            assert!(s.frame.as_ref().unwrap().running && s.pending.is_none());
+            assert!(s.changed && s.work == Work::Idle);
+            s.act(Action::Pause, w, cx);
+        })
+    });
+    wait(cx, |s| s.frame.as_ref().is_some_and(|f| !f.running));
+    cx.simulate_input("more ");
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            assert!(s.frame.is_some() && s.pending.is_none());
+            s.act(Action::Run, w, cx);
+        })
+    });
+    wait(cx, |s| s.frame.as_ref().is_some_and(|f| f.running));
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.act(Action::Stop, w, cx);
+            s.panel = Panel::Memory;
+        })
+    });
+    let start = Instant::now();
+    cx.simulate_input("edited ");
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            assert!(s.pending.unwrap() >= start + Duration::from_millis(1500));
+            s.pending = Some(Instant::now());
+            s.poll(w, cx);
+            assert!(s.work == Work::Check && !s.busy());
+            assert_eq!(s.status, "Edited");
+        })
+    });
+    wait(cx, |s| s.work == Work::Idle);
+    cx.read(|cx| {
+        let s = ide.read(cx);
+        assert!(!s.output.as_ref().unwrap().diagnostics.is_empty());
+        assert!(s.panel == Panel::Memory && s.frame.is_none());
+        assert_eq!(s.status, "Edited");
+    });
+    // Explicit commands still surface problems immediately.
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.act(Action::Build, w, cx);
+            assert!(s.busy() && s.panel == Panel::Problems);
+        })
+    });
+    wait(cx, |s| s.work == Work::Idle);
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
 fn run_starter_and_inspect_real_frames(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let (ide, cx) = cx.add_window_view(|window, cx| {
@@ -1062,5 +1233,5 @@ fn run_starter_and_inspect_real_frames(cx: &mut gpui::TestAppContext) {
         )
     });
     cx.simulate_keystrokes("shift-f5");
-    cx.read(|cx| assert!(ide.read(cx).frame.is_none() && !ide.read(cx).busy));
+    cx.read(|cx| assert!(ide.read(cx).frame.is_none() && !ide.read(cx).busy()));
 }

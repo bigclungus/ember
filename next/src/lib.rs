@@ -146,6 +146,7 @@ struct Ide {
     choice: usize,
     generation: u32,
     session_entry: String,
+    session_edited: bool,
     job: Option<&'static str>,
     pending: Option<Instant>,
     paused: bool,
@@ -216,6 +217,7 @@ impl Ide {
             choice: 0,
             generation: 0,
             session_entry: String::new(),
+            session_edited: false,
             job: None,
             pending: None,
             paused: false,
@@ -287,20 +289,32 @@ impl Ide {
             self.index.borrow_mut().add(path, text);
         }
         self.open(&self.project.active.clone(), None, w, cx);
-        self.edited(cx);
+        self.save();
+        self.pending = Some(Instant::now());
     }
 
     fn save(&mut self) {
         self.storage_error = host("save", &serde_json::to_string(&self.project).unwrap());
     }
     fn edited(&mut self, cx: &mut Cx) {
-        self.stop(cx);
         self.save();
         self.selection = None;
-        self.frame = None;
-        self.status = "Saved in this browser".into();
-        self.pending = Some(Instant::now() + Duration::from_millis(380));
+        // Text changes do not own the debugger. Keep its image, event IDs
+        // and memory alive. Source positions refer to the previous revision.
+        if self.has_session() && !self.session_edited {
+            self.session_edited = true;
+            self.marks(cx);
+        }
+        let idle = if self.live { 800 } else { 1500 };
+        self.pending = Some(Instant::now() + Duration::from_millis(idle));
         cx.notify();
+    }
+    fn has_session(&self) -> bool {
+        self.paused
+            || matches!(
+                self.job,
+                Some("run" | "continue" | "debug" | "step" | "over" | "into" | "out")
+            )
     }
     fn current(&self) -> Option<&Entity<EditorState>> {
         self.editors.get(&self.project.active)
@@ -388,7 +402,8 @@ impl Ide {
     }
     fn stop(&mut self, cx: &mut Cx) {
         self.generation = self.generation.wrapping_add(1);
-        self.pending = None;
+        self.pending = self.session_edited.then(Instant::now);
+        self.session_edited = false;
         if self.job.take().is_some() || self.paused {
             host("stop", "");
             self.status = "Stopped".into();
@@ -416,23 +431,31 @@ impl Ide {
             return;
         }
         self.refresh_symbols();
-        self.pending = None;
+        if !self.paused || !self.session_edited || matches!(action, "run" | "debug") {
+            self.pending = None;
+        }
+        if !self.paused {
+            self.session_edited = false;
+        }
         if action != "check" {
             if !matches!(self.panel, Panel::Stack | Panel::Memory) || !self.paused {
                 self.panel = Panel::Output;
             }
         }
-        let entry =
-            if matches!(action, "continue" | "step" | "over" | "into" | "out") && self.paused {
-                &self.session_entry
-            } else if asm(&self.project.active) {
-                &self.project.active
-            } else {
-                &self.project.entry
-            };
+        let resume = matches!(action, "continue" | "step" | "over" | "into" | "out") && self.paused;
+        let entry = if resume {
+            &self.session_entry
+        } else if asm(&self.project.active) {
+            &self.project.active
+        } else {
+            &self.project.entry
+        };
         if entry.is_empty() {
-            self.status = "Select an entry file".into();
-            self.output = self.status.clone();
+            self.pending = None;
+            if action != "check" {
+                self.status = "Select an entry file".into();
+                self.output = self.status.clone();
+            }
             return;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -442,8 +465,13 @@ impl Ide {
             .iter()
             .map(|(path, line)| json!({"path":path,"line":line}))
             .collect();
-        let req = json!({"id":self.generation,"action":action,"entry":entry,"files":self.project.files ,"speed":self.speed,"breakpoints":breakpoints});
+        // Resuming needs only control data. The worker owns the loaded image.
+        let mut req = json!({"id":self.generation,"action":action,"entry":entry,"speed":self.speed,"files":{},"breakpoints":breakpoints});
+        if !resume {
+            req["files"] = json!(self.project.files);
+        }
         if matches!(action, "run" | "debug") {
+            self.session_edited = false;
             self.session_entry = entry.clone();
             self.frame = None;
             self.expanded.clear();
@@ -456,13 +484,15 @@ impl Ide {
             self.frame.get_or_insert_with(Default::default).running = true;
         }
         self.job = Some(action);
-        self.status = match action {
-            "run" | "continue" => "Running…",
-            "test" => "Running tests…",
-            "step" | "debug" | "into" | "over" | "out" => "Debugging…",
-            _ => "Building…",
+        if action != "check" {
+            self.status = match action {
+                "run" | "continue" => "Running…",
+                "test" => "Running tests…",
+                "step" | "debug" | "into" | "over" | "out" => "Debugging…",
+                _ => "Building…",
+            }
+            .into();
         }
-        .into();
         host("send", &req.to_string());
         cx.notify();
     }
@@ -471,28 +501,41 @@ impl Ide {
             return;
         }
         let job = self.job.take();
-        if let Some(asm) = r.assembly {
-            self.listing.update(cx, |ed, cx| ed.set_value(asm, w, cx));
-        } else if !r.ok && matches!(job, Some("check" | "build")) {
-            self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
+        let check = job == Some("check");
+        // Do not flash stale diagnostics or navigate to an old program
+        // counter when the user has edited since the request was made.
+        let current = self.pending.is_none();
+        if check && !current {
+            return;
         }
-        self.selection = None;
-        self.errors = r
-            .diagnostics
-            .into_iter()
-            .map(|d| (d.at, d.message))
-            .collect();
-        if !matches!(
-            job,
-            Some("step" | "continue" | "test" | "into" | "over" | "out")
-        ) {
-            self.resolved = Some(r.symbols.install(&self.index));
+        if current {
+            if let Some(asm) = r.assembly {
+                self.listing.update(cx, |ed, cx| ed.set_value(asm, w, cx));
+            } else if !r.ok && matches!(job, Some("check" | "build")) {
+                self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
+            }
+            self.selection = None;
+            self.errors = r
+                .diagnostics
+                .into_iter()
+                .map(|d| (d.at, d.message))
+                .collect();
+            if !matches!(
+                job,
+                Some("step" | "continue" | "test" | "into" | "over" | "out")
+            ) {
+                self.resolved = Some(r.symbols.install(&self.index));
+            }
+            for (p, e) in &self.editors {
+                e.update(cx, |ed, cx| {
+                    language::set_diagnostics(ed, p, &self.errors);
+                    cx.notify()
+                });
+            }
         }
-        for (p, e) in &self.editors {
-            e.update(cx, |ed, cx| {
-                language::set_diagnostics(ed, p, &self.errors);
-                cx.notify()
-            });
+        if check && !self.output.is_empty() {
+            cx.notify();
+            return;
         }
         if matches!(
             job,
@@ -513,7 +556,7 @@ impl Ide {
             .chars()
             .take(130)
             .collect();
-        if self.panel != Panel::Hidden {
+        if !check && current && self.panel != Panel::Hidden {
             if !self.errors.is_empty() {
                 self.panel = Panel::Problems
             } else if self.panel == Panel::Problems {
@@ -521,6 +564,7 @@ impl Ide {
             }
         }
         if r.paused
+            && !self.session_edited
             && let Some(at) = self.pc.clone()
         {
             self.open(&at.path, Some(&at), w, cx)
@@ -548,7 +592,7 @@ impl Ide {
                     .with_gutter_icon(icons::path("circle-filled"), rgb(ui::RED).into()),
             );
         }
-        if self.paused {
+        if self.paused && !self.session_edited {
             for (p, l) in self
                 .pc
                 .iter()
@@ -571,7 +615,12 @@ impl Ide {
         }
     }
     fn poll(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.pending.is_some_and(|at| Instant::now() >= at) {
+        // Symbol completion is local. It shouldn't wait for a compiler pass.
+        if !self.pending_symbols.is_empty() {
+            self.refresh_symbols();
+        }
+        if !self.paused && self.job.is_none() && self.pending.is_some_and(|at| Instant::now() >= at)
+        {
             self.send("check", cx);
         }
         if let Some(ed) = self.current() {
@@ -639,6 +688,11 @@ pub fn start() {
                 ])
                 .expect("bundled fonts");
             gpui_kit::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-space",
+                gpui_component::input::ShowCompletions,
+                Some("Input && mode == editor"),
+            )]);
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.font_family = "DejaVu Sans".into();

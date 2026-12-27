@@ -109,7 +109,7 @@ test('source breakpoints in modules survive an intervening check and stop once p
   assert.equal(done.registers?.a, 42);
 });
 
-test('assembly breakpoints re-arm on each loop and edits invalidate the CPU snapshot', async () => {
+test('breakpoints re-arm and stepping keeps the loaded image until explicitly restarted', async () => {
   const files = {'loop.s': 'loop: add a, 1\njmp loop'};
   const bp = [{path: 'loop.s', line: 1}];
   const start = await send('run', 'loop.s', files, bp);
@@ -118,8 +118,11 @@ test('assembly breakpoints re-arm on each loop and edits invalidate the CPU snap
   assert.equal(next.paused, true);
   assert.equal(next.registers?.a, 1);
   const changed = await send('continue', 'loop.s', {'loop.s': 'halt'}, bp);
-  assert.equal(changed.ok, false);
-  assert.match(changed.output, /changed/);
+  assert.ok(changed.ok && changed.paused);
+  assert.equal(changed.registers?.a, 2);
+  const fresh = await send('run', 'loop.s', {'loop.s': 'halt'});
+  assert.ok(fresh.ok && !fresh.paused);
+  assert.equal(fresh.registers?.a, 0);
 });
 
 test('source stepping inspects caller frames, pointers, arrays and statics at each stop', async () => {

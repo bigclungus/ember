@@ -184,15 +184,18 @@ impl Ide {
         }
         bar.child(tools)
             .child(rule())
-            .when(self.paused || self.job.is_some(), |b| {
-                b.child(shortcut(
-                    "stop",
-                    "debug-stop",
-                    "Stop  ·  Shift F5",
-                    Action::Stop,
-                    cx,
-                ))
-            })
+            .when(
+                self.paused || self.job.is_some_and(|job| job != "check"),
+                |b| {
+                    b.child(shortcut(
+                        "stop",
+                        "debug-stop",
+                        "Stop  ·  Shift F5",
+                        Action::Stop,
+                        cx,
+                    ))
+                },
+            )
             .child(
                 hit("run", cx, |s, w, cx| s.act(Action::Run, w, cx))
                     .h(px(29.))
@@ -379,7 +382,7 @@ impl Ide {
             .child(rule())
             .child(div().size(px(6.)).rounded_full().bg(rgb(if !storage_ok {
                 RED
-            } else if self.job.is_some() {
+            } else if self.job.is_some_and(|job| job != "check") {
                 ORANGE
             } else {
                 GREEN
@@ -389,10 +392,12 @@ impl Ide {
                     .flex_1()
                     .truncate()
                     .text_color(rgb(if storage_ok { TEXT } else { RED }))
-                    .child(if storage_ok {
-                        self.status.clone()
-                    } else {
+                    .child(if !storage_ok {
                         self.storage_error.clone()
+                    } else if self.has_session() && self.session_edited {
+                        "Using earlier code · Stop and run to load edits".into()
+                    } else {
+                        self.status.clone()
                     }),
             )
             .child(

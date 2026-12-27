@@ -328,8 +328,8 @@ impl Ide {
         if self.project.files == files && self.project.entry == entry {
             return;
         }
-        self.invalidate(w, cx);
-        self.pending = None;
+        // Incoming edits have the same snapshot semantics as local typing.
+        self.source_changed();
         let active = self.project.active.clone();
         let removed = self
             .project
@@ -370,7 +370,9 @@ impl Ide {
         if !self.project.guest && self.project.root.is_none() {
             self.persist = Some(Instant::now() + Duration::from_millis(600));
         }
-        self.status = "Shared edits received".into();
+        if !self.debugging() {
+            self.status = "Shared edits received".into();
+        }
     }
 }
 

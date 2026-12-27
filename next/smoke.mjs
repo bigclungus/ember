@@ -162,12 +162,18 @@ try {
   const step = await result('over');
   assert.ok(step.paused && step.instructions > paused.instructions);
 
-  // Edit the introductory comment through the GPUI canvas. Recompiling the
-  // exact same edit on reload exercises both saving and restoring the file.
+  // Editing while paused must leave the original CPU and controls alone.
   await click(412, 131);
   await key('x', 'KeyX', 88, 'x');
+  await wait(1900);
+  assert.equal(await inPage(() => window.replies.length), 0);
+  await key('F10', 'F10', 121);
+  const again = await result('over');
+  assert.ok(again.paused && again.instructions > step.instructions);
+  await key('F5', 'F5', 116, '', 8);
   const edited = await result('check');
   assert.notEqual(edited.source, initial.source);
+  console.log('Typing left the paused CPU intact, and Stop checked the new source');
   await send('Page.reload', {ignoreCache: true});
   assert.equal((await result('check')).source, edited.source);
   console.log('Edited source survived reload');

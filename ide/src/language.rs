@@ -16,6 +16,8 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "language/completion.rs"]
+mod completion;
 #[path = "language/config.rs"]
 mod config;
 #[path = "language/syntax.rs"]
@@ -42,6 +44,7 @@ pub struct Symbol {
 #[derive(Default)]
 struct FileSymbols {
     items: Vec<Symbol>,
+    members: Vec<completion::Member>,
     // Source-order row indices let the virtual list skip locals without
     // scanning the file or copying symbol names on every frame.
     outline: Vec<usize>,
@@ -58,6 +61,7 @@ impl Index {
         self.symbols.remove(path);
     }
     pub fn add(&mut self, path: &str, src: &str) {
+        let mut members = vec![];
         let mut items = vec![];
         let lines: Vec<_> = src.lines().collect();
         if asm(path) || path == "<assembly>" {
@@ -83,17 +87,7 @@ impl Index {
         } else if ember(path) {
             let mut ts = vec![];
             let _ = ember_compiler::lex(src, &mut ts, true);
-            let mut stem = path
-                .replace("std://", "std/")
-                .rsplit_once('.')
-                .map(|(p, _)| p.to_owned())
-                .unwrap_or_default();
-            for end in ["/lib", "/mod", "/main"] {
-                if stem.ends_with(end) {
-                    stem.truncate(stem.len() - end.len());
-                }
-            }
-            let mut scopes = vec![stem.replace('/', "::")];
+            let mut scopes = vec![completion::module(path)];
             let mut owner = String::new();
             for (i, t) in ts.iter().enumerate() {
                 match t.text.as_str() {
@@ -115,6 +109,15 @@ impl Index {
                     _ => continue,
                 }
                 let mut j = i + 1 + usize::from(ts.get(i + 1).is_some_and(|n| n.text == "mut"));
+                if matches!(t.text.as_str(), "fn" | "impl") {
+                    j = completion::after_arguments(&ts, j);
+                    while ts
+                        .get(j)
+                        .is_some_and(|x| matches!(x.text.as_str(), "*" | "&"))
+                    {
+                        j += 1;
+                    }
+                }
                 let mut receiver = None;
                 // The declared name in `fn Vec<T>.last(self)` is "last".
                 if t.text == "fn"
@@ -136,7 +139,7 @@ impl Index {
                 let Some(name) = ts.get(j) else {
                     continue;
                 };
-                if name.kind != "identifier" {
+                if name.kind != "identifier" && t.text != "impl" && receiver.is_none() {
                     continue;
                 }
                 if t.text == "impl"
@@ -150,6 +153,9 @@ impl Index {
                 let detail = lines
                     .get(t.span.line - 1)
                     .unwrap_or(&"")
+                    .chars()
+                    .skip(t.span.col - 1)
+                    .collect::<String>()
                     .trim()
                     .split('{')
                     .next()
@@ -164,6 +170,9 @@ impl Index {
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join("::");
+                if matches!(t.text.as_str(), "struct" | "enum") {
+                    completion::record_members(&ts, j, &qualified, t.text == "enum", &mut members);
+                }
                 let docs = ts[..=i]
                     .iter()
                     .rev()
@@ -196,8 +205,14 @@ impl Index {
             .enumerate()
             .filter_map(|(i, s)| (s.kind != SymbolKind::Local).then_some(i))
             .collect();
-        self.symbols
-            .insert(path.into(), FileSymbols { items, outline });
+        self.symbols.insert(
+            path.into(),
+            FileSymbols {
+                items,
+                outline,
+                members,
+            },
+        );
     }
     pub fn outline(&self, path: &str) -> impl ExactSizeIterator<Item = &Symbol> {
         let (items, rows) = self
@@ -263,6 +278,7 @@ impl CompletionProvider for Provider {
             && (s
                 .chars()
                 .any(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                || (ember(&self.path) && s == ".")
                 || config::supported(&self.path)
                     && matches!(s, "[" | "{" | "," | "=" | "\"" | "'" | "." | "/" | "-"))
     }
@@ -278,73 +294,7 @@ impl CompletionProvider for Provider {
             let items = config::completions(&self.path, t, o, &self.index.borrow());
             return Task::ready(Ok(lsp::CompletionResponse::Array(items)));
         }
-        let query = word(t, o, true);
-        let prefix = query.rsplit("::").next().unwrap_or("").to_ascii_lowercase();
-        let mut items = vec![];
-        let mut seen = BTreeSet::new();
-        let mut add = |label: &str, detail: &str, docs: &str, insert: Option<&str>| {
-            if items.len() < 150
-                && !label.is_empty()
-                && label.to_ascii_lowercase().starts_with(&prefix)
-                && seen.insert(label.to_owned())
-            {
-                items.push(lsp::CompletionItem {
-                    label: label.into(),
-                    detail: Some(detail.into()),
-                    documentation: Some(lsp::Documentation::String(docs.into())),
-                    insert_text: insert.map(Into::into),
-                    ..Default::default()
-                });
-            }
-        };
-        let index = self.index.borrow();
-        if query.contains("::")
-            && let Some(out) = index.output.upgrade()
-        {
-            let resolved = out.qualified(&self.path, &query);
-            let scope = resolved
-                .as_deref()
-                .unwrap_or(&query)
-                .rsplit_once("::")
-                .unwrap()
-                .0;
-            let start = format!("{scope}::");
-            for (key, at) in out
-                .definitions
-                .range(start.clone()..)
-                .take_while(|(k, _)| k.starts_with(&start))
-            {
-                let name = &key[start.len()..];
-                if !name.contains("::")
-                    && let Some(s) = index.at(at)
-                {
-                    add(name, &s.detail, &s.docs, None);
-                }
-            }
-        }
-        for s in index.all() {
-            if !query.contains("::") || s.qualified.starts_with(&query) {
-                add(&s.name, &s.detail, &s.docs, None);
-            }
-        }
-        if asm(&self.path) {
-            for op in ember_asm::OPS.iter().chain(&ember_asm::REGS) {
-                add(&op.to_ascii_lowercase(), "EmberASM", "", None);
-            }
-        } else if self.path.ends_with(".ts") {
-            for x in "definePeripheral rw32 ro32 wo32 w1c32 clock ramPort irqLine settings initial risingEdge render registers comb canvas".split_whitespace(){add(x,"Peripheral SDK","",None);}
-        } else {
-            for kw in ember_compiler::KEYWORDS.split_whitespace() {
-                add(kw, "Ember", "", None);
-            }
-            for (key, body) in [
-                ("fn main", "fn main() {\n    \n}"),
-                ("for loop", "let i = 0\nwhile i < 10 {\n    i = i + 1\n}"),
-                ("test function", "@test\nfn check() {\n    assert(true)\n}"),
-            ] {
-                add(key, "Snippet", body, Some(body));
-            }
-        }
+        let items = completion::suggestions(&self.path, t, o, &self.index.borrow());
         Task::ready(Ok(lsp::CompletionResponse::Array(items)))
     }
 }
