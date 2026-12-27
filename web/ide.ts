@@ -1,4 +1,5 @@
 import type { StdLibrary } from './ide-stdlib.js';
+import { workspaceZip } from './ide-zip.js';
 import { nativeEditor } from './ide-text.js';
 import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
@@ -220,12 +221,15 @@ function modelFor(path: string, text: string) {
   paintPoints(path);
   return model;
 }
+function workspaceFiles(): [string, string][] {
+  return [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]);
+}
 function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<string,string>) {
   if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
   const project: Project = {
     version: 2,
     entry,
-    files: [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]),
+    files: workspaceFiles(),
     active: writable(active) ? active : entry,
     tabs: tabs.filter(writable),
     breakpoints: [...bp].filter(([p]) => writable(p)),
@@ -720,6 +724,7 @@ function drawFiles() {
   dependencies.scrollTop = dependencyScroll;
   for (const id of ['download', 'breakpoint', 'undo', 'redo', 'split', 'source-link', 'edit-definition'])
     btn(id).disabled = !active || boardSelected;
+  btn('download-zip').disabled = empty && boardFile === undefined && !boardDirty;
   btn('save').disabled = btn('file-menu').disabled = !active && !boardSelected;
   btn('file-menu').setAttribute('aria-label', boardSelected
     ? (active ? 'Return to ' + nameOf(active) : 'Close Hardware')
@@ -819,6 +824,18 @@ on('delete', () => {
   if (entry === old) entry = primary();
   show(entry || [...files.keys()].find(writable)!);
   check();
+});
+on('download-zip', () => {
+  if (savingBoard) return notify('Saving board.toml…');
+  const snapshot = new Map(workspaceFiles());
+  if (boardDirty) hardwareTab.addDraft(snapshot);
+  else if (boardFile !== undefined) snapshot.set(boardPath, boardFile);
+  const zip = workspaceZip(snapshot);
+  const link = element('a');
+  link.href = URL.createObjectURL(new Blob([zip.slice()], { type: 'application/zip' }));
+  link.download = (folder?.name ?? 'ember-workspace') + '.zip';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 });
 on('download', () => {
   const a = element('a');

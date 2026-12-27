@@ -17,6 +17,9 @@ importers:
       '@vscode/codicons':
         specifier: 0.0.36
         version: 0.0.36
+      fflate:
+        specifier: 0.8.2
+        version: 0.8.2
       marked:
         specifier: 18.4.4
         version: 18.4.4
@@ -37,6 +40,9 @@ packages:
 
   '@vscode/codicons@0.0.36':
     resolution: {integrity: sha512-wsNOvNMMJ2BY8rC2N2MNBG7yOowV3ov8KlvUE/AiVUlHKTfWsw3OgAOQduX7h0Un6GssKD3aoTVH+TF3DSQwKQ==}
+
+  fflate@0.8.2:
+    resolution: {integrity: sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==}
 
   marked@18.4.4:
     resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
@@ -63,6 +69,8 @@ snapshots:
       undici-types: 7.24.6
 
   '@vscode/codicons@0.0.36': {}
+
+  fflate@0.8.2: {}
 
   marked@18.4.4: {}
 

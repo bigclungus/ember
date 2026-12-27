@@ -1,5 +1,6 @@
 import {
   board,
+  boardPath,
   selectBoard,
   boardText,
   parseBoard,
@@ -18,6 +19,7 @@ import {
   type Board,
 } from './board.js';
 
+import { expandDevices } from './device-files.js';
 import { registerReference } from './register-reference.js';
 import { textBoard, demo720 } from './text720.js';
 import { availablePath } from './ide-files.js';
@@ -145,7 +147,7 @@ export function hardware(
   source?: (p: string) => string | undefined,
   host?: HardwareHost,
 ) {
-  let mounted: { dispose(): void; save(): void; resume(): void } | undefined;
+  let mounted: { dispose(): void; save(): void; resume(): void; addDraft(files: Map<string,string>): void } | undefined;
   const badge = () => {
     trigger.title = board ? 'Hardware · ' + count(board) + ' devices' : 'Hardware';
     trigger.classList.toggle('hw-on', !!board);
@@ -1226,6 +1228,22 @@ export function hardware(
       mounted = {
         dispose,
         save: () => apply.click(),
+        // Export a detached copy, without applying hardware or writing a local folder.
+        addDraft(files) {
+          if (editing()) {
+            files.set(boardPath, editor!.read());
+            return;
+          }
+          if (panel.querySelector('input:invalid')) throw Error('Fix the invalid bank name before exporting.');
+          const copy = structuredClone(draft);
+          if (pendingCounter && draft.nodes?.includes(pendingCounter)) {
+            if (files.has(counter)) throw Error(counter + ' already exists. Resolve the conflict in Hardware.');
+            files.set(counter, counterSource);
+          }
+          const created = expandDevices(copy, files.keys());
+          for (const [path, text] of created) files.set(path, text);
+          files.set(boardPath, !created.size && snapshot() === rawSnapshot ? raw : boardText(copy));
+        },
         resume: () => {
           fit();
           if (editing()) return check();
@@ -1256,5 +1274,9 @@ export function hardware(
       badge();
     },
     save: () => mounted?.save(),
+    addDraft: (files: Map<string,string>) => {
+      if (!mounted) throw Error('Open Hardware to review the pending board edits.');
+      mounted.addDraft(files);
+    },
   };
 }

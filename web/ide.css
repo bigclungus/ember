@@ -256,7 +256,19 @@ details[open] > summary:before {
 }
 #workspace {
   gap: 5px;
+  padding-right: 4px;
   cursor: default;
+}
+#download-zip {
+  margin-left: auto;
+  flex: none;
+  gap: 4px;
+  padding: 4px 6px;
+  font: 600 11px system-ui, sans-serif;
+}
+@media (pointer: coarse), (max-width: 920px) {
+  #workspace { height: 40px; }
+  #download-zip { min-height: 40px; padding-inline: 10px; }
 }
 #project,
 #path,
