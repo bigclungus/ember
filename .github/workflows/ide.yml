@@ -11,14 +11,52 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    name: Prepare compiler update
+    if: >-
+      github.repository == 'bigclungus/ember' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.prepare.outputs.sha }}
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Pair embedded compiler changes with an IDE version
+        id: prepare
+        run: |
+          set -euo pipefail
+          version=$(node ide/packaging/compiler-update.mjs)
+          if ! git diff --quiet; then
+            python3 ide/packaging/release_notes.py "$version" >/dev/null
+            git add -- ide/Cargo.toml ide/CHANGELOG.md Cargo.lock ide/Cargo.lock next/Cargo.lock
+            # Make the same commit on a retry. Never force a push over a
+            # concurrent change. A newer main run will include its own bump.
+            export GIT_AUTHOR_DATE="$(git show -s --format=%cI HEAD)"
+            export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Release IDE $version with the updated Ember compiler"
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              git push origin HEAD:refs/heads/main
+            fi
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: source
+    if: ${{ !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     name: ${{ matrix.platform }}
     # Let each platform finish warming its own cache. A delayed macOS
     # runner must not hold up Windows and Linux downloads on later pushes.
     concurrency:
-      group: ide-${{ github.ref }}-${{ matrix.platform }}
+      group: ide-${{ github.ref }}-${{ needs.source.outputs.version || 'dev' }}-${{ matrix.platform }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -36,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.source.outputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +89,9 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Test compiler release versioning
+        if: runner.os == 'Linux'
+        run: node --test ide/packaging/compiler-update.test.mjs
       - name: Install GPUI and audio build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -215,8 +257,9 @@ jobs:
           compression-level: ${{ runner.os == 'Windows' && 6 || 0 }}
 
   release:
-    needs: build
+    needs: [source, build]
     if: >-
+      !cancelled() && needs.build.result == 'success' &&
       github.repository == 'bigclungus/ember' && github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ide-v'))
     runs-on: ubuntu-latest
@@ -227,6 +270,7 @@ jobs:
       cancel-in-progress: false
     env:
       IDE_VERSION: ${{ needs.build.outputs.version }}
+      RELEASE_SHA: ${{ needs.source.outputs.sha || github.sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check whether this IDE version is already published
@@ -239,6 +283,10 @@ jobs:
             echo "$tag already exists. Leaving published assets unchanged."
             exit 0
           fi
+          # A slower platform can finish an older version out of order.
+          # Keep the latest-download URL on the newest stable IDE.
+          newest=$(printf '%s\n' "$tags" "$tag" | grep -E '^ide-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [[ "$newest" != "$tag" ]]; then echo "OLDER_RELEASE=true" >> "$GITHUB_ENV"; fi
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
             if grep -Fxq "refs/tags/$tag" <<<"$existing"; then
@@ -250,6 +298,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.publish.outputs.new == 'true'
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
           sparse-checkout: |
             /ide/packaging/
@@ -284,7 +333,8 @@ jobs:
           fi
           sha256sum "${files[@]}" > SHA256SUMS
           test -s notes.md
-          args=(--target "$GITHUB_SHA")
+          args=(--target "$RELEASE_SHA")
+          if [[ "${OLDER_RELEASE:-}" == true ]]; then args+=(--latest=false); fi
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then args=(--verify-tag); fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${args[@]}" \
             --title "Ember IDE $IDE_VERSION" --notes-file notes.md "${files[@]}" SHA256SUMS

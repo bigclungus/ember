@@ -8,13 +8,19 @@ For development builds, select a successful [Ember IDE run](https://github.com/b
 
 The workflow builds and tests the locked Rust application in release mode. It embeds the [ember-std](https://github.com/Centronias/ember-std) reference from the revision checked out during the build. No Rust toolchain or JavaScript runtime installation is needed on the end user's computer. The Linux runner compiles once and packages the same executable four ways. CI installs the DEB on Ubuntu and the other packages in Arch and Fedora containers. It validates the desktop entry, executable version and binary contents.
 
-Each runner caches Cargo registry data and compiled dependencies from `ide/target` separately by platform, toolchain and Cargo inputs. Each platform has an independent build queue per branch. A push lets the active build finish while keeping only the most recent pending build for that platform. Only successful builds populate the Cargo cache. The job summary reports exact cache hits. A new lockfile can still reuse unchanged dependencies from an older cache. The pnpm store is keyed by pnpm-lock.yaml. All runners run the native tests in release mode. Linux also exercises the GPUI test backend, avoiding duplicate GUI library builds on the Mac and Windows runners.
+Each runner caches Cargo registry data and compiled dependencies from `ide/target` separately by platform, toolchain and Cargo inputs. Each platform has an independent build queue per branch and IDE version. A push lets the active build finish while keeping only the most recent pending build for that platform and version. Only successful builds populate the Cargo cache. The job summary reports exact cache hits. A new lockfile can still reuse unchanged dependencies from an older cache. The pnpm store is keyed by pnpm-lock.yaml. All runners run the native tests in release mode. Linux also exercises the GPUI test backend, avoiding duplicate GUI library builds on the Mac and Windows runners.
 
 Pushes to `native-ide` and `main` in `bigclungus/ember` and version tags use Developer ID signing. Missing signing secrets or failed verification stop the macOS build. Pushes and manual builds on `main` and release tag pushes require notarization. CI staples the ticket and verifies the extracted ZIP with codesign, stapler and Gatekeeper. Pull requests, manual runs off main and forks receive an ad hoc signed preview without access to the certificate. macOS Gatekeeper may block previews without notarization. Windows binaries are unsigned.
 
 ### Upgrading older Mac builds
 
 If Ember IDE 0.1.3 or earlier reports “Application signature mismatch”, quit Ember, [download the current Mac ZIP](https://github.com/bigclungus/ember/releases/latest/download/Ember-macos-arm64.zip), unzip it, and replace Ember.app in Applications. Your workspaces are stored separately. The installed updater needs this manual replacement once. From 0.1.4, release builds test the updater against an actual signed release, including rejection of the wrong version, bundle ID and signing team.
+
+## Compiler updates
+
+The desktop app embeds the compiler. Updating the standalone `emberc` command leaves the IDE unchanged. When a push to `main` changes `compiler/src`, `compiler/build.rs` or `compiler/Cargo.toml` since the last IDE version bump, the release workflow prepares a new IDE patch unless the push already includes an IDE bump covering those changes. The release notes show the compiler version.
+
+The trusted source job commits the version, lockfiles and changelog to `main` using the Actions bot. All three platforms build that exact commit in the same workflow run. A concurrent push can reject the bot’s fast-forward. In that case check the newer main run. A retry reuses an existing version commit. Pull requests, forks, tags and manual runs never run this job.
 
 ## Publish an update
 
