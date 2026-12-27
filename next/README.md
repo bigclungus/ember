@@ -9,6 +9,12 @@ The browser runs the GPUI editor, Explorer, symbol index, language services, dia
 - Use Ctrl or Command + I for chat. Select Agent and the workspace scope to share open tab names and a limited file listing. The agent can read files, search, build and run in a separate CPU, and edit directly. Use Stop to interrupt it, or undo in each affected editor. Ask is read-only.
 - Ember runs CPU programs. Use Classic for simulated board peripherals, collaboration and mobile workflows.
 
+## Editing code
+
+Type an opening bracket, brace, parenthesis or quote with text selected to wrap it. Ctrl+/ or Command+/ toggles line comments. Ctrl+Space requests completions at the cursor. Choosing a name after `::` or `.` replaces only the identifier. The menu uses open buffers, declarations in the workspace and the most recent compiler information. Complex expressions can still require an explicit type.
+
+Typing updates symbols locally. Diagnostics refresh after 1.5 seconds of idle time, or 800 milliseconds with Live ASM. During a session, Step and Continue use the program you started. To run changed code, stop the session and run again.
+
 ## Build and test
 
 Use Node 24, the repository's pnpm version and stable Rust. Install the WebAssembly target and the bindings generator matching the lockfile.

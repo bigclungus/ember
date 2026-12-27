@@ -409,7 +409,7 @@ impl Ide {
                 }),
             )
             .when(self.project.files.contains_key(path), |source| {
-                source.capture_key_down(editing::wrap_selection(ed.clone()))
+                source.capture_key_down(editing::source_key(ed.clone()))
             })
             .child(
                 Editor::new(ed)

@@ -211,6 +211,37 @@ try {
   assert.equal(files['main.mbr'], edited.source);
   assert.equal(files['src/created.mbr'],'// hello');
   console.log('Agent edited, ran, created a file and allowed per-file undo');
+
+  // These must be platform keyboard events. Paste bypasses surround and
+  // completion key handlers in exactly the same way as in the desktop app.
+  const current = () => inPage(() => JSON.parse(localStorage.getItem('ember.ide.next.v1')).files['main.mbr']);
+  await key('a','KeyA',65,'',2);
+  await key('[','BracketLeft',219,'[');
+  await wait(450);
+  assert.equal(await current(), '[' + edited.source + ']');
+  await key('z','KeyZ',90,'',2);
+  await wait(450);
+  assert.equal(await current(), edited.source);
+  await key('a','KeyA',65,'',2);
+  await key('/','Slash',191,'',2);
+  await wait(450);
+  assert.match(await current(), /\/\/ fn triangular/);
+  await key('/','Slash',191,'',2);
+  await wait(450);
+  assert.equal(await current(), edited.source);
+  console.log('Wrap selection, Undo and toggle line comments');
+
+  await key('a','KeyA',65,'',2);
+  const prefix = 'mod linked_list { struct LinkedList<T> { size: Uint } }\nfn inspect(item: linked_list::';
+  await send('Input.insertText', {text:prefix});
+  await wait(500);
+  await key('L','KeyL',76,'L',8);
+  await key('i','KeyI',73,'i');
+  await wait(650);
+  await key('Enter','Enter',13);
+  await wait(450);
+  assert.equal(await current(), prefix + 'LinkedList');
+  console.log('Completion kept the linked_list:: qualifier');
 } finally {
   sessionId = undefined;
   try {

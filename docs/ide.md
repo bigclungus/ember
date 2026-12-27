@@ -10,6 +10,12 @@ Both versions run the Rust compiler, assembler and CPU in your browser. Use Ctrl
 
 On phones the filename opens file tabs and assembly tools. Tap the code to edit with a single toolbar. Tap **Done** to restore the other controls.
 
+## Editing code
+
+Type an opening bracket, brace, parenthesis or quote with text selected to wrap it. Ctrl+/ or Command+/ toggles line comments. Ctrl+Space requests completions at the cursor. Choosing a name after `::` or `.` replaces only the identifier. The menu uses open buffers, declarations in the workspace and the most recent compiler information. Complex expressions can still require an explicit type.
+
+Typing updates symbols locally. Diagnostics refresh after 1.5 seconds of idle time, or 800 milliseconds with Live ASM. During a session, Step and Continue use the program you started. To run changed code, stop the session and run again.
+
 ## Workspaces and files
 
 The IDE autosaves browser files. New browser workspaces start with your old playground drafts and ASM slots. If you already used both editors, press F1 and choose **Recover playground files** to copy a saved file without overwriting your work. Clearing site storage removes browser files. Use **ZIP** next to the workspace name in Explorer to download all workspace files with their folder structure, including current editor changes, hardware, and dependency manifests and locks. The archive excludes the chat, generated assembly views, downloaded library caches and files outside the IDE project. Extract the ZIP and choose **Open local folder** to reopen it.

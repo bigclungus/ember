@@ -255,8 +255,16 @@ impl Project {
         );
         if let Some(new) = new {
             let target = destination(root, new, true)?;
-            // On Unix rename can replace an empty folder, so reserve the
-            // target first. Windows will fail if a directory already exists.
+            // Rust can replace an existing empty folder on Windows as well
+            // as Unix. Reject paths created since the last Explorer scan,
+            // including dangling links, before moving anything.
+            ensure!(
+                target
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                "Destination already exists or cannot be verified. Refresh the folder."
+            );
+            // Reserve the destination when directory replacement is available.
             #[cfg(unix)]
             fs::create_dir(&target)?;
             if let Err(e) = fs::rename(&source, &target) {

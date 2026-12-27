@@ -499,7 +499,6 @@ impl Ide {
                 .pr(px(10.))
                 .gap(px(8.))
                 .text_color(rgb(if active { 0xf4f6fa } else { 0xc6cfdf }))
-                .tooltip(tip(p.clone()))
                 .when(active, |b| b.bg(rgb(0x293142)))
                 .when(!active, |b| b.hover(|b| b.bg(rgb(HOVER))))
                 .when(depth > 0., |b| {

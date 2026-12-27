@@ -1,5 +1,13 @@
 # Ember IDE changelog
 
+## 0.1.13
+
+- Wrap a selection with brackets, parentheses, braces or quotes. Use Ctrl+/ or Command+/ to toggle line comments.
+- Completions preserve the path before :: and filter suggestions using the module, imports, local scope, expected type or receiver. Ctrl+Space opens suggestions.
+- Typing keeps a running or paused program intact. Step and Continue use the loaded code. Stop and run again to load edits.
+- Idle checks wait for a typing pause and update diagnostics without switching panels or rewriting Output.
+- Explorer checks for existing destinations on disk before renaming folders on Windows.
+
 ## 0.1.12
 
 - Right-click an Explorer file or folder to open it, create files and folders, copy relative paths, rename or delete. Source files can also be set as the build entry.
