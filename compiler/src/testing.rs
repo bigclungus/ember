@@ -4,20 +4,20 @@ use ember_cpu::{Call, Cpu, EncodedInstruction, Instruction};
 
 const STEP_LIMIT: usize = 1_000_000;
 
-pub(crate) fn declaration(ts: &[Token]) -> Result<(&str, usize)> {
-    let bad = || ts[0].span.err("Expected @test fn name() { ... }");
+pub(crate) fn declaration(ts: &[Token], at: Span) -> Result<(&str, usize)> {
+    let bad = || at.err("Expected @test fn name() { ... }");
     let text = |i: usize| ts.get(i).map(|t| t.text.as_str());
-    if text(2) != Some("fn")
-        || !ts.get(3).is_some_and(|t| t.kind == "identifier")
-        || text(4) != Some("(")
-        || text(5) != Some(")")
+    if text(0) != Some("fn")
+        || !ts.get(1).is_some_and(|t| t.kind == "identifier")
+        || text(2) != Some("(")
+        || text(3) != Some(")")
     {
         return Err(bad());
     }
-    let start = if text(6) == Some(":") && text(7) == Some("(") && text(8) == Some(")") {
-        9
+    let start = if text(4) == Some(":") && text(5) == Some("(") && text(6) == Some(")") {
+        7
     } else {
-        6
+        4
     };
     if text(start) != Some("{") {
         return Err(bad());
@@ -32,7 +32,7 @@ pub(crate) fn declaration(ts: &[Token]) -> Result<(&str, usize)> {
             "}" => {
                 depth -= 1;
                 if depth == 0 {
-                    return Ok((&ts[3].text, i + 1));
+                    return Ok((&ts[1].text, i + 1));
                 }
             }
             _ => {}
@@ -152,9 +152,7 @@ fn execute(
         if matches!(instruction, EncodedInstruction::Halt) {
             return Err((
                 pc,
-                b.faults
-                    .get(&pc)
-                    .cloned()
+                b.fault_reason(&cpu)
                     .unwrap_or_else(|| "CPU halted before the test returned".into()),
             ));
         }

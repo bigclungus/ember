@@ -396,6 +396,35 @@ impl Modules {
         let mut nesting = 0usize;
         while i < ts.len() {
             let t = &ts[i];
+            if t.text == "@"
+                && t.kind != "assembly"
+                && !(i > 0 && ts[i - 1].text == "return" && !t.starts_line_after(&ts[i - 1]))
+            {
+                let start = i;
+                let attrs = annotations::prefix(&ts, &mut i)?;
+                let at = attrs[0].at;
+                if nesting != 0 {
+                    return Err(
+                        at.err("Annotations are only allowed on file or module declarations")
+                    );
+                }
+                if attrs[0].kind == annotations::Kind::Test {
+                    // Drop test bodies before resolving names and dependencies.
+                    let (name, end) = testing::declaration(&ts[i..], at)?;
+                    let local = root.is_empty()
+                        && remote.is_empty()
+                        && !b.source_file(at).is_some_and(|p| p.contains('#'));
+                    if local && let Some(tests) = &mut b.tests {
+                        tests.push(join(scope, name));
+                    } else {
+                        i += end;
+                    }
+                } else {
+                    // Keep argument paths visible to dependency resolution.
+                    s.body.extend_from_slice(&ts[start..i]);
+                }
+                continue;
+            }
             if nesting == 0 {
                 let at = t.span;
                 match t.text.as_str() {
@@ -472,21 +501,6 @@ impl Modules {
                             return Err(at.err(format!("Expected ; after {}", t.text)));
                         }
                         i += 1;
-                        continue;
-                    }
-                    "@" if ts.get(i + 1).is_some_and(|t| t.text == "test") => {
-                        // Drop test bodies before resolving names and dependencies.
-                        // Only the selected project's own tests are executable.
-                        let (name, end) = testing::declaration(&ts[i..])?;
-                        let local = root.is_empty()
-                            && remote.is_empty()
-                            && !b.source_file(at).is_some_and(|p| p.contains('#'));
-                        if local && let Some(tests) = &mut b.tests {
-                            tests.push(join(scope, name));
-                            i += 2; // retain the original fn, including all source spans
-                        } else {
-                            i += end;
-                        }
                         continue;
                     }
                     "io" if ts.get(i + 2).is_some_and(|t| t.text == ":") => {

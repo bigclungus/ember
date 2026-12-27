@@ -8,14 +8,15 @@ const STEP_LIMIT: u64 = 100_000;
 const REFRESH: Duration = Duration::from_millis(33);
 const SLICE: Duration = Duration::from_millis(5);
 
-pub(super) fn stop_reason(output: &Output, pc: u32, code: u32) -> String {
+pub(super) fn stop_reason(output: &Output, cpu: &Cpu, code: u32) -> String {
+    let pc = cpu.pc;
     if code == 12
-        && let Some(reason) = output.build.faults.get(&pc)
+        && let Some(reason) = output.build.fault_reason(cpu)
     {
         return if let Some(loc) = output.at(pc) {
             format!("{}:{}:{} {reason}", loc.path, loc.line, loc.col)
         } else {
-            reason.clone()
+            reason
         };
     }
     match code {
@@ -212,11 +213,12 @@ impl Active {
             };
             if code != 1 || (!waiting && pc >= limit) {
                 self.finished = true;
-                self.pause(&stop_reason(
+                let reason = stop_reason(
                     &self.output,
-                    pc,
+                    &self.sim.cpu(),
                     if code == 1 { 0 } else { code },
-                ));
+                );
+                self.pause(&reason);
                 break;
             }
             let stepping = goal.mode != Step::Run;

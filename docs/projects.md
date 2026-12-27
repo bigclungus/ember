@@ -4,10 +4,10 @@
 
 ## Compile from a terminal
 
-On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.1). It includes the CPU emulator for unit tests.
+On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.2). It includes the CPU emulator for unit tests.
 
 ```sh
-url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.1
+url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.2
 curl -fsSLO "$url/emberc-linux-x86_64"
 curl -fsSLO "$url/emberc-linux-x86_64.sha256"
 sha256sum --check emberc-linux-x86_64.sha256
@@ -199,4 +199,4 @@ Select the library entry in the IDE and open **Tests → Run tests**. Select a f
 
 Each test starts on a fresh EmberCPU with the same initial RAM and statics, independent of the debugger and without board devices. A panic, CPU fault, unexpected halt or exceeding one million instructions fails that test. The runner continues with the next test.
 
-`assert(condition, "message")` also works in ordinary code. It evaluates the `Bool` condition once and panics with the literal message if false. The result type is `()`.
+`assert(condition, "message")` also works in ordinary code. It evaluates the `Bool` condition once. Only on failure does it evaluate the `&Char` message and panic. The result type is `()`.

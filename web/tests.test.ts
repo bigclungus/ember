@@ -25,11 +25,12 @@ test('local library tests use workspace sources and point to the failed assertio
   assert.match(failure.reason,/bad element/);
 });
 
-test('assert also works outside tests and does not accept a runtime message', () => {
+test('assert also works outside tests and accepts runtime Char slices', () => {
   const b = compile('fn main() { assert(3 > 2, "ordered") }');
   assert.ok(b.program, b.error?.message);
   assert.deepEqual([...b.faults.values()], ['Panic: ordered']);
-  assert.match(compile('fn main() { let text="hi"; assert(true,text) }').error!.message,/literal/);
+  assert.ok(compile('fn main() { let text="hi"; assert(true,text) }').program);
+  assert.match(compile('fn main() { assert(true, 42) }').error!.message,/&Char/);
 });
 
 test('a parked unit test reports that no board can wake it', () => {

@@ -2,8 +2,12 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn invalid_patterns(&mut self, start: usize, name: &str) -> Result<()> {
-        let at = self.tokens[start].span;
+    pub(super) fn invalid_patterns(
+        &mut self,
+        annotations: &[annotations::Annotation],
+        name: &str,
+    ) -> Result<()> {
+        let at = annotations[0].at;
         let [field] = self.b.types[name].shapes[0].fields.as_slice() else {
             return Err(at.err("@invalid requires a single-field struct"));
         };
@@ -14,13 +18,13 @@ impl Parser<'_> {
         // Revisit the prefix with Self and the struct's type parameters in scope.
         // angle() can split >> while parsing, so keep the distance from EOF.
         let remaining = self.tokens.len() - self.i;
-        self.i = start;
+        let original_len = self.tokens.len();
         let owner = self.b.types.apply(name, self.params.clone());
         self.owner = Some(owner.clone());
         let mut patterns = Set::new();
-        while self.eat("@") {
-            self.need("invalid")?;
-            self.need("(")?;
+        for annotation in annotations {
+            let args = annotation.args.as_ref().unwrap();
+            self.i = args.start + (self.tokens.len() - original_len);
             let id = self.expr(1)?;
             self.need(")")?;
             let n = &self.b.nodes[id];

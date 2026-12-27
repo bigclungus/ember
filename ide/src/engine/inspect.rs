@@ -374,7 +374,7 @@ pub(super) fn evaluate(output: Output) -> Result<String, String> {
             return Err("WFI cannot wake in an isolated expression".into());
         }
         if code != 1 {
-            return Err(run::stop_reason(&output, sim.cpu().pc, code));
+            return Err(run::stop_reason(&output, &sim.cpu(), code));
         }
     }
     Err("Expression exceeded 100,000 instructions".into())

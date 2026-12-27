@@ -428,7 +428,7 @@ impl Prompt {
             .map(|f| (f.path.clone(), f.code.clone()))
             .collect();
         let src = files.get(entry).context("Entry is outside the workspace")?;
-        let mut faults = Default::default();
+        let mut faults = ember_compiler::Build::default();
         let program = if project::asm(entry) {
             ember_asm::assemble(src).map_err(anyhow::Error::msg)?
         } else {
@@ -483,7 +483,8 @@ impl Prompt {
                         .join("\n")
                 );
             }
-            faults = build.faults;
+            faults.faults = build.faults;
+            faults.dynamic_panics = build.dynamic_panics;
             let Some(program) = build.program else {
                 ensure!(project.library && !run, "No executable program");
                 return Ok(format!("Checked library {entry}"));
@@ -522,7 +523,7 @@ impl Prompt {
                 continue;
             }
             if code == 12
-                && let Some(reason) = faults.get(&cpu.pc)
+                && let Some(reason) = faults.fault_reason(cpu)
             {
                 bail!("Program fault at PC {}. {reason}", cpu.pc)
             }

@@ -57,10 +57,7 @@ fn test_diagnostics_and_one_evaluation() {
         ("@test fn f(n:Uint) {}", "Expected @test"),
         ("@test fn f() { 42 }", "return ()"),
         ("@test fn f() { assert(1, \"a\") }", "Bool"),
-        (
-            "@test fn f() { let msg=\"x\"; assert(true, msg) }",
-            "literal",
-        ),
+        ("@test fn f() { let msg=true; assert(true, msg) }", "&Char"),
     ] {
         let r = run_tests(src, |_| None, true, Default::default());
         assert!(
@@ -83,4 +80,96 @@ fn bump(): Bool { n = n + 1; true }
         [false, true, true, false],
         "{r:?}"
     );
+}
+
+#[test]
+fn annotation_names_arguments_and_targets_are_checked_together() {
+    for (source, expected) in [
+        ("@notReal fn main() {}", "Unknown annotation @notReal"),
+        (
+            "mod inner { @notReal(1) struct Thing }",
+            "Unknown annotation @notReal",
+        ),
+        ("@test @typo fn f() {}", "Unknown annotation @typo"),
+        (
+            "fn main() { @missing let x = 1 }",
+            "Unknown annotation @missing",
+        ),
+        ("@ fn main() {}", "Expected an annotation name"),
+        ("@test() fn f() {}", "@test takes no arguments"),
+        ("@test @test fn f() {}", "Duplicate @test"),
+        ("@invalid struct Foo", "@invalid requires"),
+        ("@invalid(0) fn f() {}", "@invalid applies only to a struct"),
+        ("@test struct Bad", "@test applies only to a function"),
+    ] {
+        let report = run_tests(source, |_| None, true, Default::default());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|e| e.reason.contains(expected)),
+            "{source}: {report:?}"
+        );
+    }
+    let report = run_tests(
+        "mod cases { @invalid(Self { x: 0 }) struct Code { x: Byte } @test fn ok() { assert(sizeOf<Code>() == 1, \"wrong size\") } }",
+        |_| None,
+        true,
+        Default::default(),
+    );
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    assert_eq!(report.cases.len(), 1);
+    assert!(report.cases[0].failure.is_none(), "{report:?}");
+}
+
+#[test]
+fn runtime_messages_are_lazy_and_use_the_slice_at_the_halt() {
+    let report = run_tests(
+        r#"
+    static calls: Uint = 0
+    fn message(): &Char {
+      calls = calls + 1
+      if calls == 1 { "first" } else { "twice" }
+    }
+    @test fn success() { assert(true, message()); assert(calls == 0, "eager") }
+    @test fn failed() { assert(false, message()) }
+    @test fn sub() { let text = "xyzabc"; text[2] = 'A'; panic(text[2..4]) }
+    @test fn empty() { let empty = ""; assert(false, empty) }
+    @test fn bad() { let msg = "bad"; panic(msg) }
+    "#,
+        |_| None,
+        true,
+        Default::default(),
+    );
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    assert_eq!(report.cases.len(), 5);
+    assert!(report.cases[0].failure.is_none(), "{report:?}");
+    for (case, msg) in report.cases[1..]
+        .iter()
+        .zip(["first", "Aa", "Assertion failed", "bad"])
+    {
+        assert_eq!(
+            case.failure.as_ref().unwrap().reason,
+            format!("Panic: {msg}")
+        );
+    }
+}
+
+#[test]
+fn runtime_messages_reject_overflow_and_limit_reads() {
+    let report = run_tests(
+        r#"
+asm fn raw(address: Uint, count: Uint): &Char { ret }
+@test fn invalid() { panic(raw(0xffffffff, 2)) }
+@test fn long() { panic(raw(0, 5000)) }
+"#,
+        |_| None,
+        true,
+        Default::default(),
+    );
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    let reason = |i: usize| &report.cases[i].failure.as_ref().unwrap().reason;
+    assert_eq!(reason(0), "Panic (invalid message slice)");
+    assert!(reason(1).ends_with('…'));
+    assert_eq!(reason(1).chars().count(), "Panic: ".len() + 4097);
 }

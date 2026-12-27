@@ -14,6 +14,10 @@ Unconstrained integer literals default to `Uint`, and negative literals infer `I
 
 The unit type `()` has one value, also written `()`. It takes zero bytes and uses no argument or return registers. You can bind the result of a call returning unit with `let result = action()` and return it from a generic function. The call still executes. A function of type `(()) -> ()` takes one unit argument. A function of type `() -> ()` takes none.
 
+## Annotations
+
+Use `@name` or `@name(arguments)` before a declaration at file or module scope. Ember recognizes [`@test`](projects.md#unit-tests) on functions and [`@invalid(...)`](#reserved-representations) on structs. Unknown names are errors. File directives such as `@!repo` and return labels such as `return@foreach` have separate syntax.
+
 ## Structs, tuples and enums
 
 `struct Ready` defines a distinct zero-byte type. Struct and enum constructors infer type arguments from their fields, payloads and expected result type. Constructors use declaration names and either positional enum payloads or named fields. Named fields can appear in any order. Use shorthand like `Point { x, y }` for locals of the same name.
@@ -383,6 +387,6 @@ Allocation and release are library operations. For a library with a `mem` module
 
 Each function name in a module has one definition. A typed allocator `fn alloc<T>(count: Uint): &T` can delegate to a separately named `allocBytes`. In `let words: &Uint = alloc(4);` Ember infers `T` from the expected slice. Without that context, use `let words = alloc<Uint>(4);`.
 
-`panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message must be a string literal. The Ember debugger shows the reason and source line. Bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
+`panic()` and `panic("message")` have type `!` and stop execution without unwinding. The optional message accepts any `&Char`, including a literal, a subslice or a function result. `assert(condition, message)` evaluates the message only on failure. Keep the slice valid until the CPU halts. The debugger reads at most 4096 characters of a runtime message from RAM. The Ember debugger shows the reason and source line. Bounds errors also panic. You can define your own function named `panic` for explicit calls. Runtime checks still use the builtin. When run as standalone EmberASM, the generated HALT stops the CPU without the source diagnostic.
 
 See also [unit tests](projects.md#unit-tests) and [documentation comments](ide.md#documentation-comments).

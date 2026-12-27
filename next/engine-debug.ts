@@ -1,5 +1,5 @@
 import type { LineAddresses, Program } from '../web/assembler.js';
-import { ENTRY, sourceSpan, type Build } from '../web/compiler.js';
+import { ENTRY, faultReason, sourceSpan, type Build } from '../web/compiler.js';
 import { cpuExports } from '../web/cpu.js';
 import { stepDestination } from '../web/debugger.js';
 import { instructionStatus, loadImage, sourceFrames, staticBindings, visibleBindings } from '../web/runtime.js';
@@ -159,7 +159,7 @@ export class Execution {
     const ok = paused || (!cpu.parked() &&
       (code === 0 || (code === 1 && pc >= end) || (code === 12 && !this.build?.faults.has(pc))));
     const reason = paused ? pause
-      : code === 12 ? this.build?.faults.get(pc) ?? 'Program halted'
+      : code === 12 ? (this.build && faultReason(this.build, cpu)) ?? 'Program halted'
       : code === 1 && this.instructions === limit && pc < end ? 'Instruction limit reached.'
       : instructionStatus(code, cpu, end, this.build);
     // WFI parks with the PC already advanced to the next instruction.

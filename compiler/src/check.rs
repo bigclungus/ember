@@ -1102,43 +1102,39 @@ impl Checker<'_> {
                     && !self.a.templates.contains_key(name)
                     && !self.a.globals.contains_key(name)
                     && name != "heap";
-                if unknown && name == "assert" && left.type_args.is_empty() {
-                    if n.children.len() != 3 || self.b.nodes[z].kind != "String" {
-                        return Err(n
-                            .span
-                            .err("Use assert(condition, \"message\") with a string literal"));
+                if unknown && matches!(name, "assert" | "panic") && left.type_args.is_empty() {
+                    let assertion = name == "assert";
+                    let mut args = vec![];
+                    if assertion {
+                        if n.children.len() != 3 {
+                            return Err(n.span.err("Use assert(condition: Bool, message: &Char)"));
+                        }
+                        self.require(y, scope, "Bool")?;
+                        args.push("Bool".into());
+                    } else if n.children.len() > 2 {
+                        return Err(n.span.err("Use panic() or panic(message: &Char)"));
                     }
-                    self.require(y, scope, "Bool")?;
-                    let message = self.b.nodes[z].value.clone();
-                    self.a.panics.insert(
-                        id,
-                        if message.is_empty() {
-                            "Assertion failed".into()
+                    let message = if assertion { z } else { y };
+                    let mut reason = String::new();
+                    if message != 0 {
+                        let ty = self.b.types.slice("Char");
+                        if self.b.nodes[message].kind == "String" {
+                            // Keep literal messages in debug metadata only.
+                            reason = self.b.nodes[message].value.clone();
+                            self.a.types.insert(message, ty.clone());
                         } else {
-                            message
-                        },
-                    );
-                    let s = self.b.types.slice("Char");
-                    self.a.types.insert(z, s.clone());
+                            self.require(message, scope, &ty)?;
+                        }
+                        args.push(ty);
+                    }
+                    if assertion && reason.is_empty() {
+                        reason = "Assertion failed".into();
+                    }
+                    self.a.panics.insert(id, reason);
+                    result = if assertion { "()" } else { "!" }.into();
                     self.a
                         .types
-                        .insert(x, self.b.types.signature(vec!["Bool".into(), s], "()"));
-                    result = "()".into()
-                } else if unknown && name == "panic" && left.type_args.is_empty() {
-                    if n.children.len() > 2 || y != 0 && self.b.nodes[y].kind != "String" {
-                        return Err(n
-                            .span
-                            .err("Use panic() or panic(\"message\") with a string literal"));
-                    }
-                    self.a.panics.insert(id, self.b.nodes[y].value.clone());
-                    let mut args = vec![];
-                    if y != 0 {
-                        let s = self.b.types.slice("Char");
-                        self.a.types.insert(y, s.clone());
-                        args.push(s)
-                    }
-                    self.a.types.insert(x, self.b.types.signature(args, "!"));
-                    result = "!".into()
+                        .insert(x, self.b.types.signature(args, &result));
                 } else {
                     if unknown {
                         return Err(left.span.err(format!("Unknown function {name}")));

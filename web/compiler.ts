@@ -41,6 +41,7 @@ export interface Build {
   locations: Span[];
   program?: Program;
   faults: Map<number,string>;
+  dynamicPanics: Set<number>;
   diagnostics: Diagnostic[];
   error?: Diagnostic;
 }
@@ -63,8 +64,22 @@ export function sourceSpan(build: Build, at: Span): Span {
   return {file:row.file, line:row.line, col:at.col, start, end:Math.max(start,end)};
 }
 
+// Dynamic messages are Char slices in A:B at HALT. Use the debugger's
+// memory snapshot so a board worker and a local CPU behave the same way.
+export function faultReason(build: Build, cpu: Cpu) {
+  const fallback = build.faults.get(cpu.pc());
+  if (!fallback || !build.dynamicPanics.has(cpu.pc())) return fallback;
+  const base = cpu.register_a() >>> 0, size = cpu.register_b() >>> 0;
+  if (!size) return fallback;
+  if (!build.program || base + size > build.program.memoryBytes)
+    return fallback + ' (invalid message slice)';
+  let text = 'Panic: ';
+  for (let i = 0; i < Math.min(size, 4096); i++) text += String.fromCharCode(cpu.memory_byte(base + i));
+  return size > 4096 ? text + '…' : text;
+}
+
 export function stopReason(build: Build, cpu: Cpu) {
-  const reason = build.faults.get(cpu.pc());
+  const reason = faultReason(build, cpu);
   if (!reason) return;
   const span = build.locations[cpu.pc()];
   if (!span) return reason;
@@ -85,7 +100,7 @@ interface WireBuild {
   missing?: string;
   source:string; origins:Origin[]; included:string[]; tokens:Token[];
   ast:number|null; nodes:WireNode[]; types:Record<string,WireType>; analysis:WireAnalysis|null;
-  lines:number[]; faults:Record<string,string>;
+  lines:number[]; faults:Record<string,string>; dynamicPanics:number[];
   assembly:string|null; program:Image|null; diagnostics:{at:Span;reason:string;file:string|null}[];
 }
 
@@ -150,6 +165,7 @@ function compileInput(input: unknown[], library: string | undefined, root: strin
   return {library:library && root + library,definitions:b.definitions,packageAliases:b.packageAliases,missing:b.missing,source:b.source,origins:b.origins,included:new Set(b.included.map(workspacePath)),tokens:b.tokens,
     ast:b.ast ? nodes[b.ast] : undefined,analysis:b.analysis ? analysis(b.analysis,nodes,types) : undefined,
     assembly:b.assembly ?? undefined,lines,addresses,locations,program:image,
+    dynamicPanics:new Set(b.dynamicPanics),
     faults:new Map(Object.entries(b.faults).map(([pc,msg])=>[+pc,msg])),
     diagnostics, error:diagnostics[0]};
 }

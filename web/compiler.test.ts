@@ -628,6 +628,19 @@ test('bounds panic before accessing storage beyond the slice when storing a conv
   assert.match(stopReason(b,cpu)!,/bounds at line 3/);
 });
 
+test('runtime panic messages read the current slice and keep the call location',()=>{
+  for (const [expr, expected] of [
+    ['panic(msg[1..4])', 'Panic: bXd'],
+    ['assert(false, msg)', 'Panic: abXd'],
+    ['panic(msg[0..0])', 'Panic'],
+  ]) {
+    const b=load('fn main(){ let msg = "abcd"; msg[2] = \'X\';\n'+expr+' }');
+    for(let i=0;i<500;i++) if(cpu.step()!==1) break;
+    assert.equal(stopReason(b,cpu),expected+' at line 2');
+  }
+  assert.match(compile('@notReal fn main() {}').error!.message,/Unknown annotation @notReal/);
+});
+
 test('panic diverges, validates messages and allows a user implementation',()=>{
   const b=load(`fn fail(): ! { panic("stopped"); }
     fn main(){ fail(); }`);
@@ -635,7 +648,7 @@ test('panic diverges, validates messages and allows a user implementation',()=>{
   for(let i=0;i<100;i++) if(cpu.step()!==1) break;
   assert.equal(stopReason(b,cpu),'Panic: stopped at line 1');
   for(const args of ['123','"one","two"','true'])
-    assert.match(compile('fn main(){ panic('+args+'); }').error!.message,/string literal/);
+    assert.match(compile('fn main(){ panic('+args+'); }').error!.message,/&Char/);
   const custom=load(`asm fn panic(): ! {
     mov a, 777
     halt

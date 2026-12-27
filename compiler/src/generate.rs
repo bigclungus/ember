@@ -1197,14 +1197,23 @@ impl Generator<'_> {
             }
             "Call" => {
                 if let Some(reason) = self.a.panics.get(&id).cloned() {
-                    if n.children.len() == 3 {
+                    let ok = if n.children.len() == 3 {
                         self.visit(y)?;
                         let ok = self.label();
                         emit!(self, id, "cmp a, 0", format!("jne {ok}"));
-                        self.panic(id, &reason);
-                        self.emit(id, format!("{ok}:"))
+                        Some(ok)
                     } else {
-                        self.panic(id, &reason)
+                        None
+                    };
+                    let message = if ok.is_some() { z } else { y };
+                    if message != 0 && self.b.nodes[message].kind != "String" {
+                        // Leave the slice in A:B for the debugger at the HALT.
+                        self.visit(message)?;
+                        self.b.dynamic_panics.insert(self.pc);
+                    }
+                    self.panic(id, &reason);
+                    if let Some(ok) = ok {
+                        self.emit(id, format!("{ok}:"))
                     }
                 } else {
                     let frame = &self.plan.frames[self.context];

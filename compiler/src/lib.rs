@@ -4,6 +4,7 @@ use ember_asm::Program;
 use ember_cpu::STACK_TOP;
 use indexmap::{IndexMap as Map, IndexSet as Set};
 use serde::Serialize;
+mod annotations;
 mod check;
 mod generate;
 mod inline;
@@ -178,6 +179,7 @@ pub struct Build {
     pub assembly: Option<String>,
     pub lines: Vec<Id>,
     pub faults: Map<u32, String>,
+    pub dynamic_panics: Set<u32>,
     pub program: Option<Program>,
     /// First diagnostic, retained for single-error clients.
     pub error: Option<Diagnostic>,
@@ -187,6 +189,34 @@ pub struct Build {
 const MAX_ERRORS: usize = 32;
 
 impl Build {
+    /// At a dynamic panic HALT the message is a Char slice in A:B.
+    /// Read only bounded RAM, even for a forged or stale slice.
+    pub fn fault_reason(&self, cpu: &ember_cpu::Cpu) -> Option<String> {
+        let fallback = self.faults.get(&cpu.pc)?;
+        if !self.dynamic_panics.contains(&cpu.pc) || cpu.b == 0 {
+            return Some(fallback.clone());
+        }
+        let invalid = || format!("{fallback} (invalid message slice)");
+        if cpu
+            .a
+            .checked_add(cpu.b)
+            .is_none_or(|end| end > cpu.memory.top())
+        {
+            return Some(invalid());
+        }
+        let mut text = String::from("Panic: ");
+        for i in 0..cpu.b.min(4096) {
+            let Ok(byte) = cpu.memory.read_byte(cpu.a + i) else {
+                return Some(invalid());
+            };
+            text.push(char::from(byte as u8));
+        }
+        if cpu.b > 4096 {
+            text.push('…');
+        }
+        Some(text)
+    }
+
     // A plain let is its own binding. A destructuring let has an initializer
     // followed by a tree of names and ignored positions.
     fn let_bindings(&self, id: Id) -> Vec<Id> {

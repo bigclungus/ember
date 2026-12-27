@@ -41,6 +41,9 @@ test('nested Ember entries compile, expose definitions and locate source errors'
 });
 
 test('runtime panics and failed tests reach the workspace source', async () => {
+  const dynamic = await send('run', 'main.mbr', {'main.mbr': 'fn main() { let text = "a message"; assert(false, text[2..]) }'});
+  assert.equal(dynamic.ok, false);
+  assert.match(dynamic.output, /Panic: message/);
   const panic = await send('run', 'main.mbr', {'main.mbr': 'fn main() {\n assert(false, "too high")\n}'});
   assert.equal(panic.ok, false);
   assert.equal(panic.diagnostics?.[0].line, 2);

@@ -431,3 +431,18 @@ fn main() { loop {} }"#;
     assert_eq!(flags[1].value, "Some");
     assert_eq!(flags[1].children(&frame, 0)[0].value, "true");
 }
+
+#[test]
+fn runtime_assertion_includes_slice_and_location() {
+    let engine = Engine::new();
+    let src = r#"fn main() {
+  let text = "wrong answer"
+  assert(false, text[6..])
+}"#;
+    let output = build(&engine, &[("main.mbr", src)], Some(Step::Run));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let frame = paused(&engine);
+    assert!(frame.finished);
+    assert!(frame.status.contains("main.mbr:3:"), "{}", frame.status);
+    assert!(frame.status.ends_with("Panic: answer"), "{}", frame.status);
+}
