@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   group: ide-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # Finish the current build so it can save the dependency cache. GitHub
+  # retains only the newest pending run on this ref.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -72,7 +74,8 @@ jobs:
           key: ${{ matrix.platform }}
           cache-bin: false
           cache-targets: true
-          cache-on-failure: true
+          # Cache keys are immutable. Never save a partial target directory.
+          cache-on-failure: false
       - name: Report restored compiler cache
         shell: bash
         run: |
