@@ -66,7 +66,9 @@
           <input type="file" multiple hidden id="upload" accept=".asm,.emberasm,.s,.ember,.mbr,.ts,.toml,.lock,.json" />
         </div>
         <div id="workspace">
-          <i class="codicon codicon-chevron-down"></i><strong id="project">Workspace</strong>
+          <button id="local-workspaces" title="Switch local workspace" aria-haspopup="dialog">
+            <i class="codicon codicon-chevron-down" aria-hidden="true"></i><strong id="project">Workspace</strong>
+          </button>
           <button id="download-zip" data-icon="file-zip" title="Download workspace as ZIP" disabled>ZIP</button>
         </div>
         <div id="files"></div>
@@ -374,11 +376,30 @@
         <div id="room-status" role="status"></div>
         <div id="peer-list"></div>
         <p id="room-detail"></p>
+        <button id="room-fork" class="accent" data-icon="repo-forked" hidden>Fork to my workspace</button>
         <div class="room-actions">
           <button id="room-export" data-icon="file-zip">Download ZIP</button>
           <button id="room-stop">Leave</button>
         </div>
       </div>
+    </dialog>
+    <dialog id="fork-dialog" aria-labelledby="fork-title">
+      <form id="fork-form">
+        <h2 id="fork-title">Fork workspace</h2>
+        <p>This saves the current files in this browser and leaves the shared session. Your other workspaces stay as they are.</p>
+        <label for="fork-name">Workspace name</label>
+        <input id="fork-name" required maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <p id="fork-error" role="alert"></p>
+        <div class="room-actions">
+          <button type="button" id="fork-cancel">Cancel</button>
+          <button type="submit" id="fork-confirm" class="accent">Create and open fork</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="workspace-picker" aria-labelledby="workspace-heading">
+      <form method="dialog"><h2 id="workspace-heading">Local workspaces</h2>
+        <button data-icon="close" aria-label="Close workspaces"></button></form>
+      <div id="workspace-options"></div>
     </dialog>
     <dialog id="picker">
       <input aria-label="Find" id="query" autocomplete="off" />

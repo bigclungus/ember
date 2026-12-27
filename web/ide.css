@@ -259,6 +259,19 @@ details[open] > summary:before {
   padding-right: 4px;
   cursor: default;
 }
+#local-workspaces {
+  flex: 1;
+  min-width: 0;
+  height: inherit;
+  justify-content: flex-start;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  gap: 5px;
+  margin-left: -6px;
+  padding: 0 4px;
+}
 #download-zip {
   margin-left: auto;
   flex: none;
@@ -2221,25 +2234,33 @@ nav #share.live { color: var(--ok); background: #1b3335; border-color: #35605a; 
   text-align: center;
 }
 @media (max-width: 1440px) { #share-badges { display: none; } }
-#sharing {
+:is(#sharing, #fork-dialog, #workspace-picker) {
   width: min(414px, 94vw);
   max-height: min(90dvh, calc(var(--visible-height,100dvh) - 16px));
   background: var(--panel);
   padding: 14px 18px 18px;
 }
-#sharing form, .room-actions, #room-link, #sharing .peer-row {
+#sharing form, #workspace-picker form, .room-actions, #room-link, #sharing .peer-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-#sharing h2 { font: 600 16px system-ui; letter-spacing: normal; text-transform: none; color: var(--fg); }
-#sharing label, #sharing p { color: var(--dim); font: 13px/1.5 system-ui; }
-#sharing label { display: block; margin: 12px 0 4px; }
-#sharing input { min-width: 0; width: 100%; padding: 9px; }
-#sharing button { min-height: 34px; }
+:is(#sharing, #fork-dialog, #workspace-picker) h2 { font: 600 16px system-ui; letter-spacing: normal; text-transform: none; color: var(--fg); }
+:is(#sharing, #fork-dialog) :is(label, p) { color: var(--dim); font: 13px/1.5 system-ui; }
+:is(#sharing, #fork-dialog) label { display: block; margin: 12px 0 4px; }
+:is(#sharing, #fork-dialog) input { min-width: 0; width: 100%; padding: 9px; }
+:is(#sharing, #fork-dialog, #workspace-picker) button { min-height: 34px; }
 #sharing .accent { padding-inline: 14px; }
-#room-start { width: 100%; }
+#room-start, #room-fork { width: 100%; }
+#room-fork { margin-bottom: 8px; }
+#fork-dialog { padding-top: 20px; }
+#fork-dialog #fork-error { color: #ffacab; }
+#workspace-options { margin-top: 10px; }
+#workspace-options button { padding-inline: 8px; }
+#workspace-options .current { color: var(--ok); }
+#workspace-options small { flex: none; }
+#workspace-options .item { min-height: 40px; }
 #room-link { margin-block: 12px; }
 #room-status { margin: 16px 0 8px; color: var(--ok); }
 #room-stop { color: #ffacab; }
@@ -2290,8 +2311,8 @@ nav #share.live { color: var(--ok); background: #1b3335; border-color: #35605a; 
 }
 @media (max-width: 700px) {
   nav #share { padding-inline: 6px; gap: 3px; border-color: transparent; min-height: 38px; }
-  #sharing input { font-size: 16px; }
-  #sharing button { min-height: 42px; }
+  :is(#sharing, #fork-dialog) input { font-size: 16px; }
+  :is(#sharing, #fork-dialog, #workspace-picker) button { min-height: 42px; }
 }
 @media (max-width: 380px) {
   body:has(#share.live) .brand { display: none; }

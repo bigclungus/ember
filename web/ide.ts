@@ -12,7 +12,10 @@ import {
   primaryEntry,
   availablePath,
   playgroundFiles,
-  storageKey,
+  projectKey,
+  localWorkspaces,
+  defaultWorkspace,
+  createFork,
   isAsm,
   isConfig,
   manifestTemplate,
@@ -140,6 +143,8 @@ const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
 const invite = /^#share=([0-9a-f]{64})$/.exec(location.hash)?.[1] ?? '';
 const guest = !!invite;
+let localId = /^#local=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? '';
+let localName = defaultWorkspace;
 let sharing = guest, boardConflict = false;
 let renaming: [string,string] | undefined;
 let folder: FileSystemDirectoryHandle | undefined;
@@ -230,20 +235,27 @@ function modelFor(path: string, text: string) {
 function workspaceFiles(): [string, string][] {
   return [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]);
 }
-function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<string,string>) {
-  if (guest) return;
-  if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
-  const project: Project = {
+function projectSnapshot(sources: [string, string][]): Project {
+  return {
     version: 2,
     entry,
-    files: workspaceFiles(),
+    files: sources,
     active: writable(active) ? active : entry,
     tabs: tabs.filter(writable),
     breakpoints: [...bp].filter(([p]) => writable(p)),
   };
+}
+function saveBrowserProject(project: Project) {
+  if (localId) project.name = localName;
+  localStorage.setItem(projectKey(localId), JSON.stringify(project));
+}
+function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<string,string>) {
+  if (guest) return;
+  if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
+  const project = projectSnapshot(workspaceFiles());
   if (generated) project.files.push(...generated);
   if (hardware !== undefined) project.files.push([boardPath, hardware]);
-  localStorage.setItem(storageKey, JSON.stringify(project));
+  saveBrowserProject(project);
 }
 
 function persist() {
@@ -552,7 +564,7 @@ function installStdlib() {
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   if (savingBoard) throw Error('Wait for board.toml to finish saving.');
   // Invalid board documents open in Source with no active hardware.
-  const config = projectBoard(project, dir || storageBlocked ? undefined : localStorage);
+  const config = projectBoard(project, dir || guest || storageBlocked ? undefined : localStorage);
   invalidate();
   const created = config.board ? expandDevices(config.board, project.files.map(([path]) => path)) : new Map<string,string>();
   activateBoard(config.board);
@@ -600,7 +612,8 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
     project.entry && files.has(project.entry) ? project.entry : primary();
   installStdlib();
   tabs = project.tabs.filter((p) => files.has(p));
-  $('project').textContent = guest ? 'Shared workspace' : dir?.name ?? 'Browser workspace';
+  $('project').textContent = guest ? 'Shared workspace' : dir?.name ?? localName;
+  btn('local-workspaces').title = guest ? 'Shared workspace options' : 'Switch local workspace';
   $('browser').hidden = !dir;
   $('recover').hidden = guest || !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
@@ -620,10 +633,17 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
 function restore() {
   let project: Project;
   try {
-    project = browserProject(localStorage);
+    project = browserProject(localStorage, localId);
+    localName = localId && project.name ? project.name : defaultWorkspace;
     storageBlocked = false;
-  } catch {
+  } catch (e) {
     storageBlocked = true;
+    if (localId) {
+      localName = 'Unavailable fork';
+      workspace({version:2, files:[], tabs:[], breakpoints:[], active:''});
+      error(e);
+      return;
+    }
     project = browserProject({ getItem: () => null, setItem: () => {} });
   }
   try {
@@ -847,12 +867,15 @@ on('delete', () => {
   show(entry || [...files.keys()].find(writable)!);
   check();
 });
-on('download-zip', () => {
-  if (savingBoard) return notify('Saving board.toml…');
+function workspaceSnapshot() {
+  if (savingBoard) throw Error('Wait for board.toml to finish saving.');
   const snapshot = new Map(workspaceFiles());
   if (boardDirty) hardwareTab.addDraft(snapshot);
   else if (boardFile !== undefined) snapshot.set(boardPath, boardFile);
-  const zip = workspaceZip(snapshot);
+  return snapshot;
+}
+on('download-zip', () => {
+  const zip = workspaceZip(workspaceSnapshot());
   const link = element('a');
   link.href = URL.createObjectURL(new Blob([zip.slice()], { type: 'application/zip' }));
   link.download = (folder?.name ?? 'ember-workspace') + '.zip';
@@ -915,26 +938,51 @@ input('upload').onchange = async () => {
     error(e);
   }
 };
+on('local-workspaces', () => {
+  if (sharing) return btn('share').click();
+  const list = $('workspace-options');
+  list.replaceChildren();
+  for (const {id, name} of localWorkspaces(localStorage)) {
+    const current = id === localId && !folder && !storageBlocked;
+    const item = row(id ? 'repo-forked' : 'browser', name, () => {
+      dialog('workspace-picker').close();
+      if (saving || savingBoard) return notify('Wait for saving to finish.');
+      if (!current) {
+        if (!safeToLeave()) return;
+        try {
+          const next = browserProject(localStorage, id);
+          if (id && !next.name) throw Error('This local fork is unavailable.');
+          history.replaceState(null, '', location.pathname + location.search + (id ? '#local=' + id : ''));
+          localId = id;
+          restore();
+        } catch (e) { error(e); }
+      }
+    }, current ? 'Current' : '');
+    item.classList.toggle('current', current);
+    list.append(item);
+  }
+  dialog('workspace-picker').showModal();
+});
 const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
 function startEmpty() {
   if (savingBoard) return notify('Saving board.toml…');
   if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
   const empty: Project = { version: 2, files: [], tabs: [], active: '', entry: '', breakpoints: [] };
   // Commit first. If storage is unavailable, keep the open workspace intact.
-  localStorage.setItem(storageKey, JSON.stringify(empty));
+  saveBrowserProject(empty);
   storageBlocked = false;
   workspace(empty);
 }
 on('new-workspace', () => {
   const count = folder
-    ? browserProject(localStorage).files.length
+    ? browserProject(localStorage, localId).files.length
     : [...files.keys()].filter(writable).length + Number(boardFile !== undefined);
   const warning = folder
     ? 'This closes the local folder' + (dirty.size ? ' and discards unsaved edits' : '') +
       '. Files on disk stay untouched.\n\n'
     : '';
   const message = 'Start an empty workspace? This clears ' + count + (count === 1 ? ' file' : ' files') +
-    ' from the browser workspace and resets its chat. This cannot be undone.';
+    ' from ' + (localId ? '“' + localName + '”' : 'the browser workspace') + ' and resets its chat. This cannot be undone.';
   if (confirm(warning + message)) startEmpty();
 });
 for (const id of ['new', 'import', 'folder']) on('empty-' + id, () => btn(id).click());
@@ -957,7 +1005,7 @@ on('save', async () => {
   }
   if (!folder) {
     persist();
-    if (!storeFailed) notify(guest ? 'Live workspace. Use ZIP to keep a copy.' : 'Saved in browser');
+    if (!storeFailed) notify(guest ? 'Open Share to fork this workspace or download a ZIP.' : 'Saved in browser');
     return;
   }
   const path = active,
@@ -2340,6 +2388,20 @@ function receiveWorkspace(shared: SharedProject, initial: boolean, renames: Map<
 const room = collaboration({
   editor, notify,
   lineHeight: () => editor.getOption(m.editor.EditorOption.lineHeight),
+  forkName: () => {
+    const names = new Set(localWorkspaces(localStorage).map(w => w.name.toLowerCase()));
+    let name = 'Local copy';
+    for (let n = 2; names.has(name.toLowerCase()); n++) name = 'Local copy ' + n;
+    return name;
+  },
+  fork: name => {
+    if (!guest) throw Error('Only guests can fork this session.');
+    const project = projectSnapshot([...workspaceSnapshot()]);
+    const id = createFork(localStorage, name, project);
+    history.replaceState(null, '', location.pathname + location.search + '#local=' + id);
+    // The draft and any new peripheral files are now in the fork.
+    boardDirty = false;
+  },
   selected: () => boardSelected ? boardPath : writable(active) ? active : '',
   allowed: p => p.startsWith('/') && supported(p) && !/[\\\0]/.test(p) &&
     p.slice(1).split('/').every(s => !!s && s !== '.' && s !== '..'),
@@ -2361,8 +2423,8 @@ const room = collaboration({
   },
 },invite);
 window.addEventListener('hashchange', () => {
-  if (/^#share=[0-9a-f]{64}$/.test(location.hash) && location.hash !== '#share=' + invite)
-    location.reload();
+  if (/^#share=[0-9a-f]{64}$/.test(location.hash) || /^#local=[0-9a-f]{32}$/.test(location.hash) ||
+      (!location.hash && (guest || localId))) location.reload();
 });
 if (guest) workspace({version:2, files:[], active:'', tabs:[], breakpoints:[]});
 else restore();

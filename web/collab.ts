@@ -14,6 +14,8 @@ interface Host {
   lineHeight(): number;
   selected(): string;
   snapshot(): SharedProject;
+  forkName(): string;
+  fork(name: string): void;
   receive(project: SharedProject, initial: boolean, renames: Map<string,string>): void;
   allowed(path: string): boolean;
   jump(path: string, offset: number): void;
@@ -296,7 +298,7 @@ export function collaboration(host: Host, invite: string) {
       label.textContent = this.ended ? 'Ended' : this.online && this.ready ? String(count) : '…';
       $('share').classList.toggle('live', !this.ended);
       $('share').title = this.ended ? 'Session ended' : 'Shared workspace · ' + count + ' online';
-      $('room-status').textContent = this.ended ? (this.ready ? 'Sharing ended. Download a ZIP to keep your copy.' : 'This link is no longer active.')
+      $('room-status').textContent = this.ended ? (this.ready ? 'Sharing ended. You can still fork this copy.' : 'This link is no longer active.')
         : this.status || (!this.ready ? 'Receiving workspace…' : !this.peers.size ? 'Waiting for someone to join' : count + ' online');
       $('peer-list').replaceChildren();
       badges.replaceChildren();
@@ -326,8 +328,9 @@ export function collaboration(host: Host, invite: string) {
       $('room-link').hidden = !this.online || !this.ready || this.ended;
       $('room-stop').textContent = this.owner ? 'Stop sharing' : this.ready ? 'Leave workspace' : 'Back to my workspace';
       $('room-export').hidden = !this.ready;
+      $('room-fork').hidden = this.owner || !this.ready;
       $('room-detail').textContent = this.owner ? 'Anyone with the link can edit. Keep a tab connected. Stop sharing revokes this link.'
-        : 'You are in a separate live workspace. Your browser files are untouched. Use ZIP to keep a copy.';
+        : 'Your browser files are untouched. Fork to keep an independent copy in this browser.';
     }
     dispose() {
       this.net.close(this.owner);
@@ -368,10 +371,42 @@ export function collaboration(host: Host, invite: string) {
     }
   };
   $('room-export').onclick = () => button('download-zip').click();
+  const forkDialog = $('fork-dialog') as HTMLDialogElement;
+  const forkName = field('fork-name');
+  const forkError = $('fork-error');
+  function forkFailure(error: unknown) {
+    forkError.textContent = error instanceof DOMException
+      ? 'Could not save in this browser. Check storage space and permissions, or go back and download a ZIP.'
+      : error instanceof Error ? error.message : String(error);
+  }
+  $('room-fork').onclick = () => {
+    if (!session?.ready || session.owner) return;
+    forkError.textContent = '';
+    forkName.value = '';
+    try { forkName.value = host.forkName(); }
+    catch (e) { forkFailure(e); }
+    forkDialog.showModal();
+    forkName.select();
+  };
+  $('fork-cancel').onclick = () => forkDialog.close();
+  $('fork-form').onsubmit = event => {
+    event.preventDefault();
+    if (!session?.ready || session.owner) return;
+    try {
+      host.fork(forkName.value);
+    } catch (e) {
+      forkFailure(e);
+      return;
+    }
+    // Leave only after the full snapshot has been committed. Never end the host's room.
+    session.dispose();
+    session = undefined;
+    location.reload();
+  };
   $('room-stop').onclick = () => {
     if (!session) return;
     const owner = session.owner;
-    if (!owner && session.ready && !confirm('Leave this live workspace? Download a ZIP first if you want a local copy.')) return;
+    if (!owner && session.ready && !confirm('Leave this workspace? Fork it or download a ZIP first to keep a copy.')) return;
     session.dispose();
     session = undefined;
     host.lock(false);

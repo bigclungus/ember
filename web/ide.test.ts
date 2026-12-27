@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { browserProject, storageKey, saveLocal, availablePath, playgroundFiles, readFolder, projectBoard } from './ide-files.js';
+import { browserProject, createFork, localWorkspaces, projectKey, storageKey, saveLocal, availablePath, playgroundFiles, readFolder, projectBoard } from './ide-files.js';
 import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
 import { starterCpu } from './test-machine.js';
@@ -10,12 +10,58 @@ import { selectBoard, starter, boardPath, boardText, parseBoard, legacyBoardKey 
 function storage() {
   const map = new Map<string, string>();
   return {
+    get length() { return map.size; },
+    key: (index: number) => [...map.keys()][index] ?? null,
     getItem: (k: string) => map.get(k) ?? null,
     setItem: (k: string, v: string) => {
       map.set(k, v);
     },
   };
 }
+
+test('guest forks preserve the original browser project and use independent named snapshots', () => {
+  const s = storage();
+  const original = JSON.stringify(browserProject(s));
+  s.setItem(storageKey, original);
+  const shared = browserProject(s);
+  shared.entry = '/lib/main.mbr';
+  shared.files = [[shared.entry, 'fn main() {}'], ['/lib/ember.lock', ''], ['/dev.ts', '// device'],
+    [boardPath, '# draft\ninvalid = [']];
+  shared.active = '/dev.ts';
+  shared.tabs = [shared.entry, '/dev.ts'];
+  shared.breakpoints = [[shared.entry, [1]]];
+  const a = createFork(s, ' First ', shared);
+  shared.files[0][1] = 'fn main() { let a = 1; }';
+  const b = createFork(s, 'Second', shared);
+
+  assert.notEqual(a,b);
+  assert.equal(s.getItem(storageKey), original);
+  assert.deepEqual(localWorkspaces(s).map(w => w.name), ['Browser workspace', 'First', 'Second']);
+  assert.equal(browserProject(s,a).files[0][1], 'fn main() {}');
+  assert.deepEqual(browserProject(s,b), {...shared, name:'Second', version:2});
+  assert.equal(projectBoard(browserProject(s,a)).text, '# draft\ninvalid = [');
+  assert.throws(() => createFork(s,' FIRST ', shared), /in use/);
+  assert.throws(() => createFork(s,'browser workspace', shared), /in use/);
+  assert.throws(() => createFork(s,' ', shared), /Enter/);
+  assert.equal(s.length,3);
+});
+
+test('no automatic replacement of missing, corrupt or unsavable local workspaces', () => {
+  const s = storage();
+  const project = browserProject(s);
+  const original = JSON.stringify(project);
+  s.setItem(storageKey, original);
+  const missing = '1'.repeat(32), corrupt = '2'.repeat(32);
+  s.setItem(projectKey(corrupt),'broken');
+  assert.throws(() => browserProject(s,missing), /not saved/);
+  assert.throws(() => browserProject(s,corrupt));
+  assert.equal(localWorkspaces(s).length,1);
+  s.setItem = () => { throw new DOMException('No space','QuotaExceededError'); };
+  assert.throws(() => createFork(s, 'Local copy', project), { name:'QuotaExceededError' });
+  assert.equal(s.getItem(storageKey),original);
+  assert.equal(s.getItem(projectKey(corrupt)),'broken');
+  assert.equal(s.length,2);
+});
 
 test('IDE starter runs factorial, GPIO and display on the starter board', async t => {
   Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{setItem(){}, removeItem(){}}});

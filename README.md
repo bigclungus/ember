@@ -34,7 +34,9 @@ Choose **Share → Start sharing → Copy link**. Anyone with the link can edit 
 
 Up to eight people can join. Change your display name in Share. Select a person to jump to their file and cursor. Colored carets and highlights show other people's positions and selections. Undo and redo target your own typing. Apply or save Hardware to publish the board and any new peripherals together. Draft board forms, debugger state, breakpoints and AI chat are local. Review shared TypeScript before running it.
 
-Keep at least one participant connected. **Stop sharing** revokes the link. Closing the host tab leaves the session available to remaining participants. Use **ZIP** to keep a copy before leaving. The server holds temporary signaling messages and encrypted relay packets in memory. It does not store workspace history. The invitation key stays in the URL fragment and client tabs. Direct WebRTC connections use Cloudflare STUN and may reveal network addresses to peers. If a direct connection fails, encrypted updates travel through the same app's HTTP relay.
+Keep at least one participant connected. **Stop sharing** revokes the link. Closing the host tab leaves the session available to remaining participants. Guests can choose **Share → Fork to my workspace** and name their copy. This saves the current files and hardware draft in this browser and leaves the session. Later edits are independent. The fork action remains available after sharing ends until the guest closes the tab. Click the workspace name in Explorer to switch between the original browser workspace and saved forks. Download a ZIP for a portable copy.
+
+The server holds temporary signaling messages and encrypted relay packets in memory. It does not store workspace history. The invitation key stays in the URL fragment and client tabs. Direct WebRTC connections use Cloudflare STUN and may reveal network addresses to peers. If a direct connection fails, encrypted updates travel through the same app's HTTP relay.
 
 ### Live assembly
 

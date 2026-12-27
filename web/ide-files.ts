@@ -28,6 +28,7 @@ export function writeLock(commits: Map<string, string>) {
 export const storageKey = 'ember.ide.project.v1';
 export type Project = {
   version?: 2;
+  name?: string;
   entry?: string;
   files: [string, string][];
   active: string;
@@ -99,8 +100,46 @@ export function availablePath(files: { has(path: string): boolean }, path: strin
   return stem + '-' + i + path.slice(stem.length);
 }
 
-export function browserProject(storage: BrowserStorage): Project {
-  const raw = storage.getItem(storageKey);
+// A fork gets its own storage slot. The default workspace and other open tabs
+// keep writing to their original keys, even after a guest leaves a live room.
+const forkPrefix = storageKey + '.fork.';
+export const defaultWorkspace = 'Browser workspace';
+export const projectKey = (id: string) => id ? forkPrefix + id : storageKey;
+type ForkStorage = BrowserStorage & Pick<Storage, 'key' | 'length'>;
+
+export function localWorkspaces(storage: ForkStorage) {
+  const forks: { id: string; name: string }[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key?.startsWith(forkPrefix)) continue;
+    const id = key.slice(forkPrefix.length);
+    if (!/^[a-f0-9]{32}$/.test(id)) continue;
+    try {
+      const { name } = browserProject(storage, id);
+      if (typeof name === 'string' && name) forks.push({ id, name });
+    } catch {
+      // A corrupt entry must not prevent access to the other workspaces.
+    }
+  }
+  return [{ id: '', name: defaultWorkspace }, ...forks.sort((a,b) => a.name.localeCompare(b.name))];
+}
+
+export function createFork(storage: ForkStorage, title: string, project: Project) {
+  const name = title.trim();
+  if (!name || name.length > 64) throw Error('Enter a workspace name of up to 64 characters.');
+  if (localWorkspaces(storage).some(w => w.name.toLowerCase() === name.toLowerCase()))
+    throw Error('That name is already in use. Choose another name.');
+  const id = crypto.randomUUID().replaceAll('-', '');
+  const key = projectKey(id);
+  if (storage.getItem(key) !== null) throw Error('Please try creating the fork again.');
+  // One atomic write. No room state changes until this succeeds.
+  storage.setItem(key, JSON.stringify({ ...project, version: 2, name }));
+  return id;
+}
+
+export function browserProject(storage: BrowserStorage, id = ''): Project {
+  const raw = storage.getItem(projectKey(id));
+  if (!raw && id) throw Error('This fork is not saved in this browser. Choose a workspace in Explorer.');
   if (raw) {
     const project: Project = JSON.parse(raw);
     if (
