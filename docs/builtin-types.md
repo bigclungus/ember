@@ -1,4 +1,4 @@
-> Historical design note. See the [Ember language reference](../README.md#functions-and-values) for the implemented behavior.
+> Historical design note. See the [Ember language reference](language.md#functions-and-values) for the implemented behavior.
 
 # Builtin types for Ember
 

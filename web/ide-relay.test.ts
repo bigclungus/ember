@@ -42,6 +42,10 @@ test('RelayPool streaming reconstructs fragmented tools, outputs only visible co
 });
 test('Packaged reference, worker and language metadata belong to this build', async () => {
   const parts = JSON.parse(await readFile('dist/ide-reference.json', 'utf8'));
+  for (const title of ['Functions and values', 'Project dependencies', 'Accessing a static from EmberASM',
+    'Instructions', 'EmberCPU encoding', 'Keyboard driver', 'Live collaboration']) {
+    assert.ok(parts.some((part: string) => part.startsWith(title + '\n')), title);
+  }
   assert.match(searchDocs(parts, 'slice pointer', 6000), /slice/i);
   assert.match(searchDocs(parts, '@conf:noStack', 6000), /@conf:noStack/);
   assert.ok(metadata.ops.includes('MOV') && metadata.keywords.includes('fn'));

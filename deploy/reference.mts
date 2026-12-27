@@ -4,7 +4,11 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 // Ship the public manual and the IDE language and assembly guides.
 // Include both the language and the instruction set in every release.
 const html = readFileSync('web/reference.html', 'utf8');
-const manual = readFileSync('README.md', 'utf8').split('## Building the browser app')[0];
+// Keep historical proposals, build instructions and future plans out of chat.
+const guides = [
+  'language', 'optional-semicolons', 'projects', 'interop',
+  'assembly', 'cpu', 'hardware', 'ide',
+];
 const parts: string[] = [];
 function add(title: string, body: string) {
   let part = title;
@@ -17,9 +21,12 @@ function add(title: string, body: string) {
   }
   if (part.trim() !== title) parts.push(part.trim());
 }
-for (const section of manual.split(/^#{2,3} /m)) {
-  const [title, ...rest] = section.split('\n');
-  if (title !== 'Planned work') add(title, rest.join('\n'));
+for (const guide of guides) {
+  const manual = readFileSync(`docs/${guide}.md`, 'utf8');
+  for (const section of manual.split(/^#{1,3} /m)) {
+    const [title, ...rest] = section.split('\n');
+    if (title) add(title, rest.join('\n'));
+  }
 }
 function excerpt(start: string, end?: string) {
   const i = html.indexOf(start),

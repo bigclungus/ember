@@ -1,6 +1,6 @@
 # EmberASM and I/O implementation notes
 
-See the [EmberASM reference](../README.md#instructions) for current syntax and device behavior.
+See the [EmberASM reference](assembly.md#instructions) and [board guide](hardware.md) for current syntax and device behavior.
 
 The Rust assembler expands case-insensitive `%name` references outside quoted literals. It lays out strings and multi-register directives before resolving forward references. A label after a list of pushes points past the entire list.
 

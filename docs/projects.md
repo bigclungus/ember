@@ -1,0 +1,132 @@
+# Ember projects and the compiler CLI
+
+[Compile](#compile-from-a-terminal) · [Modules](#modules) · [Dependencies](#project-dependencies) · [GitHub libraries](#github-libraries) · [Tests](#unit-tests)
+
+## Compile from a terminal
+
+Install the native compiler from this checkout with stable Rust and Cargo.
+
+```sh
+cargo install --locked --path compiler
+emberc ~/dev/main.ember
+emberc --check ~/dev/main.ember
+emberc --emit asm -o - ~/dev/main.ember
+emberc --emit json -o build.json ~/dev/main.ember
+```
+
+For local development you can also run `cargo run --locked -p ember-compiler --bin emberc -- main.ember`. Local builds need only Rust. Fetching public GitHub dependencies also uses curl. The default output is a little-endian program image next to the source, such as `~/dev/main.bin`. This raw image contains code and data. Use JSON to retain stack configuration, symbols, debug mappings and the compiler stages. Use `--check` to validate without writing a program image. Add `--locked` to prevent lockfile changes. Compilation errors include the filename, line and column and return a nonzero exit status.
+
+The entry file is the virtual `/main`. With the example above, `@!include(/lib/math.mbr)` reads `~/dev/lib/math.mbr`, even inside another included file. Include paths are exact and project-relative. Symlinks that resolve outside the project are rejected. See the [compiler architecture](compiler-architecture.md).
+
+## Compiler errors
+
+The editor and `emberc` report up to 32 distinct errors per build. Click an error to open its file and select the source. The compiler can continue through independent imports, qualified paths, declarations, statements and function bodies. A failed stage stops later stages, so fixing syntax may reveal type errors. Some failures, including missing files and invalid tokens, still stop immediately.
+
+A failed build produces no runnable program. The command line prints file, line and column for each error and leaves existing output files untouched. The compiler API exposes the list as `diagnostics` and keeps the first entry in `error`.
+
+## Modules
+
+Applications start in `main.mbr` or `main.ember` and need a root `fn main()`. The browser shows the entry as `/main.mbr` and keeps its internal project key `/main`. Files with either extension can be mixed in a project. All items are visible through their paths.
+
+```ember
+// /main.mbr
+mod moduleA {
+    mod module1;
+    struct SomeType { n: Uint }
+}
+use moduleA::{module1::SomeType1, SomeType};
+
+fn main() {
+    let a = SomeType { n: 20 };
+    let b = SomeType1 { n: 22 };
+    let answer = moduleA::module1::add(a, b);
+}
+```
+
+```ember
+// /moduleA/module1.mbr
+use super::SomeType;
+struct SomeType1 { n: Uint }
+fn add(a: SomeType, b: SomeType1): Uint { a.n + b.n }
+```
+
+- `mod name { ... }` defines an inline module. `mod name;` loads exactly one of `name.mbr`, `name.ember`, `name/mod.mbr` or `name/mod.ember`. Children live under the parent module's directory for either layout. If more than one file matches, the diagnostic lists the conflicting paths.
+- Declarations are public by default. Use `moduleA::SomeType` directly or add `use moduleA::SomeType;` at module scope. This makes `SomeType` available locally. Local variables can shadow imported values.
+- Use `export` to expose a name to other modules. In `string`, `export ::mem::copySlice;` lets callers use `string::copySlice` and leaves the local scope unchanged. To use the function locally and expose it, write `use ::mem::copySlice;` followed by `export copySlice;`.
+- Both directives support nested groups, `as` aliases and `*`. For example, `export allocator::{alloc, free};` forwards two functions. Wildcards select the target module's declarations and explicit exports. Conflicting names in either set are errors.
+- Paths start in the current module. Use `self::` for the current module, `super::` for its parent and a leading `::` for the current application or library root. For example, `use ::mem::alloc;` and `::mem::alloc(4)` both start at that root.
+- Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point.
+- Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, select the library file as the entry to check it on its own. Run and Debug are available when building an application.
+- In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. For CLI GitHub access place `ember.toml` next to the entry file.
+
+## Project dependencies
+
+Put `ember.toml` beside the entry file (`main.mbr`, `lib.ember`, etc.). In the IDE choose **Dependencies → Create ember.toml** for a template. When opening a parent folder, select the entry for the project you want to build.
+
+```toml
+[dependencies]
+std = { git = "https://github.com/Centronias/ember-std", rev = "master" }
+drivers = { path = "./drivers" }
+```
+
+Use `use std::mem::alloc;` or `drivers::keyboard::read()` directly in the source. A path points to a directory containing `lib.mbr` or `lib.ember` under the manifest directory. Absolute paths and parent traversal are rejected. Each library can have its own manifest. Paths in a Git dependency stay inside its pinned repository. Inline `@!repo` and `!@repo` still work. If both forms declare the same alias they must agree.
+
+Git dependencies resolve on first use. A successful compile records each used repository and revision with its exact commit in `ember.lock` (TOML). Commit this file with the manifest. Local dependencies need no pins. Save their source in the project. A lock pins versions, so a fresh machine still needs access to GitHub to fetch the files.
+
+- In a browser workspace, the IDE persists the lock with your files. In a local folder, open a modified `ember.lock` and save it with **Ctrl+S**. **Update libraries** resolves the active project's used revisions again. Save the updated lock to share it.
+- `emberc --check main.mbr` reads the same manifest and writes any new pins. Use `--locked` to reject missing pins or `--update` to refresh used revisions. The CLI uses `curl` for unauthenticated public GitHub reads. Without a manifest the CLI only opens local files.
+
+## GitHub libraries
+
+```ember
+!@repo(pkg, https://github.com/owner/ember-libs.git, release/v1)
+use pkg::mem::alloc;
+```
+
+Use a public GitHub repository with a library root and replace the example owner and repository. The third argument is an unquoted revision. Omit it for `master`, use `HEAD` for the repository’s default branch, or supply a branch, tag or commit SHA. Other single-commit selectors such as `master~1` depend on [GitHub’s commit resolver](https://docs.github.com/en/rest/commits/commits#get-a-commit). An unknown revision fails the build. The existing `@!repo` spelling also works.
+
+- In any module, write `use pkg::mem::alloc;` or call `pkg::mem::alloc(4)` directly. A local declaration or import named `pkg` takes precedence over the repository alias. A leading `::` always starts at the current application or library root. Inside a dependency, `::mem` therefore refers to that dependency’s own `mem` module.
+- Repository aliases are separate from module declarations and exports. An application’s aliases do not become available inside a remote library. A library can declare its own dependencies and explicitly re-export their items.
+- Each alias selects one repository and revision. Repeating the same declaration is fine. Use separate aliases for different revisions. Both module paths and textual includes stay within the selected revision.
+- For textual includes, write `@!include(pkg/std/string)` after declaring the alias. Choose either `std/string.ember` or `std/string/index.ember`. Both layouts also accept `.mbr`. Providing both is ambiguous. Within a remote file, `@!include(/std/mem)` starts at that repository’s root. Aliases of the same repository and revision share the include guard.
+- Without a manifest the browser keeps a commit for the current session. Reload or choose **Update libraries** to resolve a branch again. Specify a full SHA in a standalone file for repeatable builds.
+- The Rust compiler requests files from the host. The browser contacts GitHub directly for commit metadata, the tree and required blobs. GitHub sees the requested repositories and revisions. No draft text, cookies or credentials are sent. Public API rate limits apply. Only run code you trust.
+
+## Textual includes
+
+Use **New file** to create `/lib/math.mbr` with this content.
+
+```ember
+fn double(x: Uint): Uint { x + x }
+```
+
+Then put the following in `main.mbr`.
+
+```ember
+@!include(/lib/math.mbr)
+fn main() { let answer = double(21); }
+```
+
+- File directives such as `@!include` belong on their own line at the top level, before or between complete declarations. Ember expands each path at its first occurrence per build. If both `/main` and `/std/string` include `/std/mem`, the compiler reads `/std/mem` once, in either order. Includes inside a function, type definition or `impl` block are errors, even for a path that has already been included. Different files still share one namespace.
+- Local paths are absolute, case sensitive and saved in this browser. Use letters, digits, underscores and hyphens, with dots allowed after the first character of a path segment. Extensions are optional. Local paths do not access the host filesystem or network.
+- The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
+- Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.
+
+## Unit tests
+
+Place `@test` before a named, parameterless function at file or module scope. Use a block body returning `()`. For example, put this beside your library code in `lib.mbr` or a module declared from it.
+
+```ember
+fn first<T>(items: &T): T = items[0]
+
+@test fn readsFirst() {
+  let values = [9, 0]
+  assert(first(values[..]) == 9, "expected the first element")
+}
+```
+
+Select the library entry in the IDE and open **Tests → Run tests**. Select a failure to jump to its source. From a terminal use `emberc --test lib.mbr`. The command returns a nonzero status on a compile error or a failed test. Applications can use the same command with `main.mbr`. The runner skips `main` and tests in imported dependencies. Ordinary builds omit test functions. Run the tests to check their bodies.
+
+Each test starts on a fresh EmberCPU with the same initial RAM and statics, independent of the debugger and without board devices. A panic, CPU fault, unexpected halt or exceeding one million instructions fails that test. The runner continues with the next test.
+
+`assert(condition, "message")` also works in ordinary code. It evaluates the `Bool` condition once and panics with the literal message if false. The result type is `()`.
