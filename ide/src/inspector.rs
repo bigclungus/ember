@@ -196,6 +196,11 @@ impl Ide {
         self.highlight = address..address.saturating_add(bytes.max(1));
     }
 
+    #[cfg(target_family = "wasm")]
+    fn stack_bottom(&self, f: &Frame) -> Option<u32> {
+        f.stack_bottom
+    }
+    #[cfg(not(target_family = "wasm"))]
     fn stack_bottom(&self, f: &Frame) -> Option<u32> {
         let program = self.output.as_ref()?.build.program.as_ref()?;
         program
@@ -414,34 +419,42 @@ impl Ide {
                     .text_color(rgb(ink))
                     .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
                     .child(state),
-            )
-            .child(ui::shortcut(
-                "cpu-speed",
-                "dashboard",
-                "Set execution speed",
-                Action::Ask(Prompt::Speed),
+            );
+        #[cfg(target_family = "wasm")]
+        let heading = heading.child(ui::shortcut(
+            "hide-inspector",
+            "close",
+            "Hide CPU inspector",
+            Action::Inspector,
+            cx,
+        ));
+        let heading = heading.child(ui::shortcut(
+            "cpu-speed",
+            "dashboard",
+            "Set execution speed",
+            Action::Ask(Prompt::Speed),
+            cx,
+        ));
+        let heading = heading.when(frame.is_some(), |d| {
+            d.child(tool(
+                "copy-regs",
+                "copy",
+                "Copy register values",
                 cx,
+                |s, _, cx| {
+                    if let Some(f) = &s.frame {
+                        let text = f
+                            .regs
+                            .iter()
+                            .map(|(label, value)| format!("{label} = 0x{value:08X}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        s.status = "Copied register values".into();
+                    }
+                },
             ))
-            .when(frame.is_some(), |d| {
-                d.child(tool(
-                    "copy-regs",
-                    "copy",
-                    "Copy register values",
-                    cx,
-                    |s, _, cx| {
-                        if let Some(f) = &s.frame {
-                            let text = f
-                                .regs
-                                .iter()
-                                .map(|(label, value)| format!("{label} = 0x{value:08X}"))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            s.status = "Copied register values".into();
-                        }
-                    },
-                ))
-            });
+        });
         let mut view = col()
             .id("cpu")
             .h_full()
@@ -663,6 +676,10 @@ impl Ide {
                         .child(action("Debug from entry", Action::Debug, cx).bg(rgb(ACTIVE))),
                 );
         };
+        #[cfg(target_family = "wasm")]
+        if f.running || f.top() < 4 {
+            return col().child(note("Pause to inspect memory."));
+        }
         let stack = self.panel == Panel::Stack;
         let lower = if stack {
             let Some(bottom) = self.stack_bottom(f) else {
@@ -813,6 +830,10 @@ impl Ide {
                 "Stack is empty. Go to an address to inspect reserved memory.",
             ));
         }
+        #[cfg(target_family = "wasm")]
+        if !f.load(base) {
+            return view.child(note("Reading memory…"));
+        }
         let cols = if self.format == 3 || self.format == DISASSEMBLY {
             1
         } else if unit == 1 {
@@ -915,6 +936,7 @@ impl Ide {
         )
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn problems(&self, cx: &mut Cx) -> Div {
         let mut view = col().py_1().text_size(px(12.));
         let Some(out) = &self.output else {
@@ -964,6 +986,7 @@ impl Ide {
         }
         view
     }
+    #[cfg(not(target_family = "wasm"))]
     pub fn stages(&self, cx: &mut Cx) -> Div {
         const PAGE: usize = 80;
         let Some(out) = &self.output else {

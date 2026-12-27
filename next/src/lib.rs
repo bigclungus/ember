@@ -1,6 +1,26 @@
 //! The browser runs the same GPUI document, Explorer and language services
 //! as native Ember. A worker owns the compiler and CPU, the tab owns storage.
 mod commands;
+mod frame;
+#[path = "../../ide/src/inspector.rs"]
+mod inspector;
+use anyhow::{anyhow, ensure};
+use frame::Frame;
+use gpui::ClipboardItem;
+#[derive(PartialEq, Eq, Copy, Clone)]
+enum Panel {
+    Hidden,
+    Output,
+    Problems,
+    Memory,
+    Stack,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Divider {
+    Files,
+    Cpu,
+    Panel,
+}
 #[path = "../../ide/src/icons.rs"]
 #[allow(dead_code)]
 mod icons;
@@ -59,8 +79,8 @@ struct Reply {
     diagnostics: Vec<Diagnostic>,
     #[serde(flatten)]
     symbols: language::Resolution,
-    #[serde(default)]
-    registers: BTreeMap<String, u32>,
+    #[serde(flatten)]
+    frame: Frame,
     #[serde(default)]
     paused: bool,
     location: Option<Location>,
@@ -71,6 +91,8 @@ struct Reply {
 #[serde(rename_all = "lowercase")]
 enum Message {
     Result(Reply),
+    Progress(Reply),
+    Page(frame::Page),
     Import(Project),
     Error(String),
 }
@@ -96,7 +118,18 @@ struct Ide {
     explorer: bool,
     explorer_width: f32,
     panel_height: f32,
-    dragging: Option<bool>,
+    dragging: Option<Divider>,
+    inspector: bool,
+    cpu_width: f32,
+    speed: u32,
+    expanded: BTreeMap<String, usize>,
+    call: usize,
+    memory: u32,
+    stack_page: Option<u32>,
+    unit: u32,
+    format: usize,
+    follow_pc: bool,
+    highlight: std::ops::Range<u32>,
     collapsed: BTreeSet<String>,
     file_tree: ui::FileTree,
     tab_scroll: gpui::ScrollHandle,
@@ -111,11 +144,10 @@ struct Ide {
     paused: bool,
     pc: Option<Location>,
     asm_line: Option<usize>,
-    registers: BTreeMap<String, u32>,
+    frame: Option<Frame>,
     output: String,
     errors: Vec<(Location, String)>,
-    panel: bool,
-    problems: bool,
+    panel: Panel,
     status: String,
     storage_error: String,
 }
@@ -154,6 +186,17 @@ impl Ide {
             explorer_width: 224.,
             panel_height: 165.,
             dragging: None,
+            inspector: true,
+            cpu_width: 266.,
+            speed: 0,
+            expanded: Default::default(),
+            call: 0,
+            memory: 0,
+            stack_page: None,
+            unit: 4,
+            format: 0,
+            follow_pc: true,
+            highlight: 0..0,
             collapsed: Default::default(),
             file_tree: Default::default(),
             tab_scroll: Default::default(),
@@ -168,11 +211,10 @@ impl Ide {
             paused: false,
             pc: None,
             asm_line: None,
-            registers: Default::default(),
+            frame: None,
             output: String::new(),
             errors: vec![],
-            panel: true,
-            problems: false,
+            panel: Panel::Output,
             status: String::new(),
             storage_error: String::new(),
         };
@@ -239,7 +281,7 @@ impl Ide {
     fn edited(&mut self, cx: &mut Cx) {
         self.stop(cx);
         self.save();
-        self.registers.clear();
+        self.frame = None;
         self.status = "Saved in this browser".into();
         self.pending = Some(Instant::now() + Duration::from_millis(380));
         cx.notify();
@@ -335,6 +377,9 @@ impl Ide {
             host("stop", "");
             self.status = "Stopped".into();
         }
+        self.frame = None;
+        self.expanded.clear();
+        self.call = 0;
         self.paused = false;
         self.pc = None;
         self.asm_line = None;
@@ -348,22 +393,27 @@ impl Ide {
         }
     }
     fn send(&mut self, action: &'static str, cx: &mut Cx) {
-        if matches!(self.job, Some("run" | "debug" | "step" | "continue")) {
+        if matches!(
+            self.job,
+            Some("run" | "debug" | "step" | "continue" | "over" | "into" | "out")
+        ) {
             return;
         }
         self.refresh_symbols();
         self.pending = None;
         if action != "check" {
-            self.panel = true;
-            self.problems = false
+            if !matches!(self.panel, Panel::Stack | Panel::Memory) || !self.paused {
+                self.panel = Panel::Output;
+            }
         }
-        let entry = if matches!(action, "continue" | "step") && self.paused {
-            &self.session_entry
-        } else if asm(&self.project.active) {
-            &self.project.active
-        } else {
-            &self.project.entry
-        };
+        let entry =
+            if matches!(action, "continue" | "step" | "over" | "into" | "out") && self.paused {
+                &self.session_entry
+            } else if asm(&self.project.active) {
+                &self.project.active
+            } else {
+                &self.project.entry
+            };
         if entry.is_empty() {
             self.status = "Select an entry file".into();
             self.output = self.status.clone();
@@ -376,15 +426,24 @@ impl Ide {
             .iter()
             .map(|(path, line)| json!({"path":path,"line":line}))
             .collect();
-        let req = json!({"id":self.generation,"action":action,"entry":entry,"files":self.project.files,"breakpoints":breakpoints});
+        let req = json!({"id":self.generation,"action":action,"entry":entry,"files":self.project.files ,"speed":self.speed,"breakpoints":breakpoints});
         if matches!(action, "run" | "debug") {
             self.session_entry = entry.clone();
+            self.frame = None;
+            self.expanded.clear();
+            self.stack_page = None;
+            self.highlight = 0..0;
+            self.follow_pc = true;
+        }
+        if !matches!(action, "build" | "check" | "test") {
+            self.inspector = true;
+            self.frame.get_or_insert_with(Default::default).running = true;
         }
         self.job = Some(action);
         self.status = match action {
             "run" | "continue" => "Running…",
             "test" => "Running tests…",
-            "step" | "debug" => "Debugging…",
+            "step" | "debug" | "into" | "over" | "out" => "Debugging…",
             _ => "Building…",
         }
         .into();
@@ -406,7 +465,10 @@ impl Ide {
             .into_iter()
             .map(|d| (d.at, d.message))
             .collect();
-        if !matches!(job, Some("step" | "continue" | "test")) {
+        if !matches!(
+            job,
+            Some("step" | "continue" | "test" | "into" | "over" | "out")
+        ) {
             self.resolved = Some(r.symbols.install(&self.index));
         }
         for (p, e) in &self.editors {
@@ -415,11 +477,15 @@ impl Ide {
                 cx.notify()
             });
         }
-        if matches!(job, Some("run" | "debug" | "step" | "continue")) {
+        if matches!(
+            job,
+            Some("run" | "debug" | "step" | "continue" | "over" | "into" | "out")
+        ) {
             self.paused = r.paused;
             self.pc = r.location;
             self.asm_line = r.asm_line;
-            self.registers = r.registers;
+            self.frame = r.frame.prepare(r.id, r.paused, self.frame.take());
+            self.call = 0;
         }
         self.output = r.output;
         self.status = self
@@ -430,7 +496,13 @@ impl Ide {
             .chars()
             .take(130)
             .collect();
-        self.problems = !self.errors.is_empty();
+        if self.panel != Panel::Hidden {
+            if !self.errors.is_empty() {
+                self.panel = Panel::Problems
+            } else if self.panel == Panel::Problems {
+                self.panel = Panel::Output
+            }
+        }
         if r.paused
             && let Some(at) = self.pc.clone()
         {
@@ -497,6 +569,20 @@ impl Ide {
             return;
         }
         match serde_json::from_str(&msg) {
+            Ok(Message::Progress(r)) => {
+                if self.generation == r.id && self.job.is_some() {
+                    self.frame = r.frame.prepare(r.id, false, self.frame.take());
+                    if let Some(f) = &mut self.frame {
+                        f.running = true;
+                        f.finished = false;
+                    }
+                }
+            }
+            Ok(Message::Page(page)) => {
+                if let Some(frame) = &mut self.frame {
+                    frame.accept(page)
+                }
+            }
             Ok(Message::Result(r)) => self.receive(r, w, cx),
             Ok(Message::Import(mut p)) => {
                 p.entry = project::primary(&p.files);
@@ -513,8 +599,7 @@ impl Ide {
     fn error(&mut self, message: String) {
         self.status = message.clone();
         self.output = message;
-        self.panel = true;
-        self.problems = false
+        self.panel = Panel::Output;
     }
 }
 

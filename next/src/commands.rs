@@ -11,6 +11,8 @@ pub enum Prompt {
     Entry,
     New,
     NewFolder,
+    Address,
+    Speed,
     Rename,
     Theme,
     Line,
@@ -19,7 +21,7 @@ impl Prompt {
     pub fn list(self) -> bool {
         !matches!(
             self,
-            Self::New | Self::NewFolder | Self::Rename | Self::Line
+            Self::New | Self::NewFolder | Self::Rename | Self::Line | Self::Address | Self::Speed
         )
     }
     pub fn title(self) -> &'static str {
@@ -35,6 +37,8 @@ impl Prompt {
             Self::NewFolder => "New folder · relative path",
             Self::Rename => "Rename file",
             Self::Theme => "Editor colors",
+            Self::Speed => "Cycles per second · 0 restores default",
+            Self::Address => "Go to memory address or label",
             Self::Line => "Go to line",
         }
     }
@@ -60,6 +64,11 @@ pub enum Action {
     Debug,
     Run,
     Step,
+    StepOver,
+    StepInto,
+    StepOut,
+    Breakpoint,
+    Inspector,
     Stop,
     Definition,
     Docs,
@@ -88,7 +97,12 @@ impl Action {
             Tests => "beaker",
             Run => "play",
             Debug => "debug-alt",
-            Step => "debug-step-into",
+            Step => "debug-stackframe",
+            StepOver => "debug-step-over",
+            StepOut => "debug-step-out",
+            StepInto => "debug-step-into",
+            Breakpoint => "debug-breakpoint",
+            Inspector => "layout-sidebar-right",
             Stop => "debug-stop",
             Definition => "go-to-file",
             Docs => "book",
@@ -161,7 +175,14 @@ impl Ide {
                         ("Build  ·  Ctrl Shift B", Build),
                         ("Run or continue  ·  F5", Run),
                         ("Debug from entry", Debug),
-                        ("Step instruction  ·  F10", Step),
+                        ("Step over  ·  F10", StepOver),
+                        ("Step into  ·  F11", StepInto),
+                        ("Step out  ·  Shift F11", StepOut),
+                        ("Step instruction", Step),
+                        ("Toggle breakpoint  ·  F9", Breakpoint),
+                        ("Toggle CPU inspector", Inspector),
+                        ("Set execution speed", Ask(Prompt::Speed)),
+                        ("Go to memory address", Ask(Prompt::Address)),
                         ("Stop  ·  Shift F5", Stop),
                         ("Run tests", Tests),
                         ("Live assembly", Split),
@@ -253,6 +274,28 @@ impl Ide {
             return;
         }
         self.dismiss(w, cx);
+        if p == Prompt::Speed {
+            if let Ok(speed) = value.parse::<u32>() {
+                self.speed = speed;
+                host("speed", &speed.to_string());
+                self.status = if speed == 0 {
+                    "Default CPU speed".into()
+                } else {
+                    format!("CPU speed · {speed} Hz")
+                };
+            } else {
+                self.status = "Enter a whole number of cycles per second".into();
+            }
+            cx.notify();
+            return;
+        }
+        if p == Prompt::Address {
+            if let Err(e) = self.jump_address(&value) {
+                self.status = e.to_string()
+            }
+            cx.notify();
+            return;
+        }
         if p == Prompt::Line {
             if let Ok(line) = value.parse() {
                 self.act(
@@ -403,7 +446,14 @@ impl Ide {
                 host("original", "");
             }
             Explorer => self.explorer = !self.explorer,
-            Panel => self.panel = !self.panel,
+            Inspector => self.inspector = !self.inspector,
+            Panel => {
+                self.panel = if self.panel == crate::Panel::Hidden {
+                    crate::Panel::Output
+                } else {
+                    crate::Panel::Hidden
+                }
+            }
             Split => {
                 self.live = !self.live;
                 if self.live && !self.paused {
@@ -436,15 +486,26 @@ impl Ide {
                         self.open(&s.at.path, Some(&s.at), w, cx)
                     } else {
                         self.output = format!("{}\n{}", s.detail, s.docs);
-                        self.panel = true;
-                        self.problems = false;
+                        self.panel = crate::Panel::Output;
                     }
                 } else {
                     self.status = "Place the cursor on a symbol first".into()
                 }
             }
             Stop => self.stop(cx),
+            Breakpoint => {
+                if !active.is_empty() {
+                    self.toggle(active, self.source_line, cx)
+                }
+            }
+            Run if matches!(self.job, Some("run" | "continue")) => {
+                host("pause", "");
+                self.status = "Pausing…".into();
+            }
             Run => self.send(if self.paused { "continue" } else { "run" }, cx),
+            StepOver => self.send(if self.paused { "over" } else { "debug" }, cx),
+            StepInto => self.send(if self.paused { "into" } else { "debug" }, cx),
+            StepOut => self.send(if self.paused { "out" } else { "debug" }, cx),
             Step => self.send(if self.paused { "step" } else { "debug" }, cx),
             Debug => self.send("debug", cx),
             Tests => self.send("test", cx),

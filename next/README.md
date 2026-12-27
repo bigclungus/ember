@@ -4,7 +4,7 @@
 
 The browser runs the GPUI editor, Explorer, symbol index, language services, diagnostics, themes and workspace model from `ide/src`. The browser window and commands are in `next/src`. A dedicated worker runs the existing web compiler, assembler and CPU. An independent worker handles checks and tests while debugging.
 
-- Press F1 for commands, Ctrl or Command + P to open a file, F5 to run, F9 to toggle a breakpoint and F10 to step. Use the toolbar when a browser reserves a key.
+- Press F1 for commands, Ctrl or Command + P to open a file, F5 to run, F9 to toggle a breakpoint, F10 to step over, F11 to step into and Shift + F11 to step out. Use the toolbar when a browser reserves a key.
 - The preview has its own browser storage. A folder or ZIP import replaces only the preview workspace after confirmation. Folder imports are snapshots. Download a ZIP to keep changes outside this browser. Avoid opening the same workspace in several tabs.
 - The preview runs CPU programs. Use the original IDE for simulated board peripherals, collaboration, AI chat and mobile workflows.
 

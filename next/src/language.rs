@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub mod engine {
     use super::{BTreeMap, Deserialize};
+    pub use crate::frame::Variable;
 
     #[derive(Clone, Debug, Default, Deserialize)]
     pub struct Location {

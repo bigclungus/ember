@@ -118,3 +118,77 @@ test('assembly breakpoints re-arm on each loop and edits invalidate the CPU snap
   assert.equal(changed.ok, false);
   assert.match(changed.output, /changed/);
 });
+
+test('source stepping inspects caller frames, pointers, arrays and statics at each stop', async () => {
+  const entry = 'main.mbr';
+  const files = {[entry]: `struct Player { name: &Char, hp: Uint, scores: &3 Uint }
+static lives: Uint = 3
+fn update(player: *Player, damage: Uint): Uint {
+    let remaining = player.hp - damage
+    let alive = remaining > 0
+    player.hp = remaining
+    remaining
+}
+fn turn(p: *Player): Uint {
+    let amount = 8
+    update(p, amount)
+}
+fn main() {
+    let hero = Player { name: "Alma", hp: 50, scores: [1, 2, 3] }
+    let score = turn(&hero)
+}`};
+  const start = await send('run', entry, files, [{path: entry, line: 15}]);
+  assert.equal(start.stack?.[0].name, 'main');
+  assert.equal(start.labels?.LIVES, start.statics?.[0].address);
+  const into = await send('into', entry, files);
+  assert.equal(into.stack?.[0].name, 'turn');
+  const hit = await send('continue', entry, files, [{path: entry, line: 6}]);
+  assert.deepEqual(hit.stack?.map(f => [f.name, f.location?.line]), [['update', 6], ['turn', 11], ['main', 15]]);
+  assert.equal(hit.statics?.[0].value, '3');
+  const hero = hit.stack![0].locals[0].children![0];
+  assert.equal(hero.address, hit.stack![2].locals[0].address);
+  assert.match(hero.children![0].value, /Alma/);
+  assert.equal(hero.children![2].children![2].value, '3');
+  const over = await send('over', entry, files);
+  assert.equal(over.location?.line, 7);
+  assert.equal(over.stack![2].locals[0].children![1].value, '42');
+  assert.equal(hero.children![1].value, '50');
+  const out = await send('out', entry, files);
+  assert.equal(out.stack?.[0].name, 'turn');
+  assert.ok(out.cycles! > over.cycles!);
+});
+
+test('assembly exposes its actual layout and source steps execute one instruction', async () => {
+  const files = {'main.s': '@conf:memory 256, 32\nmov a, 1\nadd a, 3\nhalt'};
+  const start = await send('debug', 'main.s', files);
+  assert.equal(start.top, 256);
+  assert.equal(start.stack_bottom, 224);
+  assert.equal(start.cycles, 0);
+  assert.deepEqual(start.stack, []);
+  const first = await send('into', 'main.s', files);
+  assert.equal(first.registers?.a, 1);
+  assert.equal(first.instructions, 1);
+  const second = await send('over', 'main.s', files);
+  assert.equal(second.registers?.a, 4);
+  assert.equal(second.cycles, 2);
+});
+
+test('the inspector can pause a running CPU and page memory after a separate build', async () => {
+  const request = worker.onmessage as unknown as (message:{data:unknown})=>Promise<void>;
+  const files = {'a.asm':'@conf:memory 256, 32\nmov a, 1\nadd a, 2\nhalt'};
+  const run = request({data:{action:'run',speed:1,entry:'a.asm',files,id:++id}});
+  await request({data:{action:'pause'}});
+  await run;
+  const events=responses.splice(0) as unknown as ({progress?:EngineResult} & EngineResult)[];
+  const paused=events.at(-1)!;
+  assert.ok(paused.paused && paused.instructions===1);
+  assert.equal(paused.registers?.a,1);
+  await send('build','a.asm',files);
+  await request({data:{action:'read',id:paused.id,base:248}});
+  const {page}=responses.shift() as unknown as {page:{id:number,bytes:number[]}};
+  assert.equal(page.id,paused.id);
+  assert.equal(page.bytes.length,8);
+  const done=await send('continue','a.asm',files);
+  assert.equal(done.registers?.a,3);
+  assert.equal(done.paused,false);
+});

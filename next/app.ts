@@ -2,7 +2,7 @@ import {createEngine} from './engine.js';
 import {load, save, openFolder, openZip, downloadZip} from './storage.js';
 
 const pending: unknown[] = [];
-const engine = createEngine(result => pending.push({result}));
+const engine = createEngine(result => pending.push({result}), event => pending.push(event));
 const loading = document.querySelector<HTMLElement>('#loading')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const version = new URL(import.meta.url).search;
@@ -57,6 +57,9 @@ function host(command: string, data: string): string {
         break;
       case 'next': return pending.length ? JSON.stringify(pending.shift()) : '';
       case 'send': engine.send(JSON.parse(data)); break;
+      case 'read': engine.control({action:'read',...JSON.parse(data)}); break;
+      case 'pause': engine.control({action:'pause'}); break;
+      case 'speed': engine.control({action:'speed',speed:Number(data)}); break;
       case 'stop': engine.stop(); break;
       case 'folder': case 'zip': void pick(command === 'folder'); break;
       case 'download': downloadZip(JSON.parse(data)); break;

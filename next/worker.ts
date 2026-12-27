@@ -15,7 +15,7 @@ function failure(path: string, message: string, line = 1, col = 1): Reply {
   return {ok: false, output: format(d), diagnostics: [d]};
 }
 
-function execute(command: EngineRequest, program: Program, addresses: LineAddresses, build?: Build): Reply {
+async function execute(command: EngineRequest, program: Program, addresses: LineAddresses, build?: Build): Promise<Reply> {
   if (board && (board.parts.length || board.nodes?.length || board.banks?.length)) {
     return {ok: false, output: 'Running peripherals is not available in this preview. Open this project in the original IDE.'};
   }
@@ -23,11 +23,44 @@ function execute(command: EngineRequest, program: Program, addresses: LineAddres
   return advance(command);
 }
 
-function advance(command: EngineRequest): Reply {
+let snapshot: {cpu:Execution, id:number} | undefined;
+let pause = false;
+let speed = 0;
+
+async function advance(command: EngineRequest): Promise<Reply> {
   if (!active) return {ok: false, output: 'Start debugging before stepping or continuing.'};
-  const result = active.advance(command);
-  if (!result.paused) active = undefined;
-  return result;
+  const cpu = active;
+  let current = command;
+  const running = command.action === 'run' || command.action === 'continue';
+  let remaining = 10_000_000, lastProgress = 0;
+  let labels: Reply['labels'];
+  for (;;) {
+    const start = performance.now();
+    const budget = running ? Math.min(remaining, speed ? Math.max(1,Math.floor(speed / 40)) : 50_000,50_000) : remaining;
+    const result = cpu.advance(current,budget);
+    labels ??= result.labels;
+    remaining -= budget;
+    if (!result.yielded || !remaining || pause) {
+      if (!result.paused) active = undefined;
+      snapshot = {cpu,id:command.id};
+      if (result.yielded && !remaining) result.output = 'Instruction limit reached. ' + result.output;
+      return {...result,labels,yielded:false};
+    }
+    // A bounded slice lets the worker receive Pause while a program runs.
+    if (start - lastProgress >= 130) {
+      self.postMessage({progress:{id:command.id,...result,labels}});
+      lastProgress = start;
+    }
+    const delay = speed ? Math.max(0,1000 * budget / speed - (performance.now() - start)) : 0;
+    const due = performance.now()+delay;
+    do { await new Promise(resolve => setTimeout(resolve, Math.min(delay,25))); }
+    while (performance.now() < due && !pause);
+    if (pause) {
+      snapshot={cpu,id:command.id};
+      return {...result,labels,yielded:false};
+    }
+    current = {...command,action:'continue'};
+  }
 }
 
 function testResult(report: TestReport, entry: string, root: string, library?: string): Reply {
@@ -56,9 +89,9 @@ let libraries: {key: string; value: Libraries} | undefined;
 
 async function processRequest(command: EngineRequest): Promise<Reply> {
   const {action, files, entry: selected} = command;
-  if (action === 'step' || action === 'continue') return advance(command);
+  if (['step','continue','into','over','out'].includes(action)) return advance(command);
   const start = action === 'run' || action === 'debug';
-  if (start) active = undefined;
+  if (start) { active = undefined; snapshot = undefined; }
   const entry = '/' + relative(selected);
   const workspace = new Map(Object.entries(files).map(([p, text]) => ['/' + relative(p), text]));
   const source = workspace.get(entry);
@@ -79,7 +112,7 @@ async function processRequest(command: EngineRequest): Promise<Reply> {
       const match = /^Line (\d+):\s*/i.exec(text);
       return failure(entry, match ? text.slice(match[0].length) : text, match ? +match[1] : 1);
     }
-    const result = start ? execute(command, program, addresses)
+    const result = start ? await execute(command, program, addresses)
       : {ok: true, output: 'Assembled ' + selected + ' · ' + program.words.length + ' words'};
     return {...result, assembly: source};
   }
@@ -119,7 +152,7 @@ async function processRequest(command: EngineRequest): Promise<Reply> {
           const output = start ? 'Choose an executable entry file to run.' : 'Checked ' + selected + ' · library';
           return {...metadata, ok: !start, output};
         }
-        if (start) return {...metadata, ...execute(command, build.program, build.addresses, build)};
+        if (start) return {...metadata, ...await execute(command, build.program, build.addresses, build)};
         return {...metadata, ok: true, output: 'Compiled ' + selected + ' · ' + build.program.words.length + ' words'};
       }
       missing = build.missing;
@@ -129,7 +162,16 @@ async function processRequest(command: EngineRequest): Promise<Reply> {
   }
 }
 
-self.onmessage = async ({data}: MessageEvent<EngineRequest>) => {
+type Control = {action:'read'; id:number; base:number} | {action:'pause'} | {action:'speed'; speed:number};
+self.onmessage = async ({data}: MessageEvent<EngineRequest|Control>) => {
+  if (data.action === 'read') {
+    if (snapshot?.id === data.id) self.postMessage({page:{id:data.id,base:data.base,bytes:snapshot.cpu.readMemory(data.base,256)}});
+    return;
+  }
+  if (data.action === 'pause') { pause = true; return; }
+  if (data.action === 'speed') { speed = data.speed >>> 0; return; }
+  pause = false;
+  speed = data.speed ?? 0;
   try { self.postMessage({id: data.id, ...await processRequest(data)}); }
   catch (error) {
     self.postMessage({id: data.id, ok: false, output: error instanceof Error ? error.message : String(error)});

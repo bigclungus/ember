@@ -88,7 +88,6 @@ pub fn button(
         }))
         .child(label.into())
 }
-#[cfg(not(target_family = "wasm"))]
 pub fn action(label: &'static str, a: Action, cx: &mut Cx) -> Stateful<Div> {
     button(label, label, cx, move |s, w, cx| s.act(a.clone(), w, cx))
 }

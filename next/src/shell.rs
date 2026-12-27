@@ -30,7 +30,9 @@ impl Ide {
                     cx.stop_propagation();
                     return;
                 }
-                "f10" => Step,
+                "f10" => StepOver,
+                "f11" if shift => StepOut,
+                "f11" => StepInto,
                 "f12" => Definition,
                 "p" if cmd && shift => Ask(Prompt::Commands),
                 "p" if cmd => Ask(Prompt::Open),
@@ -52,19 +54,27 @@ impl Ide {
         cx.stop_propagation();
         cx.notify();
     }
+    fn cpu_space(&self, w: &Window) -> f32 {
+        if self.inspector && content_size(w).0 > 640. {
+            self.cpu_width.min((content_size(w).0 * 0.38).max(252.))
+        } else {
+            0.
+        }
+    }
     fn available_files(&self, w: &Window) -> f32 {
-        if self.explorer {
-            self.explorer_width
-                .min((content_size(w).0 - 425.).max(182.))
+        let budget = content_size(w).0 - self.cpu_space(w) - RAIL - 386.;
+        if self.explorer && budget >= 182. {
+            self.explorer_width.min(budget)
         } else {
             0.
         }
     }
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
-        content_size(w).0 - self.available_files(w) - RAIL
+        (content_size(w).0 - self.available_files(w) - self.cpu_space(w) - RAIL - 6.).max(0.)
     }
     fn header(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = content_size(w).0;
+        let running = matches!(self.job, Some("run" | "continue"));
         let bar = row()
             .h(px(46.))
             .w_full()
@@ -109,8 +119,18 @@ impl Ide {
                 Action::Panel,
                 cx,
             ))
+            .child(
+                shortcut(
+                    "toggle-cpu",
+                    "layout-sidebar-right",
+                    "Toggle CPU inspector",
+                    Action::Inspector,
+                    cx,
+                )
+                .when(self.cpu_space(w) > 0., |b| b.bg(rgb(ACTIVE))),
+            )
             .child(div().flex_1())
-            .when(width > 890., |b| {
+            .when(width > 970., |b| {
                 b.child(
                     hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
                         .h(px(28.))
@@ -134,8 +154,11 @@ impl Ide {
             ("build", "Build", "Build  ·  Ctrl Shift B", Action::Build),
             ("test", "Test", "Run tests", Action::Tests),
             ("debug", "Debug", "Debug from entry", Action::Debug),
-            ("step", "Step", "Step instruction  ·  F10", Action::Step),
+            ("step", "Step", "Step over  ·  F10", Action::StepOver),
         ] {
+            if self.paused && id == "step" {
+                continue;
+            }
             let icon = a.icon();
             tools = tools.child(
                 hit(id, cx, move |s, w, cx| s.act(a.clone(), w, cx))
@@ -150,6 +173,16 @@ impl Ide {
                         b.child(label)
                     }),
             );
+        }
+        if self.paused {
+            for (id, tip, a) in [
+                ("over", "Step over  ·  F10", Action::StepOver),
+                ("into", "Step into  ·  F11", Action::StepInto),
+                ("out", "Step out  ·  Shift F11", Action::StepOut),
+                ("instruction", "Step one instruction", Action::Step),
+            ] {
+                tools = tools.child(shortcut(id, a.icon(), tip, a, cx));
+            }
         }
         bar.child(tools)
             .child(rule())
@@ -172,9 +205,29 @@ impl Ide {
                     .text_color(rgb(GREEN))
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|b| b.bg(rgb(0x28564c)))
-                    .tooltip(tip("Run or continue  ·  F5"))
-                    .child(glyph("play", 14., GREEN))
-                    .child(if self.paused { "Continue" } else { "Run" }),
+                    .tooltip(tip(if running {
+                        "Pause  ·  F5"
+                    } else {
+                        "Run or continue  ·  F5"
+                    }))
+                    .child(glyph(
+                        if running {
+                            "debug-pause"
+                        } else if self.paused {
+                            "debug-continue"
+                        } else {
+                            "play"
+                        },
+                        14.,
+                        GREEN,
+                    ))
+                    .child(if running {
+                        "Pause"
+                    } else if self.paused {
+                        "Continue"
+                    } else {
+                        "Run"
+                    }),
             )
     }
     fn rail(&self, cx: &mut Cx) -> Div {
@@ -221,21 +274,23 @@ impl Ide {
     }
     fn output_panel(&self, cx: &mut Cx) -> Div {
         let mut head = row().h(px(34.)).px_2().flex_none().gap_2();
-        for (id, label, problems) in [
-            ("output", "Output".into(), false),
-            ("problems", format!("Problems  {}", self.errors.len()), true),
+        for (id, label, tab) in [
+            ("output", "Output".into(), Panel::Output),
+            (
+                "problems",
+                format!("Problems  {}", self.errors.len()),
+                Panel::Problems,
+            ),
+            ("memory", "Memory".into(), Panel::Memory),
+            ("stack", "Stack".into(), Panel::Stack),
         ] {
             head = head.child(
-                hit(id, cx, move |s, _, _| s.problems = problems)
+                hit(id, cx, move |s, _, _| s.panel = tab)
                     .text_size(px(12.))
                     .h_full()
                     .px_2()
-                    .text_color(rgb(if self.problems == problems {
-                        TEXT
-                    } else {
-                        MUTED
-                    }))
-                    .when(self.problems == problems, |b| {
+                    .text_color(rgb(if self.panel == tab { TEXT } else { MUTED }))
+                    .when(self.panel == tab, |b| {
                         b.border_b_2().border_color(rgb(ORANGE))
                     })
                     .child(label),
@@ -258,7 +313,10 @@ impl Ide {
             .gap_1()
             .text_size(px(13.))
             .font_family(MONO);
-        if self.problems {
+        let mut memory = None;
+        if matches!(self.panel, Panel::Memory | Panel::Stack) {
+            memory = Some(self.memory_panel(cx));
+        } else if self.panel == Panel::Problems {
             if self.errors.is_empty() {
                 body = body.child("No problems reported")
             }
@@ -288,7 +346,10 @@ impl Ide {
             .min_h_0()
             .flex_none()
             .child(head)
-            .child(body)
+            .children(memory.map(|d| div().flex_1().min_h_0().child(d)))
+            .when(!matches!(self.panel, Panel::Memory | Panel::Stack), |b| {
+                b.child(body)
+            })
     }
     fn footer(&self, cx: &mut Cx) -> Div {
         let storage_ok = self.storage_error.is_empty();
@@ -304,8 +365,7 @@ impl Ide {
             .text_color(rgb(MUTED))
             .child(
                 hit("issues", cx, |s, _, _| {
-                    s.panel = true;
-                    s.problems = true
+                    s.panel = Panel::Problems;
                 })
                 .gap_1()
                 .child(glyph(
@@ -352,9 +412,10 @@ impl Ide {
             .child(if storage_ok { "Browser" } else { "Unsaved" })
     }
 }
-fn divider(vertical: bool, cx: &mut Cx) -> Stateful<Div> {
+fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
+    let vertical = which != Divider::Panel;
     div()
-        .id(("resize", usize::from(vertical)))
+        .id(("resize", which as usize))
         .flex_none()
         .bg(rgb(EDGE))
         .hover(|b| b.bg(rgb(ORANGE)))
@@ -369,7 +430,7 @@ fn divider(vertical: bool, cx: &mut Cx) -> Stateful<Div> {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, _, w, cx| {
-                s.dragging = Some(vertical);
+                s.dragging = Some(which);
                 cx.stop_propagation();
                 w.prevent_default();
             }),
@@ -378,7 +439,8 @@ fn divider(vertical: bool, cx: &mut Cx) -> Stateful<Div> {
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let files = self.available_files(w);
-        let show = self.explorer;
+        let show = files > 0.;
+        let cpu = self.cpu_space(w);
         col()
             .size_full()
             .bg(rgb(BG))
@@ -391,8 +453,11 @@ impl Render for Ide {
                 if e.pressed_button != Some(MouseButton::Left) {
                     s.dragging = None
                 }
-                if let Some(vertical) = s.dragging {
-                    if vertical {
+                if let Some(which) = s.dragging {
+                    if which == Divider::Cpu {
+                        s.cpu_width =
+                            (content_size(w).0 - f32::from(e.position.x)).clamp(252., 480.);
+                    } else if which == Divider::Files {
                         s.explorer_width = (f32::from(e.position.x) - RAIL).clamp(182., 560.)
                     } else {
                         s.panel_height =
@@ -410,7 +475,7 @@ impl Render for Ide {
                     .child(self.rail(cx))
                     .when(show, |b| {
                         b.child(self.explorer(cx).w(px(files)))
-                            .child(divider(true, cx))
+                            .child(divider(Divider::Files, cx))
                     })
                     .child(
                         col()
@@ -418,10 +483,15 @@ impl Render for Ide {
                             .flex_1()
                             .min_w_0()
                             .child(self.document(w, cx))
-                            .when(self.panel, |b| {
-                                b.child(divider(false, cx)).child(self.output_panel(cx))
+                            .when(self.panel != Panel::Hidden, |b| {
+                                b.child(divider(Divider::Panel, cx))
+                                    .child(self.output_panel(cx))
                             }),
-                    ),
+                    )
+                    .when(cpu > 0., |b| {
+                        b.child(divider(Divider::Cpu, cx))
+                            .child(self.cpu(cx).w(px(cpu)))
+                    }),
             )
             .child(self.footer(cx))
             .when_some(self.prompt, |b, p| b.child(self.palette(p, cx)))

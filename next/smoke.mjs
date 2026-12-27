@@ -118,7 +118,7 @@ try {
   const paused = await result('debug');
   assert.ok(paused.paused);
   await key('F10', 'F10', 121);
-  const step = await result('step');
+  const step = await result('over');
   assert.ok(step.paused && step.instructions > paused.instructions);
 
   // Edit the introductory comment through the GPUI canvas. Recompiling the
