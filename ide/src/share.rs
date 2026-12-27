@@ -338,6 +338,7 @@ pub struct Session {
     project: Project,
     history: BTreeMap<Arc<str>, yrs::UndoManager>,
     ready: bool,
+    connected: bool,
     name: String,
     invite: String,
     net: Relay,
@@ -369,6 +370,7 @@ impl Session {
             project,
             history: BTreeMap::new(),
             ready: owner,
+            connected: false,
             name: display_name(name),
             invite: format!("{INVITE}{}", hex::encode(secret)),
             net: Relay::connect(owner, &secret),
@@ -382,6 +384,9 @@ impl Session {
     }
     pub fn link(&self) -> &str {
         &self.invite
+    }
+    pub fn connected(&self) -> bool {
+        self.connected
     }
     pub fn stop(&self) {
         self.net.stop();
@@ -450,9 +455,16 @@ impl Session {
     }
     fn incoming(&mut self, msg: Incoming) -> Result<()> {
         match msg {
-            Incoming::Status(status) => self.pending.push_back(Event::Status(status.into())),
-            Incoming::Ended => self.pending.push_back(Event::Ended("Sharing ended".into())),
+            Incoming::Status(status) => {
+                self.connected = false;
+                self.pending.push_back(Event::Status(status.into()));
+            }
+            Incoming::Ended(reason) => {
+                self.connected = false;
+                self.pending.push_back(Event::Ended(reason.into()));
+            }
             Incoming::Members(ids) => {
+                self.connected = true;
                 self.peers.retain(|id, _| ids.contains(id));
                 for id in ids {
                     self.peers.entry(id).or_insert(None);
@@ -618,4 +630,71 @@ mod tests {
         );
         assert!(Session::join("Alex", "https://another.example/#share=x").is_err());
     }
+}
+
+/// Opt in explicitly. This creates a fresh, short-lived room on the deployed
+/// relay, shares only synthetic data, and runs the real web client under Node.
+#[cfg(test)]
+#[test]
+#[ignore = "requires Node and access to the public Ember relay"]
+fn web_peer_round_trip() {
+    use std::{process::Command, thread};
+    let path = "main.mbr";
+    let files = |s: &str| Files::from([(path.to_owned(), s.to_owned())]);
+    let mut session = Session::host("NativeTest", &files("hello from native"), path).unwrap();
+    session.presence(path, 2);
+    let deadline = Instant::now() + Duration::from_secs(50);
+    let mut peer = None;
+    let mut seen = false;
+    let mut sent = false;
+    let mut received = false;
+    while Instant::now() < deadline {
+        while let Some(event) = session.poll() {
+            match event {
+                Event::Status(s) => eprintln!("Relay status {s}"),
+                Event::Ended(reason) => panic!("Session ended early ({reason})"),
+                Event::Peers(peers) => seen |= peers.iter().any(|p| p.name == "WebTest"),
+                Event::Project(current, entry) => {
+                    assert_eq!(entry, path);
+                    if sent {
+                        assert_eq!(current, files("hello from native & web!!"));
+                        received = true;
+                    } else {
+                        assert_eq!(current, files("hello from native & web"));
+                        session
+                            .sync(&files("hello from native & web!"), path)
+                            .unwrap();
+                        sent = true;
+                    }
+                }
+            }
+        }
+        if let Some(child) = &mut peer {
+            let child: &mut std::process::Child = child;
+            if let Some(status) = child.try_wait().unwrap() {
+                session.stop();
+                assert!(
+                    status.success() && seen && received,
+                    "web exit {status}, peer seen {seen}, sent {sent}, received {received}"
+                );
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+        } else if session.connected() {
+            peer = Some(
+                Command::new("node")
+                    .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web-peer.mjs"))
+                    .env("EMBER_TEST_INVITE", session.link())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    if let Some(mut child) = peer {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    session.stop();
+    panic!("Live sharing timed out");
 }

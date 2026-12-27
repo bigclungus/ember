@@ -6,6 +6,7 @@ use crate::ui::{
 impl Ide {
     pub(crate) fn share_panel(&self, cx: &mut Cx) -> Div {
         let live = self.session.is_some();
+        let connected = self.session.as_ref().is_some_and(share::Session::connected);
         let name = row()
             .id("peer-name")
             .min_w_0()
@@ -34,14 +35,16 @@ impl Ide {
             .child(name)
             .child(div().flex_1());
         if live {
-            controls = controls
-                .child(command(
+            if connected {
+                controls = controls.child(command(
                     "share-copy",
                     "copy",
                     "Copy invite link",
                     cx,
                     |s, _, cx| {
-                        if let Some(session) = &s.session {
+                        if let Some(session) =
+                            s.session.as_ref().filter(|session| session.connected())
+                        {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 session.link().to_owned(),
                             ));
@@ -49,38 +52,39 @@ impl Ide {
                             cx.notify();
                         }
                     },
-                ))
-                .child(
-                    command(
-                        "share-stop",
-                        if self.project.guest {
-                            "sign-out"
+                ));
+            }
+            controls = controls.child(
+                command(
+                    "share-stop",
+                    if self.project.guest {
+                        "sign-out"
+                    } else {
+                        "debug-stop"
+                    },
+                    if self.project.guest {
+                        "Leave"
+                    } else {
+                        "Stop sharing"
+                    },
+                    cx,
+                    |s, _, cx| {
+                        if let Some(session) = s.session.take() {
+                            session.stop();
+                        }
+                        s.peers.clear();
+                        s.marks(cx);
+                        s.share_status = if s.project.guest {
+                            "Left the session"
                         } else {
-                            "debug-stop"
-                        },
-                        if self.project.guest {
-                            "Leave"
-                        } else {
-                            "Stop sharing"
-                        },
-                        cx,
-                        |s, _, cx| {
-                            if let Some(session) = s.session.take() {
-                                session.stop();
-                            }
-                            s.peers.clear();
-                            s.marks(cx);
-                            s.share_status = if s.project.guest {
-                                "Left the session"
-                            } else {
-                                "Sharing stopped"
-                            }
-                            .into();
-                            cx.notify();
-                        },
-                    )
-                    .text_color(rgb(RED)),
-                );
+                            "Sharing stopped"
+                        }
+                        .into();
+                        cx.notify();
+                    },
+                )
+                .text_color(rgb(RED)),
+            );
         } else {
             if !self.project.guest {
                 controls = controls.child(command(
@@ -150,15 +154,23 @@ impl Ide {
                 row()
                     .gap_2()
                     .flex_none()
-                    .child(div().size(px(6.)).mx_1().rounded_full().bg(rgb(if live {
-                        GREEN
-                    } else {
-                        MUTED
-                    })))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .mx_1()
+                            .rounded_full()
+                            .bg(rgb(if connected {
+                                GREEN
+                            } else if live {
+                                ORANGE
+                            } else {
+                                MUTED
+                            })),
+                    )
                     .child(div().flex_1().min_w_0().child(self.share_status.clone())),
             );
         }
-        if live {
+        if connected {
             body = body.child(
                 row()
                     .h(px(29.))
@@ -181,7 +193,7 @@ impl Ide {
                 );
             }
         }
-        for (i, peer) in self.peers.iter().enumerate() {
+        for (i, peer) in self.peers.iter().filter(|_| connected).enumerate() {
             let path = peer.path.clone();
             let offset = peer.offset;
             let mut item = row()

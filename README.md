@@ -4,9 +4,19 @@
 
 Ember is a systems programming language for **EmberCPU**, a simulated 32-bit processor with six general-purpose registers and byte-addressed memory. The Rust compiler translates Ember into **EmberASM**, the processor’s assembly language. You can write, compile and debug programs entirely in your browser.
 
+## Install or update the desktop IDE on Linux
+
+On x86-64 Arch Linux this checks the download and opens the regular `sudo pacman -U` prompt. On other x86-64 Linux distributions it installs for your user.
+
+```sh
+curl -fsSL https://github.com/bigclungus/ember/releases/latest/download/install-linux.sh | bash
+```
+
+[Review the installer](ide/packaging/linux/install-linux.sh) · [Linux requirements and manual installation](ide/LINUX.md) · [Mac and Windows downloads](https://github.com/bigclungus/ember/releases/latest)
+
 ## Quick start
 
-1. In the IDE, open the starter `main.mbr` and select **Run**. The board displays **Hello, Ember!** and lights GPIO pin 0 when `factorial(5)` returns 120.
+1. In the desktop IDE, use **F1 → Open Starter workspace**. In either IDE, open the starter `main.mbr` and select **Run**. The board displays **Hello, Ember!** and lights GPIO pin 0 when `factorial(5)` returns 120.
 2. Select **Live ASM** and click an instruction inside `factorial` to highlight its Ember source.
 3. Set a breakpoint inside `factorial` and press **F5**. Step into a recursive call with **F11** and watch the stack grow.
 

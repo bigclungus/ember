@@ -227,17 +227,19 @@ fn replace(_: &Path, _: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn replace(zip: &Path, version: &str) -> Result<()> {
-    use std::{
-        ffi::{CString, OsStr},
-        os::unix::ffi::OsStrExt,
-        process::Command,
-    };
     let exe = std::env::current_exe()?;
     let app = exe.ancestors().nth(3).context("Install Ember.app first")?;
     ensure!(
-        app.extension() == Some(OsStr::new("app")) && exe.ends_with("Contents/MacOS/ember-ide"),
+        app.extension() == Some(std::ffi::OsStr::new("app"))
+            && exe.ends_with("Contents/MacOS/ember-ide"),
         "Run this update from Ember.app"
     );
+    replace_bundle(app, zip, version)
+}
+
+#[cfg(target_os = "macos")]
+fn replace_bundle(app: &Path, zip: &Path, version: &str) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt, process::Command};
     let parent = app.parent().context("Missing application folder")?;
     let stage = tempfile::tempdir_in(parent).context("Move Ember.app to a writable folder")?;
     ensure!(
@@ -259,34 +261,8 @@ fn replace(zip: &Path, version: &str) -> Result<()> {
         metadata.status.success() && String::from_utf8_lossy(&metadata.stdout).trim() == version,
         "Unexpected application version"
     );
-    let identity = Command::new("/usr/bin/codesign")
-        .args(["-dv", "--verbose=4"])
-        .arg(app)
-        .output()?;
-    ensure!(
-        identity.status.success(),
-        "Cannot verify the current application identity"
-    );
-    let info = String::from_utf8_lossy(&identity.stderr);
-    let mut requirement = String::from("identifier \"us.clung.ember.ide\"");
-    if !info.lines().any(|s| s == "Signature=adhoc") {
-        let team = info
-            .lines()
-            .find_map(|s| s.strip_prefix("TeamIdentifier="))
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .context("Missing signing team")?;
-        requirement.push_str(&format!(
-            " and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
-        ));
-    }
-    ensure!(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "-R", &requirement])
-            .arg(&next)
-            .status()?
-            .success(),
-        "Application signature mismatch"
-    );
+    let requirement = signing_requirement(app)?;
+    verify_signature(&next, &requirement)?;
     let old = CString::new(app.as_os_str().as_bytes())?;
     let new = CString::new(next.as_os_str().as_bytes())?;
     // SAFETY: Both paths are NUL-terminated and live through the call. Swap the
@@ -297,9 +273,123 @@ fn replace(zip: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn signing_requirement(app: &Path) -> Result<String> {
+    let identity = std::process::Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=4"])
+        .arg(app)
+        .output()?;
+    ensure!(
+        identity.status.success(),
+        "Cannot read the installed app’s identity"
+    );
+    let info = String::from_utf8_lossy(&identity.stderr);
+    let mut rule = String::from(r#"identifier "us.clung.ember.ide""#);
+    if !info.lines().any(|s| s == "Signature=adhoc") {
+        let team = info
+            .lines()
+            .find_map(|s| s.strip_prefix("TeamIdentifier="))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .context("Missing signing team")?;
+        rule.push_str(&format!(
+            r#" and anchor apple generic and certificate leaf[subject.OU] = "{team}""#
+        ));
+    }
+    Ok(rule)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_signature(app: &Path, rule: &str) -> Result<()> {
+    // codesign interprets the argument to -R as a filename unless it starts
+    // with '='. Pass the literal expression as one argument, without a shell.
+    let result = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(format!("-R={rule}"))
+        .arg(app)
+        .output()
+        .context("Could not run macOS signature verification")?;
+    match result.status.code() {
+        Some(0) => Ok(()),
+        Some(3) => anyhow::bail!("Update does not match Ember’s bundle ID or signing team"),
+        _ => anyhow::bail!(
+            "macOS could not verify the downloaded app ({})",
+            result.status
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires packaged Ember apps, run after signing"]
+    fn macos_package_upgrade() -> Result<()> {
+        use std::process::Command;
+        let previous = std::env::var_os("EMBER_TEST_PREVIOUS_ZIP").context("previous archive")?;
+        let archive = std::env::var_os("EMBER_TEST_NEXT_ZIP").context("new archive")?;
+        let zip = Path::new(&archive);
+        let dest = tempfile::tempdir()?;
+        let app = dest.path().join("Ember.app");
+        ensure!(
+            Command::new("/usr/bin/ditto")
+                .args(["-x", "-k"])
+                .arg(previous)
+                .arg(dest.path())
+                .status()?
+                .success()
+        );
+        let rule = signing_requirement(&app)?;
+        ensure!(
+            rule.contains("certificate leaf[subject.OU]"),
+            "Expected a Developer ID build"
+        );
+        // Reproduce the pre-0.1.4 check on a known signed app without logging
+        // the certificate identity. The filename form must not pass.
+        let old_check = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "-R", &rule])
+            .arg(&app)
+            .output()?;
+        ensure!(!old_check.status.success());
+        verify_signature(&app, &rule)?;
+        ensure!(verify_signature(&app, r#"identifier "invalid.bundle""#).is_err());
+        let wrong_team = format!(r#"{rule} and certificate leaf[subject.OU] = "WRONGTEAM0""#);
+        ensure!(verify_signature(&app, &wrong_team).is_err());
+        ensure!(replace_bundle(&app, zip, "invalid-version").is_err());
+        verify_signature(&app, &rule)?;
+        eprintln!(
+            "Reproduced legacy update failure and rejected the wrong bundle, team and version"
+        );
+        replace_bundle(&app, zip, env!("CARGO_PKG_VERSION"))?;
+        verify_signature(&app, &rule)?;
+        ensure!(
+            Command::new("/usr/sbin/spctl")
+                .args(["--assess", "--type", "execute"])
+                .arg(&app)
+                .output()?
+                .status
+                .success()
+        );
+        let installed = Command::new(app.join("Contents/MacOS/ember-ide"))
+            .arg("--version")
+            .output()?;
+        ensure!(
+            installed.status.success()
+                && String::from_utf8_lossy(&installed.stdout)
+                    .trim()
+                    .ends_with(env!("CARGO_PKG_VERSION"))
+        );
+        std::fs::write(app.join("Contents/Resources/Ember.icns"), b"corrupt")?;
+        ensure!(
+            verify_signature(&app, &rule).is_err(),
+            "Accepted tampered resources"
+        );
+        eprintln!(
+            "Updated the signed app atomically and verified the installed version and Gatekeeper assessment"
+        );
+        Ok(())
+    }
     pub(super) fn release(tag: &str, name: &str) -> Release {
         Release {
             tag_name: tag.into(),

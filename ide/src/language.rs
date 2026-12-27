@@ -116,8 +116,18 @@ impl InputHighlighter for Syntax {
         out
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SymbolKind {
+    Function,
+    Label,
+    Module,
+    Type,
+    Static,
+    Local,
+}
 #[derive(Clone)]
 pub struct Symbol {
+    pub kind: SymbolKind,
     pub name: String,
     pub qualified: String,
     pub detail: String,
@@ -125,8 +135,15 @@ pub struct Symbol {
     pub at: Location,
 }
 #[derive(Default)]
+struct FileSymbols {
+    items: Vec<Symbol>,
+    // Source-order row indices let the virtual list skip locals without
+    // scanning the file or copying symbol names on every frame.
+    outline: Vec<usize>,
+}
+#[derive(Default)]
 pub struct Index {
-    symbols: BTreeMap<String, Vec<Symbol>>,
+    symbols: BTreeMap<String, FileSymbols>,
     pub marks: BTreeMap<String, BTreeMap<usize, LineDecoration>>,
 }
 pub type Shared = Rc<RefCell<Index>>;
@@ -144,6 +161,7 @@ impl Index {
                 if let Some(c) = LABEL.captures(line) {
                     let name = c.get(1).or_else(|| c.get(2)).unwrap();
                     items.push(Symbol {
+                        kind: SymbolKind::Label,
                         name: name.as_str().into(),
                         qualified: name.as_str().into(),
                         detail: line.trim().into(),
@@ -190,9 +208,26 @@ impl Index {
                     "fn" | "let" | "static" | "mod" | "struct" | "enum" | "typealias" | "impl" => {}
                     _ => continue,
                 }
-                let Some(name) =
-                    ts.get(i + 1 + usize::from(ts.get(i + 1).is_some_and(|n| n.text == "mut")))
-                else {
+                let mut j = i + 1 + usize::from(ts.get(i + 1).is_some_and(|n| n.text == "mut"));
+                let mut receiver = None;
+                // The declared name in `fn Vec<T>.last(self)` is "last".
+                if t.text == "fn"
+                    && let Some(candidate) = ts.get(j)
+                {
+                    let mut k = j + 1;
+                    if ts.get(k).is_some_and(|x| x.text == "<") {
+                        while ts.get(k).is_some_and(|x| {
+                            !matches!(x.text.as_str(), "." | "(" | "{" | ";" | "=" | "fn")
+                        }) {
+                            k += 1;
+                        }
+                    }
+                    if ts.get(k).is_some_and(|x| x.text == ".") {
+                        receiver = Some(&candidate.text);
+                        j = k + 1;
+                    }
+                }
+                let Some(name) = ts.get(j) else {
                     continue;
                 };
                 if name.kind != "identifier" {
@@ -217,6 +252,7 @@ impl Index {
                     .to_owned();
                 let qualified = scopes
                     .iter()
+                    .chain(receiver)
                     .chain([&name.text])
                     .filter(|s| !s.is_empty())
                     .map(String::as_str)
@@ -230,6 +266,13 @@ impl Index {
                     .map(|k| k.docs.clone())
                     .unwrap_or_default();
                 items.push(Symbol {
+                    kind: match t.text.as_str() {
+                        "fn" => SymbolKind::Function,
+                        "let" => SymbolKind::Local,
+                        "mod" => SymbolKind::Module,
+                        "static" => SymbolKind::Static,
+                        _ => SymbolKind::Type,
+                    },
                     name: name.text.clone(),
                     qualified,
                     detail,
@@ -242,10 +285,24 @@ impl Index {
                 });
             }
         }
-        self.symbols.insert(path.into(), items);
+        let outline = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.kind != SymbolKind::Local).then_some(i))
+            .collect();
+        self.symbols
+            .insert(path.into(), FileSymbols { items, outline });
+    }
+    pub fn outline(&self, path: &str) -> impl ExactSizeIterator<Item = &Symbol> {
+        let (items, rows) = self
+            .symbols
+            .get(path)
+            .map(|s| (s.items.as_slice(), s.outline.as_slice()))
+            .unwrap_or_default();
+        rows.iter().map(move |&i| &items[i])
     }
     pub fn all(&self) -> impl Iterator<Item = &Symbol> {
-        self.symbols.values().flatten()
+        self.symbols.values().flat_map(|file| &file.items)
     }
     pub fn lookup(&self, path: &str, query: &str, line: usize) -> Option<&Symbol> {
         let name = query.rsplit("::").next()?;
@@ -442,6 +499,36 @@ pub fn diagnostics(ed: &mut EditorState, path: &str, output: &Output) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_outline_tracks_declarations_and_label_positions() {
+        let mut index = Index::default();
+        index.add(
+            "a.mbr",
+            "struct Vec<T> {}\nfn Vec<T>.last(self) { let x = 42 }\nstatic value = 0\nfn broken(",
+        );
+        index.add("b.asm", "  start:\n    mov a, 5\n next:");
+        let rows = index
+            .outline("a.mbr")
+            .map(|s| (s.name.as_str(), s.at.line, s.at.col))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("Vec", 1, 8),
+                ("last", 2, 11),
+                ("value", 3, 8),
+                ("broken", 4, 4)
+            ]
+        );
+        assert!(index.lookup("a.mbr", "x", 2).is_some());
+        let label = index.outline("b.asm").nth(1).unwrap();
+        assert_eq!(label.kind, SymbolKind::Label);
+        assert_eq!(position(&label.at), Position::new(2, 1));
+        index.add("a.mbr", "// empty");
+        index.remove("b.asm");
+        assert_eq!(index.outline("a.mbr").len(), 0);
+        assert_eq!(index.outline("b.asm").len(), 0);
+    }
     #[test]
     fn inline_docs_and_qualified_lookup_survive_an_incomplete_edit() {
         let mut index = Index::default();

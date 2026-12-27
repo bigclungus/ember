@@ -53,6 +53,7 @@ impl Ide {
             };
         let brand = row()
             .flex_1()
+            .when(cfg!(target_os = "macos"), |b| b.pl(px(12.)))
             .gap_1()
             .child(
                 row()
@@ -145,37 +146,32 @@ impl Ide {
                         .child(glyph("debug-stop", 17., RED)),
                 )
                 .child(rule());
+        } else if compact {
+            actions = actions
+                .child(shortcut("build", "tools", "Build", Action::Build, cx))
+                .child(shortcut(
+                    "debug",
+                    "debug-alt",
+                    "Debug from entry",
+                    Action::Debug,
+                    cx,
+                ));
         } else {
             actions = actions
-                .child(shortcut("save", "save", "Save file", Action::Save, cx))
-                .child(rule());
-            if compact {
-                actions = actions
-                    .child(shortcut("build", "tools", "Build", Action::Build, cx))
-                    .child(shortcut(
-                        "debug",
-                        "debug-alt",
-                        "Debug from entry",
-                        Action::Debug,
-                        cx,
-                    ));
-            } else {
-                actions = actions
-                    .child(command(
-                        "tools",
-                        "Build",
-                        "Build project",
-                        Action::Build,
-                        cx,
-                    ))
-                    .child(command(
-                        "debug-alt",
-                        "Debug",
-                        "Debug from entry",
-                        Action::Debug,
-                        cx,
-                    ));
-            }
+                .child(command(
+                    "tools",
+                    "Build",
+                    "Build project",
+                    Action::Build,
+                    cx,
+                ))
+                .child(command(
+                    "debug-alt",
+                    "Debug",
+                    "Debug from entry",
+                    Action::Debug,
+                    cx,
+                ));
         }
         let run = hit("run", cx, move |s, w, cx| s.act(act.clone(), w, cx))
             .gap(px(6.))
@@ -285,7 +281,8 @@ impl Ide {
             }
             let color = if active {
                 ORANGE
-            } else if id == "collab" && self.session.is_some() {
+            } else if id == "collab" && self.session.as_ref().is_some_and(share::Session::connected)
+            {
                 GREEN
             } else {
                 0x919fb6

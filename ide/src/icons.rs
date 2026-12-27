@@ -114,6 +114,8 @@ icons!(
     "sign-out",
     "sparkle",
     "split-horizontal",
+    "symbol-class",
+    "symbol-method",
     "symbol-numeric",
     "symbol-operator",
     "symbol-variable",

@@ -31,7 +31,6 @@ fn folder(id: String, depth: f32, name: String, collapsed: bool, cx: &mut Cx) ->
 enum TreeRow {
     Folder(String, f32, String),
     File(String, f32),
-    Dependencies,
 }
 
 // Simulator ticks and cursor moves should not rebuild or sort the explorer.
@@ -42,15 +41,21 @@ pub(crate) struct FileTree {
     references: Vec<String>,
     collapsed: BTreeSet<String>,
     rows: Vec<TreeRow>,
+    dependency_rows: Vec<TreeRow>,
     target: Option<String>,
     scroll: gpui::UniformListScrollHandle,
+    dependency_scroll: gpui::UniformListScrollHandle,
+    dependencies_open: bool,
+    outline_open: bool,
 }
 impl FileTree {
     pub(crate) fn reveal(&mut self, path: &str, collapsed: &mut BTreeSet<String>) {
         if path.starts_with("docs:") {
             return;
         }
-        if !path.contains(":/") {
+        if path.contains(":/") {
+            self.dependencies_open = true;
+        } else {
             collapsed.remove("workspace");
         }
         let mut prefix = String::new();
@@ -78,18 +83,21 @@ impl FileTree {
             if !collapsed.contains("workspace") {
                 Self::append(&mut self.rows, files, collapsed);
             }
-            if refs.keys().any(|p| !p.starts_with("docs:")) {
-                self.rows.push(TreeRow::Dependencies);
-                Self::append(&mut self.rows, refs, collapsed);
-            }
+            self.dependency_rows.clear();
+            Self::append(&mut self.dependency_rows, refs, collapsed);
         }
-        if let Some(path) = self.target.take()
-            && let Some(i) = self
-                .rows
+        if let Some(path) = self.target.take() {
+            let (rows, scroll) = if refs.contains_key(&path) {
+                (&self.dependency_rows, &self.dependency_scroll)
+            } else {
+                (&self.rows, &self.scroll)
+            };
+            if let Some(i) = rows
                 .iter()
                 .position(|row| matches!(row,TreeRow::File(p,_) if path==*p))
-        {
-            self.scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
+            {
+                scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
+            }
         }
     }
     fn append(rows: &mut Vec<TreeRow>, files: &Files, collapsed: &BTreeSet<String>) {
@@ -136,15 +144,170 @@ impl FileTree {
         }
     }
 }
+fn section_header(
+    label: &'static str,
+    open: bool,
+    cx: &mut Cx,
+    toggle: impl Fn(&mut Ide) + 'static,
+) -> Stateful<Div> {
+    hit(label, cx, move |s, _, _| toggle(s))
+        .w_full()
+        .h(px(29.))
+        .pl(px(9.))
+        .gap(px(5.))
+        .border_t_1()
+        .border_color(rgb(EDGE))
+        .bg(rgb(BASE))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(MUTED))
+        .hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .child(glyph(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            13.,
+            MUTED,
+        ))
+        .child(label)
+}
+
+// Short sections fit their contents. Even with both lists at their maximum
+// height, the workspace retains its own scrollable area above them.
+fn section_body(rows: usize) -> Div {
+    col()
+        .flex_none()
+        .w_full()
+        .h(px(26. * rows.clamp(1, 9) as f32))
+        .max_h(gpui::relative(0.28))
+        .overflow_hidden()
+}
+
 impl Ide {
+    fn dependencies(&self, cx: &mut Cx) -> Div {
+        let manifest = self.project.entry.rsplit_once('/').map_or_else(
+            || "ember.toml".to_owned(),
+            |(dir, _)| format!("{dir}/ember.toml"),
+        );
+        let exists = self.project.files.contains_key(&manifest);
+        let action = hit("dependency-manifest", cx, move |s, w, cx| {
+            if exists {
+                s.open(&manifest, None, w, cx);
+            } else {
+                s.ask(Prompt::New, &manifest, w, cx);
+            }
+        })
+        .w_full()
+        .h(px(26.))
+        .pl(px(27.))
+        .gap(px(8.))
+        .text_color(rgb(0xc6cfdf))
+        .hover(|b| b.bg(rgb(HOVER)))
+        .child(glyph("settings-gear", 16., 0xe3c38c))
+        .child(if exists {
+            "Open manifest"
+        } else {
+            "Create ember.toml"
+        });
+        let count = self.file_tree.dependency_rows.len();
+        section_body(count + 1)
+            .child(action)
+            .when(count > 0, |body| {
+                body.child(
+                    gpui::uniform_list(
+                        "dependency-tree",
+                        count,
+                        cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .filter_map(|i| s.file_tree.dependency_rows.get(i))
+                                .map(|row| s.tree_row(row, cx))
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&self.file_tree.dependency_scroll)
+                    .flex_1()
+                    .min_h_0(),
+                )
+            })
+    }
+    fn outline(&self, cx: &mut Cx) -> Div {
+        let path = &self.project.active;
+        let count = self.index.borrow().outline(path).len();
+        if count == 0 {
+            return section_body(1).child(
+                row()
+                    .h_full()
+                    .pl(px(27.))
+                    .text_size(px(12.))
+                    .text_color(rgb(FAINT))
+                    .child(if path.is_empty() {
+                        "No file open"
+                    } else {
+                        "No symbols"
+                    }),
+            );
+        }
+        section_body(count).child(
+            gpui::uniform_list(
+                SharedString::from(format!("outline-{path}")),
+                count,
+                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                    s.index
+                        .borrow()
+                        .outline(&s.project.active)
+                        .enumerate()
+                        .skip(range.start)
+                        .take(range.len())
+                        .map(|(i, symbol)| {
+                            use language::SymbolKind::*;
+                            let (icon, color) = match symbol.kind {
+                                Function => ("symbol-method", 0xc5a3ff),
+                                Type => ("symbol-class", 0xe3c38c),
+                                Module => ("layers", GREEN),
+                                Label => ("key", GREEN),
+                                Static | Local => ("symbol-variable", 0x86c7ff),
+                            };
+                            let at = symbol.at.clone();
+                            hit(format!("symbol-{i}"), cx, move |s, w, cx| {
+                                s.open(&at.path, Some(&at), w, cx);
+                                if let Some(editor) = s.current() {
+                                    editor.focus_handle(cx).focus(w, cx);
+                                }
+                            })
+                            .h(px(26.))
+                            .w_full()
+                            .pl(px(14.))
+                            .pr(px(10.))
+                            .gap(px(8.))
+                            .tooltip(tip(symbol.detail.clone()))
+                            .hover(|b| b.bg(rgb(HOVER)))
+                            .when(symbol.at.line == s.source_line, |b| b.bg(rgb(ACTIVE)))
+                            .child(glyph(icon, 15., color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(symbol.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .text_size(px(11.))
+                                    .child(symbol.at.line.to_string()),
+                            )
+                            .into_any_element()
+                        })
+                        .collect()
+                }),
+            )
+            .size_full(),
+        )
+    }
     fn tree_row(&self, item: &TreeRow, cx: &mut Cx) -> gpui::AnyElement {
         match item {
-            TreeRow::Dependencies => title("DEPENDENCIES")
-                .w_full()
-                .h(px(26.))
-                .border_t_1()
-                .border_color(rgb(EDGE))
-                .into_any_element(),
             TreeRow::Folder(prefix, depth, label) => {
                 let closed = self.collapsed.contains(prefix);
                 let mut item = folder(prefix.clone(), *depth, label.clone(), closed, cx);
@@ -265,7 +428,7 @@ impl Ide {
         .track_scroll(&self.file_tree.scroll)
         .flex_1()
         .min_h_0();
-        if !self.project.files.is_empty() {
+        if !self.file_tree.rows.is_empty() {
             tree = tree.child(list);
         }
         col()
@@ -306,12 +469,75 @@ impl Ide {
                     )),
             )
             .child(tree)
+            .child(section_header(
+                "DEPENDENCIES",
+                self.file_tree.dependencies_open,
+                cx,
+                |s| {
+                    s.file_tree.dependencies_open = !s.file_tree.dependencies_open;
+                },
+            ))
+            .when(self.file_tree.dependencies_open, |b| {
+                b.child(self.dependencies(cx))
+            })
+            .child(section_header(
+                "OUTLINE",
+                self.file_tree.outline_open,
+                cx,
+                |s| {
+                    s.file_tree.outline_open = !s.file_tree.outline_open;
+                    if s.file_tree.outline_open {
+                        s.refresh_symbols();
+                    }
+                },
+            ))
+            .when(self.file_tree.outline_open, |b| b.child(self.outline(cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn explorer_sections_resize_the_file_tree_and_jump_to_a_symbol(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (ide, cx) = cx.add_window_view(|w, cx| {
+            let files =
+                Files::from([("main.mbr".into(), "fn first() {}\n\nfn second() {}".into())]);
+            let mut p = Project::from_files("Outline", files);
+            p.guest = true;
+            Ide::with_project(p, "Ready".into(), w, cx)
+        });
+        let scroll = cx.read(|cx| ide.read(cx).file_tree.scroll.0.borrow().base_handle.clone());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+            scroll.bounds()
+        };
+        let initial = draw(cx);
+        let x = initial.center().x;
+        let click = |cx: &mut gpui::VisualTestContext, y| {
+            cx.simulate_click(gpui::point(x, y), gpui::Modifiers::none());
+            draw(cx)
+        };
+        // Two 29px headers sit immediately below the workspace list.
+        let outline = click(cx, initial.bottom() + px(43.));
+        assert_eq!(initial.bottom() - outline.bottom(), px(52.));
+        // Click the second 26px row. The blank source line is skipped.
+        click(cx, outline.bottom() + px(58. + 39.));
+        cx.read(|cx| {
+            let cursor = ide.read(cx).current().unwrap().read(cx).cursor_position();
+            assert_eq!((cursor.line, cursor.character), (2, 3));
+        });
+        let both = click(cx, outline.bottom() + px(14.));
+        assert!(both.bottom() < outline.bottom());
+        assert_eq!(click(cx, both.bottom() + px(14.)), outline);
+        assert_eq!(click(cx, outline.bottom() + px(43.)), initial);
+    }
 
     #[test]
     fn explorer_sorts_folders_first_and_reveals_nested_files() {
@@ -327,7 +553,7 @@ mod tests {
         let mut closed: BTreeSet<String> = ["z/".into(), "z/sub/".into(), "std:/".into()].into();
         let mut tree = FileTree::default();
         tree.update(&files, &refs, &closed);
-        assert_eq!(tree.rows.len(), 4);
+        assert_eq!(tree.rows.len(), 2);
         assert!(matches!(&tree.rows[0],TreeRow::Folder(p,_,_) if p=="z/"));
         tree.reveal("z/sub/first.mbr", &mut closed);
         tree.update(&files, &refs, &closed);
@@ -337,5 +563,23 @@ mod tests {
         files.insert("b.mbr".into(), String::new());
         tree.update(&files, &refs, &closed);
         assert!(matches!(&tree.rows[4],TreeRow::File(p,_) if p=="b.mbr"));
+    }
+    #[test]
+    fn dependencies_reveal_without_opening_an_empty_workspace_or_outline() {
+        let mut tree = FileTree::default();
+        let refs = Files::from([
+            ("docs://Ember".into(), String::new()),
+            ("std://lib.mbr".into(), String::new()),
+        ]);
+        let mut closed = BTreeSet::from(["workspace".into(), "std:/".into()]);
+        tree.update(&Files::new(), &refs, &closed);
+        assert!(!tree.outline_open && !tree.dependencies_open);
+        assert_eq!(tree.dependency_rows.len(), 1);
+        tree.reveal("std://lib.mbr", &mut closed);
+        tree.update(&Files::new(), &refs, &closed);
+        assert!(tree.dependencies_open && !tree.outline_open);
+        assert!(closed.contains("workspace"));
+        assert!(tree.rows.is_empty());
+        assert!(matches!(&tree.dependency_rows[1], TreeRow::File(p, _) if p == "std://lib.mbr"));
     }
 }

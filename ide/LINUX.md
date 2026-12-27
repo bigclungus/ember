@@ -2,6 +2,16 @@
 
 Use the x86-64 build on an X11 or Wayland desktop. The portable ZIP is built on Ubuntu 24.04 and tested for packaging on Arch Linux. It needs a recent glibc, a working Vulkan graphics driver and the system libraries below. You do not need Rust or Node to run it.
 
+## Install or update in one command
+
+Run as your desktop user. The [installer](packaging/linux/install-linux.sh) downloads the matching package into a temporary directory, checks its SHA-256 before installing, and removes the temporary files when done.
+
+```sh
+curl -fsSL https://github.com/bigclungus/ember/releases/latest/download/install-linux.sh | bash
+```
+
+On Arch the script uses **Option 2**. Only pacman needs elevated privileges. Review its prompt to confirm the transaction. Other distributions use **Option 1** and need `unzip`. To keep an existing per-user installation on Arch, use the in-app updater instead.
+
 ## Download
 
 Get the portable ZIP or Arch package from [the latest GitHub Release](https://github.com/bigclungus/ember/releases/latest). Development builds are available in [Actions](https://github.com/bigclungus/ember/actions/workflows/ide.yml) under **Ember-linux-x64**. Extract the Actions archive once to find the ZIP and package. Choose one installation method. Check a downloaded release file from the same directory as SHA256SUMS with `sha256sum --check --ignore-missing SHA256SUMS`.
@@ -36,7 +46,7 @@ From the download directory, substitute the exact filename you downloaded. Insta
 
 ```sh
 sudo pacman -Syu
-sudo pacman -U ./ember-ide-0.1.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ember-ide-0.1.4-1-x86_64.pkg.tar.zst
 ember-ide --version
 ember-ide
 ```
@@ -45,7 +55,7 @@ The package owns `/usr/bin/ember-ide`, the **Ember IDE** menu entry, icon and th
 
 ## Verify the desktop setup
 
-* Press **F5** on the Starter workspace. **Devices** should show “Hello, Ember!” with GPIO pin 0 lit. Hardware audio starts muted. To use the speaker with PipeWire, install `pipewire-alsa` if needed.
+* Use **F1 → Open Starter workspace**, then press **F5**. **Devices** should show “Hello, Ember!” with GPIO pin 0 lit. Hardware audio starts muted. To use the speaker with PipeWire, install `pipewire-alsa` if needed.
 * If file dialogs are missing, install your desktop's [portal backend](https://wiki.archlinux.org/title/XDG_Desktop_Portal) with file chooser support, such as `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`, and log in again.
 * For graphics startup errors, check `vulkaninfo --summary` from `vulkan-tools` and your [Vulkan driver](https://wiki.archlinux.org/title/Vulkan). For example, AMD uses `vulkan-radeon` and Intel uses `vulkan-intel`. Use `vulkan-swrast` only for software rendering tests.
 * For an Ubuntu 24.04 desktop, the corresponding packages include `libasound2t64 libfontconfig1 libfreetype6 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 fonts-dejavu-core curl xdg-desktop-portal xdg-utils unzip`.

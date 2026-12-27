@@ -388,6 +388,7 @@ impl Ide {
                         cx,
                     );
                     self.session = Some(session);
+                    self.share_status = "Connecting…".into();
                     self.panel = Panel::Share;
                 }
                 _ => {}

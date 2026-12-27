@@ -12,11 +12,15 @@ Each runner caches Cargo registry data and compiled dependencies from `ide/targe
 
 Pushes to `native-ide` and `main` in `bigclungus/ember` and version tags use Developer ID signing. Missing signing secrets or failed verification stop the macOS build. Pushes and manual builds on `main` and release tag pushes require notarization. CI staples the ticket and verifies the extracted ZIP with codesign, stapler and Gatekeeper. Pull requests, manual runs off main and forks receive an ad hoc signed preview without access to the certificate. macOS Gatekeeper may block previews without notarization. Windows binaries are unsigned.
 
+### Upgrading older Mac builds
+
+If Ember IDE 0.1.3 or earlier reports “Application signature mismatch”, quit Ember, [download the current Mac ZIP](https://github.com/bigclungus/ember/releases/latest/download/Ember-macos-arm64.zip), unzip it, and replace Ember.app in Applications. Your workspaces are stored separately. The installed updater needs this manual replacement once. From 0.1.4, release builds test the updater against an actual signed release, including rejection of the wrong version, bundle ID and signing team.
+
 ## Publish an update
 
-1. Update the version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release.
+1. Update the version in `ide/Cargo.toml` and refresh `ide/Cargo.lock`. Use a stable three-part version higher than the previous release. Add a matching `## X.Y.Z` section in [CHANGELOG.md](CHANGELOG.md) with one `- ` bullet per change since the previous release. Preview the release with `python3 ide/packaging/release_notes.py X.Y.Z` (Python 3.11 or newer). CI reads versions from the locked packages and the web manifest.
 2. Review all three builds before merging to `main`. Verify workspace open and save, run and stop, stepping and hardware output.
-3. On a push to `main`, a successful build of an unpublished version creates an `ide-vX.Y.Z` tag on that commit and a GitHub Release containing all four binaries and SHA256SUMS. Later builds of the same version leave the release untouched. To release an explicit commit by hand, push a matching tag instead. Only one workflow should own a version.
+3. On a push to `main`, a successful build of an unpublished version creates an `ide-vX.Y.Z` tag on that commit and a GitHub Release containing all four builds, the Linux installer and SHA256SUMS. The installer pins the release version and both Linux checksums. Later builds of the same version leave the release untouched. To release an explicit commit by hand, push a matching tag instead. Only one workflow should own a version.
 4. On an older installation, run **Check for updates** in the command palette, install the offered release, save your files and reopen Ember. Check the version again.
 
 The updater checks GitHub at launch and on request. It chooses the highest newer stable IDE version available for the current architecture among the 50 most recent releases. Installation requires a click. It downloads over HTTPS and checks the exact size and SHA-256 against the [GitHub API release asset metadata](https://docs.github.com/en/rest/releases/releases). No workspace contents or credentials go to GitHub for update checks.

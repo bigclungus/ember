@@ -46,7 +46,7 @@ pub(super) enum Incoming {
     Members(Vec<String>),
     Data(String, Vec<u8>),
     Status(&'static str),
-    Ended,
+    Ended(&'static str),
 }
 
 struct Room {
@@ -85,7 +85,14 @@ impl Room {
         args["token"] = json!(self.token);
         args["room"] = json!(self.room);
         args["id"] = json!(self.id);
-        Ok(self.http.post(ENDPOINT).send_json(args)?.into_body())
+        // Match web/peer-net.ts exactly. The relay rejects the charset
+        // parameter that ureq adds to send_json by default.
+        Ok(self
+            .http
+            .post(ENDPOINT)
+            .content_type("application/json")
+            .send_json(args)?
+            .into_body())
     }
     fn seal(&self, to: &str, data: &[u8]) -> String {
         let iv = random::<12>();
@@ -135,8 +142,12 @@ impl Room {
                 Ok(reply) => reply,
                 Err(err) => {
                     let status = match err {
+                        ureq::Error::StatusCode(403) => {
+                            let _ = tx.send(Incoming::Ended("Sharing refused by relay (HTTP 403)"));
+                            return;
+                        }
                         ureq::Error::StatusCode(404) if !self.owner => {
-                            let _ = tx.send(Incoming::Ended);
+                            let _ = tx.send(Incoming::Ended("Sharing ended or invite expired"));
                             return;
                         }
                         ureq::Error::StatusCode(410 | 404) => {
@@ -144,8 +155,16 @@ impl Room {
                             op = if self.owner { "create" } else { "join" };
                             "Rejoining…"
                         }
-                        ureq::Error::StatusCode(409) => "Room full (8 people)",
-                        _ => "Reconnecting…",
+                        ureq::Error::StatusCode(409) => "Room full (8 people). Retrying…",
+                        ureq::Error::StatusCode(429) => "Relay rate limit reached. Retrying…",
+                        ureq::Error::StatusCode(500..=599) => "Relay unavailable. Retrying…",
+                        ureq::Error::Timeout(_) => "Relay timed out. Retrying…",
+                        ureq::Error::HostNotFound => "Relay address not found. Retrying…",
+                        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => {
+                            "Secure connection failed. Retrying…"
+                        }
+                        ureq::Error::Json(_) => "Invalid relay reply. Retrying…",
+                        _ => "Cannot reach relay. Retrying…",
                     };
                     if tx.send(Incoming::Status(status)).is_err() {
                         return;
@@ -338,6 +357,38 @@ impl Batches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registration_matches_the_web_relay_content_type_and_stops_on_denial() {
+        use ureq::{
+            Body, SendBody,
+            http::{Request, Response},
+            middleware::MiddlewareNext,
+        };
+
+        // Intercept the final request, after ureq has serialized the body and
+        // applied its default headers. Never send test credentials off-device.
+        fn denied(
+            req: Request<SendBody>,
+            _: MiddlewareNext,
+        ) -> Result<Response<Body>, ureq::Error> {
+            assert_eq!(req.method(), "POST");
+            assert_eq!(req.uri(), ENDPOINT);
+            assert_eq!(req.headers()["content-type"], "application/json");
+            Err(ureq::Error::StatusCode(403))
+        }
+        let mut room = Room::new(true, &[23; 32]);
+        room.http = ureq::Agent::config_builder()
+            .middleware(denied)
+            .build()
+            .new_agent();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || room.receive(tx));
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Incoming::Ended(reason)) if reason.contains("403"))
+        );
+        worker.join().unwrap();
+    }
+
     #[test]
     fn browser_mailbox_envelope() {
         // Fixture from Node's AES-256-GCM with the web/peer-net.ts frame,

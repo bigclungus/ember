@@ -83,6 +83,7 @@ struct Ide {
     references: Files,
     editors: BTreeMap<String, Entity<EditorState>>,
     index: language::Shared,
+    pending_symbols: BTreeSet<String>,
     listing: Entity<EditorState>,
     live: bool,
     source_line: usize,
@@ -178,6 +179,7 @@ impl Ide {
             references: Files::new(),
             editors: BTreeMap::new(),
             index,
+            pending_symbols: BTreeSet::new(),
             listing,
             live: false,
             source_line: 0,
@@ -301,6 +303,7 @@ impl Ide {
         self.editors.clear();
         self.references.clear();
         *self.index.borrow_mut() = Default::default();
+        self.pending_symbols.clear();
         self.page = 0;
         self.output = None;
         self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
@@ -385,6 +388,7 @@ impl Ide {
                         let text = e.read(cx).value().to_string();
                         if s.project.files.get(&p) != Some(&text) {
                             s.project.files.insert(p.clone(), text);
+                            s.pending_symbols.insert(p.clone());
                             s.modified(w, cx);
                         }
                     }
@@ -469,6 +473,7 @@ impl Ide {
             });
         }
         self.index.borrow_mut().add(&p, &t);
+        self.pending_symbols.remove(&p);
         self.project.files.insert(p, t);
     }
     fn build(&mut self, step: Option<Step>, cx: &mut Cx) {
@@ -488,13 +493,18 @@ impl Ide {
         self.engine.send(command);
         Ok(())
     }
-    fn compile(&mut self, entry: String, step: Option<Step>, cx: &mut Cx) {
-        self.pending = None;
-        for (p, _) in &self.editors {
-            if let Some(t) = self.project.files.get(p) {
-                self.index.borrow_mut().add(p, t);
+    // Reuse the edit debounce. Guests and empty buffers do not always trigger
+    // a build, and unchanged open tabs do not need to be lexed again.
+    fn refresh_symbols(&mut self) {
+        for path in std::mem::take(&mut self.pending_symbols) {
+            if let Some(text) = self.project.files.get(&path) {
+                self.index.borrow_mut().add(&path, text);
             }
         }
+    }
+    fn compile(&mut self, entry: String, step: Option<Step>, cx: &mut Cx) {
+        self.pending = None;
+        self.refresh_symbols();
         if entry.is_empty() {
             self.status = "Select an entry file".into();
             return;
@@ -695,14 +705,21 @@ impl Ide {
             self.drawing = !self.drawing;
             self.engine.send(Command::RenderDevices(self.drawing));
         }
-        if self.persist.is_some_and(|t| Instant::now() >= t) {
+        let now = Instant::now();
+        let save = self.persist.is_some_and(|t| now >= t);
+        let compile = self.pending.is_some_and(|t| now >= t);
+        if (save || compile) && !self.pending_symbols.is_empty() {
+            self.refresh_symbols();
+            cx.notify();
+        }
+        if save {
             self.persist = None;
             if let Err(e) = self.project.autosave() {
                 self.error(e);
                 cx.notify();
             }
         }
-        if self.pending.is_some_and(|t| Instant::now() >= t) {
+        if compile {
             if self.session.is_some() || self.project.guest {
                 self.pending = None;
             } else {

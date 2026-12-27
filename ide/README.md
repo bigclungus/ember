@@ -4,6 +4,16 @@ Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Wind
 
 [Download the latest release](https://github.com/bigclungus/ember/releases/latest). For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. Test these early builds on a copy of your project.
 
+## Install or update on Linux
+
+Run this as your desktop user on x86-64 Linux. Arch uses [Option 2](LINUX.md#option-2-system-wide-arch-package) and asks for confirmation through `sudo pacman -U`. Other distributions get the per-user install.
+
+```sh
+curl -fsSL https://github.com/bigclungus/ember/releases/latest/download/install-linux.sh | bash
+```
+
+[Review the installer](packaging/linux/install-linux.sh). Each release pins its own package URLs and SHA-256 digests. If you installed the portable version on Arch, update it in Ember to keep using that copy.
+
 ![Ember running the Starter project with the board memory map and CPU registers open](assets/workbench.png)
 
 ## Build from source
@@ -25,6 +35,8 @@ cargo test --locked --workspace
 pnpm test
 ```
 
+To test sharing against the public relay, run `cargo test --locked --manifest-path ide/Cargo.toml web_peer_round_trip -- --ignored`. It starts a temporary session with a synthetic file and checks two-way edits and presence against the web collaboration client under Node.
+
 ## Try it
 
 The first launch and each new workspace start empty. Create a file with **Ctrl+N** or **Command+N**. The default workspace automatically saves your edits. Existing projects, including an edited Starter workspace, are available under **Open workspace**.
@@ -32,6 +44,8 @@ The first launch and each new workspace start empty. Create a file with **Ctrl+N
 To try the example, press **F1**, select **Open Starter workspace**, choose **Devices**, and press **F5**. Expect the display to say “Hello, Ember!” and GPIO pin 0 to light. Open **Live ASM**, select a line in the factorial function and press F9. **Debug** loads the first instruction. F5 continues to the breakpoint. Inspect a call frame, expand locals, and click an address to follow it in Memory.
 
 Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the bottom panel and CPU inspector. On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
+
+At the bottom of Explorer, expand **Outline** to jump to declarations in the active Ember file or labels in assembly. Expand **Dependencies** to browse library sources or open or create the project manifest. Both sections start collapsed.
 
 The GPUI tests exercise tab navigation, edits, breakpoints, board configuration, starting and continuing the Starter program, populated device, memory and stack views, and stopping.
 
@@ -59,7 +73,7 @@ Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Op
 * **Compiler and debugger** use the same instruction execution and fault mapping as WebAssembly. Build requests coalesce during slow dependency resolution. The simulator paces execution separately from editor redraws, shares copy-on-write RAM with debugger snapshots, and skips hidden screen rendering while running. **Stages** includes tokens, AST nodes, types, specializations, instructions and encoded words.
 * **Hardware** edits board.toml and ordinary TypeScript files. Board form changes reserialize TOML, so use the text editor to retain comments. Configure settings and port maps with JSON objects. Oxc parses and transpiles TypeScript. It does not run a TypeScript type checker. Only imports from ./sdk or ./sdk.js resolve. QuickJS has a memory limit and interrupt deadline. Review untrusted code before running it. The VM runs inside Ember's process.
 * **Screens** use GPUI quads, monospace text and full-frame image buffers. The unchanged Text720 template uses a Rust rasterizer. Edits restore the custom QuickJS rendering path. The canvas adapter supports fillRect, clearRect, fillText, createImageData and full-frame putImageData. Other browser and DOM APIs are unavailable. Audio starts muted.
-* **Share** uses the existing encrypted HTTP relay, Yjs-compatible Yrs updates, participant navigation and local undo. The desktop client has no direct WebRTC transport. Peer positions highlight rows. Shared sessions require explicit builds. Guests can fork before leaving. Links grant edit access to every workspace file.
+* **Share** works across desktop and web. After **Start sharing**, wait for **Connected via relay** and select **Copy invite link**. Open it in a browser or paste it into **Join with link** in another desktop app. The connection uses the existing encrypted HTTP relay, Yjs-compatible Yrs updates, participant navigation and local undo. The desktop client has no direct WebRTC transport. Peer positions highlight rows. Shared sessions require explicit builds. Guests can fork before leaving. Links grant edit access to every workspace file.
 * **Chat** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
 * **Updates** check stable GitHub releases at launch. Confirm installation and reopen the app when ready. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
 
