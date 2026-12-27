@@ -244,12 +244,12 @@ impl Ide {
         );
         if !root_closed && self.project.files.is_empty() {
             tree = tree.child(
-                col()
-                    .gap_1()
-                    .py_2()
-                    .px_3()
-                    .child(action("New file", Action::Ask(Prompt::New), cx).bg(rgb(ACTIVE)))
-                    .child(action("Open folder", Action::Folder, cx).bg(rgb(ACTIVE))),
+                div()
+                    .pl(px(27.))
+                    .pt_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(FAINT))
+                    .child("No files yet"),
             );
         }
         let list = gpui::uniform_list(
@@ -265,7 +265,9 @@ impl Ide {
         .track_scroll(&self.file_tree.scroll)
         .flex_1()
         .min_h_0();
-        tree = tree.child(list);
+        if !self.project.files.is_empty() {
+            tree = tree.child(list);
+        }
         col()
             .w(px(self.explorer_width))
             .h_full()

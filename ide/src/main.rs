@@ -146,7 +146,7 @@ impl Ide {
         let project = std::env::args_os()
             .nth(1)
             .map(|p| Project::open(std::path::Path::new(&p)))
-            .unwrap_or_else(|| Project::load("Starter"));
+            .unwrap_or_else(|| Project::load(Project::DEFAULT_NAME));
         let (project, status) = match project {
             Ok(p) => (p, "Ready".to_string()),
             Err(e) => (
@@ -163,12 +163,13 @@ impl Ide {
         let index = Rc::new(RefCell::new(language::Index::default()));
         let listing = cx.new(|cx| language::editor(LISTING, "", &index, w, cx));
         let query = cx.new(|cx| InputState::new(w, cx));
-        cx.subscribe_in(&query, w, |s, _, event: &InputEvent, w, cx| match event {
+        // The window capture handler owns Enter. A second PressEnter handler
+        // would also submit any prompt the selected command just opened.
+        cx.subscribe_in(&query, w, |s, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 s.choice = 0;
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => s.submit(w, cx),
             _ => {}
         })
         .detach();
@@ -276,9 +277,15 @@ impl Ide {
         for (p, t) in self.project.files.iter().chain(&self.references) {
             self.index.borrow_mut().add(p, t);
         }
+        if self.project.files.is_empty() {
+            self.inspector = false;
+            self.panel = Panel::Hidden;
+            self.previous_panel = Panel::Output;
+            w.set_window_title(&format!("{}   ·   Ember", self.project.name));
+        }
         self.open(&self.project.active.clone(), None, w, cx);
         self.breakpoints(cx);
-        if !self.project.guest {
+        if !self.project.guest && self.should_check_entry() {
             self.pending = Some(Instant::now());
         }
     }
@@ -287,6 +294,9 @@ impl Ide {
         self.clear_frame(w);
         self.engine = Engine::new();
         self.drawing = false;
+        if self.project.files.is_empty() && !p.files.is_empty() {
+            self.inspector = true;
+        }
         self.project = p;
         self.editors.clear();
         self.references.clear();
@@ -418,9 +428,24 @@ impl Ide {
         }
         self.changed = true;
     }
+    // Let a new file stay blank until the first edit. An explicit Build
+    // still runs, and clearing previously compiled source invalidates it.
+    fn should_check_entry(&self) -> bool {
+        let key = if asm(&self.project.active) {
+            &self.project.active
+        } else {
+            &self.project.entry
+        };
+        self.project
+            .files
+            .get(key)
+            .is_some_and(|t| self.output.is_some() || !t.trim().is_empty())
+    }
     fn modified(&mut self, w: &mut Window, cx: &mut Cx) {
         self.invalidate(w, cx);
-        self.pending = Some(Instant::now() + Duration::from_millis(315));
+        self.pending = self
+            .should_check_entry()
+            .then(|| Instant::now() + Duration::from_millis(315));
         self.persist = Some(Instant::now() + Duration::from_millis(600));
         if let Some(session) = &mut self.session {
             if let Err(e) = session.sync(&self.project.files, &self.project.entry) {
@@ -570,7 +595,10 @@ impl Ide {
                     format!("Built {}", out.entry)
                 } else {
                     self.panel = Panel::Problems;
-                    format!("{} problems", out.diagnostics.len())
+                    match out.diagnostics.len() {
+                        1 => "1 problem".into(),
+                        n => format!("{n} problems"),
+                    }
                 };
                 for (path, ed) in &self.editors {
                     ed.update(cx, |ed, cx| {
@@ -829,6 +857,36 @@ fn main() {
         });
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn empty_workspace_has_no_scheduled_build_and_accepts_first_file(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|window, cx| {
+        let mut project = Project::from_files("Blank", Files::new());
+        project.guest = true;
+        Ide::with_project(project, "Ready".into(), window, cx)
+    });
+    cx.read(|cx| {
+        let s = ide.read(cx);
+        assert!(s.current().is_none() && s.pending.is_none() && s.output.is_none());
+        assert!(s.project.tabs.is_empty() && s.panel == Panel::Hidden && !s.inspector);
+    });
+    cx.simulate_keystrokes("f1");
+    cx.simulate_input("New workspace");
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| assert!(ide.read(cx).prompt == Some(Prompt::NewWorkspace)));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("ctrl-n");
+    cx.simulate_input("first.mbr");
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        let p = &ide.read(cx).project;
+        assert_eq!(p.files.len(), 1);
+        assert_eq!(p.entry, "first.mbr");
+        assert_eq!(p.active, p.entry);
+        assert!(ide.read(cx).pending.is_none());
+    });
+}
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
 fn editing_and_navigation(cx: &mut gpui::TestAppContext) {

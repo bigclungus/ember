@@ -36,7 +36,7 @@ From the download directory, substitute the exact filename you downloaded. Insta
 
 ```sh
 sudo pacman -Syu
-sudo pacman -U ./ember-ide-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./ember-ide-0.1.3-1-x86_64.pkg.tar.zst
 ember-ide --version
 ember-ide
 ```

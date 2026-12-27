@@ -143,9 +143,16 @@ fn atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>, new: boo
     Ok(())
 }
 impl Project {
+    pub const DEFAULT_NAME: &'static str = "Workspace";
+
     pub fn load(name: &str) -> Result<Self> {
-        let path = store(name)?;
-        if name == "Starter" && !path.exists() {
+        Self::load_at(name, &store(name)?)
+    }
+    fn load_at(name: &str, path: &Path) -> Result<Self> {
+        if name == Self::DEFAULT_NAME && !path.try_exists()? {
+            return Ok(Self::from_files(name, Files::new()));
+        }
+        if name == "Starter" && !path.try_exists()? {
             let mut files = crate::hardware::starter();
             files.insert("main.mbr".into(), WELCOME.into());
             files.insert("sum.asm".into(), SUM.into());
@@ -330,6 +337,24 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_workspace_is_blank_and_saved_work_is_preserved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Workspace.json");
+        let mut p = Project::load_at(Project::DEFAULT_NAME, &path)?;
+        assert!(
+            p.files.is_empty() && p.tabs.is_empty() && p.active.is_empty() && p.entry.is_empty()
+        );
+        assert!(!path.exists());
+        let example = Project::load_at("Starter", &dir.path().join("Starter.json"))?;
+        assert!(example.files.contains_key("board.toml"));
+        p.files.insert("app.mbr".into(), "fn main() {}".into());
+        fs::write(&path, serde_json::to_vec(&p)?)?;
+        let restored = Project::load_at(Project::DEFAULT_NAME, &path)?;
+        assert_eq!(restored.files, p.files);
+        assert_eq!(restored.active, "app.mbr");
+        Ok(())
+    }
     #[test]
     fn folder_zip_conflict() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -105,6 +105,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Open local folder", Folder),
         ("Open workspace ZIP", Import),
         ("Open saved workspace", Ask(Prompt::Workspace)),
+        ("Open Starter workspace", Switch("Starter".into())),
         ("New workspace", Ask(Prompt::NewWorkspace)),
         ("Fork current workspace", Ask(Prompt::Fork)),
         ("New file", Ask(Prompt::New)),
@@ -214,7 +215,12 @@ impl Ide {
                 );
                 add("Open folder…".into(), Action::Folder);
                 add("Fork workspace…".into(), Action::Ask(Prompt::Fork));
-                for name in project::names().unwrap_or_default() {
+                let mut saved = project::names().unwrap_or_default();
+                if !saved.iter().any(|n| n == "Starter") {
+                    saved.push("Starter".into());
+                }
+                saved.sort();
+                for name in saved {
                     add(name.clone(), Action::Switch(name));
                 }
             }

@@ -500,41 +500,79 @@ impl Ide {
                     }),
             )
         } else {
+            let blank = self.project.files.is_empty();
+            let mut start = col().w(px(260.)).gap(px(3.)).child(
+                row().gap(px(10.)).mb_3().pl_2().child(logo(32.)).child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Ember"),
+                ),
+            );
+            for (id, icon, label, key, action) in [
+                (
+                    "welcome-new",
+                    "new-file",
+                    "New file",
+                    if cfg!(target_os = "macos") {
+                        "⌘ N"
+                    } else {
+                        "Ctrl N"
+                    },
+                    Action::Ask(Prompt::New),
+                ),
+                (
+                    "welcome-folder",
+                    "folder-opened",
+                    "Open folder",
+                    if cfg!(target_os = "macos") {
+                        "⌘ O"
+                    } else {
+                        "Ctrl O"
+                    },
+                    Action::Folder,
+                ),
+                (
+                    "welcome-workspace",
+                    "files",
+                    "Open workspace",
+                    "",
+                    Action::Ask(Prompt::Workspace),
+                ),
+                (
+                    "welcome-find",
+                    "search",
+                    "Quick open",
+                    if cfg!(target_os = "macos") {
+                        "⌘ P"
+                    } else {
+                        "Ctrl P"
+                    },
+                    Action::Ask(Prompt::Open),
+                ),
+            ] {
+                if blank && id == "welcome-find" {
+                    continue;
+                }
+                start = start.child(
+                    hit(id, cx, move |s, w, cx| s.act(action.clone(), w, cx))
+                        .w_full()
+                        .h(px(34.))
+                        .px_2()
+                        .gap(px(10.))
+                        .rounded(px(5.))
+                        .hover(|b| b.bg(rgb(HOVER)))
+                        .child(glyph(icon, 16., MUTED))
+                        .child(div().flex_1().child(label))
+                        .when(!key.is_empty(), |b| b.child(keycap(key))),
+                );
+            }
             col()
                 .flex_1()
                 .min_h_0()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .child(
-                    row().gap_2().mb_3().child(logo(31.)).child(
-                        div()
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Ember"),
-                    ),
-                )
-                .child(command(
-                    "open-folder",
-                    "folder-opened",
-                    "Open folder",
-                    cx,
-                    |s, w, cx| s.act(Action::Folder, w, cx),
-                ))
-                .child(command(
-                    "new-file",
-                    "new-file",
-                    "New file",
-                    cx,
-                    |s, w, cx| s.ask(Prompt::New, "", w, cx),
-                ))
-                .child(command(
-                    "find-file",
-                    "search",
-                    "Quick open",
-                    cx,
-                    |s, w, cx| s.ask(Prompt::Open, "", w, cx),
-                ))
+                .child(start)
         }
     }
     fn output_panel(&self, cx: &mut Cx) -> Div {
