@@ -161,7 +161,10 @@ fn load(
     lib: bool,
     at: Span,
 ) -> Result<(String, String)> {
-    if !remote.is_empty() {
+    let local = remote
+        .strip_prefix("path:")
+        .and_then(|s| s.strip_suffix('#'));
+    if !remote.is_empty() && local.is_none() {
         // A browser provider resolves the candidate paths against its pinned tree.
         let key = format!("{remote}{stem}.mbr");
         let Some(body) = read(&key) else {
@@ -176,17 +179,22 @@ fn load(
     }
     let mut found = None;
     for path in &candidates {
-        if let Some(body) = read(path) {
+        let physical = format!("{}{path}", local.unwrap_or(""));
+        if let Some(body) = read(&physical) {
             if let Some((prev, _)) = &found {
                 return Err(at.err(format!("Ambiguous module: both {prev} and {path} exist")));
             }
-            found = Some((path.clone(), body));
+            found = Some((format!("{remote}{path}"), body));
         }
     }
     found.ok_or_else(|| {
         at.err(format!(
             "Module not found. Expected {}",
-            candidates.join(" or ")
+            candidates
+                .iter()
+                .map(|p| format!("{}{p}", local.unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(" or ")
         ))
     })
 }
@@ -274,6 +282,12 @@ impl Modules {
             } else {
                 format!("{repo}#")
             };
+            let root = repo.strip_prefix("path:").unwrap_or(&remote);
+            if !root.is_empty()
+                && let Some(text) = read(&format!("{root}/ember.toml"))
+            {
+                b.repos.insert(repo.into(), project::aliases(&text, root)?);
+            }
             let (path, body) = load(b, read, &remote, "/lib", true, at)?;
             let tokens = source::append_module(b, &path, &body, read, at)?;
             // The AST normally uses the alias in qualified names. A local root
@@ -344,7 +358,7 @@ impl Modules {
                         // repository even if the include is in the local root.
                         let origin = b
                             .source_file(at)
-                            .and_then(|p| p.split_once('#'))
+                            .and_then(|p| p.rsplit_once('#'))
                             .map(|(url, _)| format!("{url}#"));
                         let remote = origin.as_deref().unwrap_or(remote);
                         let mut child_root = root;
@@ -691,7 +705,10 @@ impl Modules {
                     .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
             } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                 name.clone()
-            } else if matches!(t.text.as_str(), "heap" | "panic" | "assert" | "Self" | "self") {
+            } else if matches!(
+                t.text.as_str(),
+                "heap" | "panic" | "assert" | "Self" | "self"
+            ) {
                 t.text.clone()
             } else {
                 join(scope, &t.text)

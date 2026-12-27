@@ -34,17 +34,28 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
         })),
         1 => json(ember_asm::assemble(source)),
         2 => json(ember_asm::disassemble(arg)),
-        3 => {
-            let (entry, files): (String, BTreeMap<String, String>) = serde_json::from_str(source)?;
-            if arg == 1 {
-                return json(ember_compiler::check_library(&entry, |path| {
-                    files.get(path).cloned()
-                }));
+        3 | 7 | 8 => {
+            let (entry, files, expr) = if op == 7 {
+                let (entry, files, expr): (String, BTreeMap<String, String>, String) =
+                    serde_json::from_str(source)?;
+                (entry, files, Some(expr))
+            } else {
+                let (entry, files): (String, BTreeMap<String, String>) =
+                    serde_json::from_str(source)?;
+                (entry, files, None)
+            };
+            let project = ember_compiler::Project {
+                manifest: files.get("/ember.toml").map(String::as_str),
+                library: arg == 1,
+                io_base: (arg > 1).then_some(arg),
+                ..Default::default()
+            };
+            let read = |path: &str| files.get(path).cloned();
+            if op == 8 {
+                json(project.tests(&entry, read))
+            } else {
+                json(project.compile(&entry, read, expr.as_deref()))
             }
-            if arg>1 { return json(ember_compiler::compile_board(&entry,|path|files.get(path).cloned(),arg)); }
-            json(ember_compiler::compile(&entry, |path| {
-                files.get(path).cloned()
-            }))
         }
         4 => {
             let mut tokens = Vec::new();
@@ -53,19 +64,12 @@ fn handle(op: u32, arg: u32, source: &str) -> serde_json::Result<Vec<u8>> {
         }
         5 => json(ember_compiler::upgrade(source)),
         6 => json(ember_compiler::valid_path(source)),
-        7 => {
-            let (entry, files, expr): (String, BTreeMap<String, String>, String) =
-                serde_json::from_str(source)?;
-            json(ember_compiler::compile_value(
-                &entry,
-                |path| files.get(path).cloned(),
-                &expr,
-            ))
-        }
-        8 => {
-            let (entry, files): (String, BTreeMap<String, String>) = serde_json::from_str(source)?;
-            json(ember_compiler::run_tests(&entry, |path| files.get(path).cloned(), arg == 1, Default::default()))
-        }
+        9 => json(toml::from_str::<serde_json::Value>(source).map_err(|e| e.to_string())),
+        10 => json(
+            toml::to_string(&serde_json::from_str::<serde_json::Value>(source)?)
+                .map_err(|e| e.to_string()),
+        ),
+        11 => json(ember_compiler::Lock::parse(source)),
         _ => json(()),
     }
 }

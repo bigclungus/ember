@@ -149,7 +149,7 @@ fn add(a: SomeType, b: SomeType1): Uint { a.n + b.n }
 - Paths start in the current module. Use `self::` for the current module, `super::` for its parent and a leading `::` for the current application or library root. For example, `use ::mem::alloc;` and `::mem::alloc(4)` both start at that root.
 - Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point.
 - Run `emberc --check lib.mbr` to check a library alone, or use `--emit json` to inspect its analysis. In the browser, select the library file as the entry to check it on its own. Run and Debug are available when building an application.
-- In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. The CLI loads local files only.
+- In the browser, a repository declared with `@!repo(pkg, https://github.com/owner/project.git)` can supply a library root. Use `use pkg::mem::read;` to import from that pinned repository. For CLI GitHub access place `ember.toml` next to the entry file.
 
 ### Textual includes
 
@@ -171,6 +171,23 @@ fn main() { let answer = double(21); }
 - The file picker switches the editor. Unreferenced files stay out of the build. Renaming a file leaves its include sites for you to update. Click a compiler error to open the offending file. The debugger shows the expanded listing with original paths and line numbers.
 - Cycles are errors. Each build allows 64 files on the active include stack (including `/main`), 1,024 distinct included paths and 1,000,000 UTF-16 code units of included source.
 
+### Project dependencies
+
+Put `ember.toml` beside the entry file (`main.mbr`, `lib.ember`, etc.). In the IDE choose **Dependencies → Create ember.toml** for a template. When opening a parent folder, select the entry for the project you want to build.
+
+```toml
+[dependencies]
+std = { git = "https://github.com/Centronias/ember-std", rev = "master" }
+drivers = { path = "./drivers" }
+```
+
+Use `use std::mem::alloc;` or `drivers::keyboard::read()` directly in the source. A path points to a directory containing `lib.mbr` or `lib.ember` under the manifest directory. Absolute paths and parent traversal are rejected. Each library can have its own manifest. Paths in a Git dependency stay inside its pinned repository. Inline `@!repo` and `!@repo` still work. If both forms declare the same alias they must agree.
+
+Git dependencies resolve on first use. A successful compile records each used repository and revision with its exact commit in `ember.lock` (TOML). Commit this file with the manifest. Local dependencies need no pins. Save their source in the project. A lock pins versions, so a fresh machine still needs access to GitHub to fetch the files.
+
+- In a browser workspace, the IDE persists the lock with your files. In a local folder, open a modified `ember.lock` and save it with **Ctrl+S**. **Update libraries** resolves the active project's used revisions again. Save the updated lock to share it.
+- `emberc --check main.mbr` reads the same manifest and writes any new pins. Use `--locked` to reject missing pins or `--update` to refresh used revisions. The CLI uses `curl` for unauthenticated public GitHub reads. Without a manifest the CLI only opens local files.
+
 ### GitHub libraries
 
 ```ember
@@ -184,8 +201,8 @@ Use a public GitHub repository with a library root and replace the example owner
 - Repository aliases are separate from module declarations and exports. An application’s aliases do not become available inside a remote library. A library can declare its own dependencies and explicitly re-export their items.
 - Each alias selects one repository and revision. Repeating the same declaration is fine. Use separate aliases for different revisions. Both module paths and textual includes stay within the selected revision.
 - For textual includes, write `@!include(pkg/std/string)` after declaring the alias. Choose either `std/string.ember` or `std/string/index.ember`. Both layouts also accept `.mbr`. Providing both is ambiguous. Within a remote file, `@!include(/std/mem)` starts at that repository’s root. Aliases of the same repository and revision share the include guard.
-- The browser resolves a revision on first use and keeps the same commit while you edit. Reload or choose **Update libraries** to load fresh revisions. The editor shows the requested ref, links to its resolved commit and keeps those files open for inspection even when compilation fails. For repeatable builds across browsers, specify the full commit SHA in the source. The file picker shows read-only files and their commits. **Retry** repeats a failed lookup.
-- The Rust compiler requests files from the host. The browser contacts GitHub directly for commit metadata, the tree and required blobs. GitHub sees the requested repositories and revisions. No draft text, cookies or credentials are sent. Public API rate limits apply. Only run code you trust. The CLI loads local files only.
+- Without a manifest the browser keeps a commit for the current session. Reload or choose **Update libraries** to resolve a branch again. Specify a full SHA in a standalone file for repeatable builds.
+- The Rust compiler requests files from the host. The browser contacts GitHub directly for commit metadata, the tree and required blobs. GitHub sees the requested repositories and revisions. No draft text, cookies or credentials are sent. Public API rate limits apply. Only run code you trust.
 
 ### Value inspector
 
@@ -637,15 +654,17 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 Open **Hardware** from Explorer or the circuit board icon. The board opens in a tab beside your source files. Choose a device or memory bank in Explorer, or use the component picker above the board. Switching tabs keeps the selected component and its draft settings. For a TypeScript peripheral, use **Open** in its settings to jump to the source file.
 
-Open the folder containing `board.json` to load a project's simulated hardware. Click the file in Explorer to edit it in Hardware. A folder without this file uses the starter board until you save your own configuration. Opening a folder never changes its files.
+The workspace root file `board.toml` defines the simulated hardware. Click it in Explorer to edit it in Hardware. **New workspace** starts without a board or devices. Use the circuit board icon to create one. The welcome example includes its own board file.
 
-For Git, commit the root `board.json` alongside the Ember source and any TypeScript peripherals. The version 1 JSON records the clock, I/O boundary, device registers and addresses, IRQ assignments, memory banks and port connections. A path like `/devices/counter.ts` starts at the workspace root. Built-in devices such as Text720 travel by name. Live CPU and memory contents are excluded. Ember and EmberASM programs use the board’s register addresses. Importing a driver cannot add devices. To update older programs, replace source declarations with register accesses. Use GPIO pins for switches and lamps, read queued keyboard events and write display cells as words.
+Older browser projects migrate to TOML. A local folder with only `board.json` can still load it. **Save board** writes `board.toml` and leaves the old JSON untouched. If both exist, only TOML is loaded. Remove the old file from Git once you have verified the migration.
+
+For Git, commit the root `board.toml` alongside the Ember source and any TypeScript peripherals. The version 1 TOML records the clock, I/O boundary, device registers and addresses, IRQ assignments, memory banks and port connections. A path like `/devices/counter.ts` starts at the workspace root. Built-in devices such as Text720 travel by name. Live CPU and memory contents are excluded. Ember and EmberASM programs use the board’s register addresses. Importing a driver cannot add devices. To update older programs, replace source declarations with register accesses. Use GPIO pins for switches and lamps, read queued keyboard events and write display cells as words.
 
 - **Overview** shows CPU addresses, device memory ports and interrupt lines. Select a row or either end of a connection to edit it. On phones, the component picker above the editor replaces the sidebar.
 - **Add hardware** lists built-in devices, memory and workspace peripherals. Select a device to assign its register address and optional interrupt line. Connect each memory port to a bank by name. The CPU writes a mapped bank at its base address. The device sees the same bytes starting at offset zero.
 - **Register reference** shows the byte offset, CPU address, access mode and function of each register on the selected device. Expand rows for bit fields and reset values. The Text720 reference also shows the palette and both page addresses. The IDE reads literal TypeScript register declarations and their trailing comments without running the file.
-- **Save board** or **Ctrl+S** in Hardware writes `board.json` to a local folder. The IDE asks before including edits to linked peripherals. Running a demo leaves local changes unsaved. Save the board and the demo program separately to keep both.
-- In the browser workspace, **Apply** saves the board alongside the browser files. **Board files → Export JSON** downloads a copy for a local project. Copy custom peripheral files to matching paths too. Older browser boards migrate into the browser workspace.
+- **Save board** or **Ctrl+S** in Hardware writes `board.toml` to a local folder. The IDE asks before including edits to linked peripherals. Running a demo leaves local changes unsaved. Save the board and the demo program separately to keep both.
+- In the browser workspace, **Apply** saves the board alongside the browser files. **Board files → Export TOML** downloads a copy for a local project. Copy custom peripheral files to matching paths too. Older browser boards migrate into the browser workspace.
 - A dot marks unsaved changes. **Revert** returns to the last applied board. **Clear board** followed by a save creates an empty board with default CPU settings and keeps your source files.
 - **Examples** lets you inspect a preset or run it immediately. **Run keyboard demo** creates an assembly file and loads the starter board. Focus the keyboard and type letters. Esc releases focus.
 

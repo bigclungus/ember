@@ -16,7 +16,8 @@ function library(key:string) {
 }
 
 export function libraryName(key:string) {
-  const [url,path] = key.split('#');
+  const [url,...parts] = key.split('#');
+  const path = parts.join('');
   if (!github.test(url)) return key;
   const {repo,ref} = library(url);
   return repo+'@'+ref+(path??'');
@@ -60,7 +61,7 @@ async function index(repo:string, pin:Pin) {
   const data = await request<{tree:BlobInfo[];truncated:boolean;sha:string}>(repo,'git/trees/'+pin.tree+'?recursive=1');
   if (data.truncated) throw Error('GitHub returned an incomplete tree for '+repo+'. Use a smaller library repository.');
   if (data.sha!==pin.tree || !Array.isArray(data.tree)) throw Error('Invalid GitHub tree for '+repo);
-  return new Map(data.tree.filter(item=>/\.(ember|mbr)$/.test(item.path)).map(item=>[item.path,item]));
+  return new Map(data.tree.filter(item=>/\.(ember|mbr)$|(^|\/)ember\.toml$/.test(item.path)).map(item=>[item.path,item]));
 }
 
 async function source(repo:string, entry:BlobInfo) {
@@ -81,7 +82,7 @@ export class Libraries {
   readonly files = new Map<string,string>();
   private readonly trees = new Map<string,Promise<Map<string,BlobInfo>>>();
   private readonly pending = new Map<string,Promise<void>>();
-  constructor(readonly pins = new Map<string,Pin>()) {}
+  constructor(readonly pins = new Map<string,Pin>(), readonly locked = new Map<string,string>()) {}
 
   load(key:string) {
     const existing = this.pending.get(key);
@@ -92,7 +93,7 @@ export class Libraries {
   }
 
   private async tree(url:string, repo:string, ref:string) {
-    const pin = this.pins.get(url) ?? await resolveRef(repo,ref);
+    const pin = this.pins.get(url) ?? await resolveRef(repo,this.locked.get(url) ?? ref);
     const tree = await index(repo,pin);
     this.pins.set(url,pin);
     return tree;
@@ -100,7 +101,8 @@ export class Libraries {
 
   private async resolve(key:string) {
     if (this.files.has(key)) return;
-    const [url,path] = key.split('#');
+    const [url,...parts] = key.split('#');
+    const path = parts.join('');
     const {repo,ref} = library(url);
     if (!this.trees.has(url)) {
       this.trees.set(url,this.tree(url,repo,ref).catch(error=>{ this.trees.delete(url); throw error; }));
@@ -109,12 +111,17 @@ export class Libraries {
     const name = path.slice(1);
     const module = name.endsWith('.mbr');
     const stem = module ? name.slice(0,-4) : name;
-    const stems = module && stem==='lib' ? [stem] : [stem,stem+(module?'/mod':'/index')];
+    const root = parts.at(-1) === '/lib.mbr';
+    const stems = root ? [stem] : [stem,stem+(module?'/mod':'/index')];
     const candidates = stems.flatMap(base=>[base+'.mbr',base+'.ember']);
     const found = candidates.map(p=>tree.get(p)).filter((v):v is BlobInfo=>!!v);
     if (found.length>1) throw Error('Ambiguous '+(module?'module':'package')+' in '+libraryName(url)+': '+found.map(v=>v.path).join(', '));
     const [item] = found;
     if (!item) throw Error('Missing in '+libraryName(url)+': expected '+candidates.join(' or ')+'.');
+    if (root) {
+      const manifest = tree.get(name.slice(0, -7) + 'ember.toml');
+      if (manifest) this.files.set(key.slice(0, -7) + 'ember.toml', await source(repo, manifest));
+    }
     this.files.set(key,await source(repo,item));
   }
 }

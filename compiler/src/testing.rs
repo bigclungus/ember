@@ -60,13 +60,27 @@ pub fn run_tests(
     library: bool,
     target: Target,
 ) -> TestReport {
+    Project {
+        library,
+        target,
+        ..Default::default()
+    }
+    .tests(source, read)
+}
+
+pub(super) fn project_tests(
+    project: &Project,
+    source: &str,
+    read: impl FnMut(&str) -> Option<String>,
+) -> TestReport {
     let b = build_mode(
         source,
         read,
         None,
+        project.manifest,
         Build {
-            library,
-            target,
+            library: project.library,
+            target: project.target,
             tests: Some(vec![]),
             ..Default::default()
         },
@@ -148,7 +162,10 @@ fn execute(
             .execute(&cpu)
             .map_err(|e| (pc, format!("{e:?}")))?;
         if cpu.parked {
-            return Err((pc, "WFI cannot wake without board devices in a unit test".into()));
+            return Err((
+                pc,
+                "WFI cannot wake without board devices in a unit test".into(),
+            ));
         }
     }
     Err((cpu.pc, format!("Test exceeded {STEP_LIMIT} instructions")))

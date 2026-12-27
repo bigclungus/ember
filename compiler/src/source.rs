@@ -154,7 +154,7 @@ pub(crate) fn lex_with_origins(
 }
 #[derive(Serialize)]
 pub struct Origin {
-    file: String,
+    pub(crate) file: String,
     line: usize,
     delta: isize,
     end: usize,
@@ -320,7 +320,7 @@ pub(crate) fn declaration_tokens(tokens: Vec<Token>) -> Vec<Token> {
 
 // GitHub's web and clone URLs identify the same repository. Canonicalize
 // before alias checks so two spellings cannot bypass an include guard.
-fn repository(url: &str) -> Option<String> {
+pub(crate) fn repository(url: &str) -> Option<String> {
     let (host, path) = url.split_once("://")?.1.split_once('/')?;
     let path = path.strip_suffix('/').unwrap_or(path);
     if !valid_path(&format!("/{path}")) {
@@ -339,6 +339,21 @@ fn repository(url: &str) -> Option<String> {
     }
     path.ends_with(".git")
         .then(|| url.trim_end_matches('/').into())
+}
+
+pub(crate) fn revision(mut repo: String, rev: Option<&str>) -> Option<String> {
+    if let Some(rev) = rev.filter(|r| *r != "master") {
+        if rev
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "(),".contains(c))
+            || rev.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        repo.push('@');
+        repo.push_str(&rev.replace('%', "%25").replace('#', "%23"));
+    }
+    Some(repo)
 }
 
 #[derive(Default)]
@@ -368,7 +383,7 @@ impl Expansion {
         static REPO: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^\s*(?:@!|!@)repo\s*\(\s*([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*(https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9./_-]+)\s*(?:,\s*([^(),\s]+)\s*)?\)\s*;?\s*(?://.*)?\s*$").unwrap()
         });
-        let owner = path.split_once('#').map_or("", |p| p.0);
+        let owner = path.rsplit_once('#').map_or("", |p| p.0);
         self.stack.push(path.into());
         let mut tokens = vec![];
         lex(src, &mut tokens, true)?;
@@ -431,7 +446,7 @@ impl Expansion {
                     let m = REPO.captures(text).ok_or_else(|| {
                         err("Expected !@repo(alias, https://host/path.git) or !@repo(alias, https://host/path.git, revision) on its own line".into())
                     })?;
-                    let mut repo = repository(&m[2]).ok_or_else(|| {
+                    let repo = repository(&m[2]).ok_or_else(|| {
                         err(
                             "Expected a repository URL like https://github.com/owner/repo.git"
                                 .into(),
@@ -439,15 +454,8 @@ impl Expansion {
                     })?;
                     // Source keys are <repository>[@revision]#/path. Keep the
                     // original key for master, including an explicit master.
-                    if let Some(rev) = m.get(3).map(|v| v.as_str()).filter(|r| *r != "master") {
-                        if rev.chars().any(char::is_control)
-                            || rev.split('/').any(|part| matches!(part, "" | "." | ".."))
-                        {
-                            return Err(err("Invalid repository revision".into()));
-                        }
-                        repo.push('@');
-                        repo.push_str(&rev.replace('%', "%25").replace('#', "%23"));
-                    }
+                    let repo = revision(repo, m.get(3).map(|v| v.as_str()))
+                        .ok_or_else(|| err("Invalid repository revision".into()))?;
                     let aliases = self.repos.entry(owner.into()).or_default();
                     if let Some(prev) = aliases.get(&m[1])
                         && prev != &repo
@@ -500,7 +508,24 @@ impl Expansion {
                         .unwrap_or(stem);
                     format!("{url}#{package}")
                 };
-                let name = key.as_str();
+                let mut local = None;
+                if url.starts_with("path:") {
+                    let base = project::local_name(&key);
+                    for suffix in [".mbr", ".ember", "/index.mbr", "/index.ember"] {
+                        if let Some(text) = read(&format!("{base}{suffix}")) {
+                            if local.is_some() {
+                                return Err(err(format!("Ambiguous include: {base}")));
+                            }
+                            local = Some((format!("{key}{suffix}"), text));
+                        }
+                    }
+                    if local.is_none() {
+                        return Err(err(format!("File not found: {base}")));
+                    }
+                }
+                let name = local
+                    .as_ref()
+                    .map_or(key.as_str(), |(path, _)| path.as_str());
                 if self.stack.iter().any(|v| v == name) {
                     return Err(err(format!(
                         "Include cycle: {} → {name}",
@@ -513,7 +538,10 @@ impl Expansion {
                     if self.stack.len() >= 64 || included.len() >= 1024 {
                         return Err(err("Include expansion limit exceeded".into()));
                     }
-                    let body = read(name).ok_or_else(|| err(format!("File not found: {name}")))?;
+                    let body = match &local {
+                        Some((_, text)) => text.clone(),
+                        None => read(name).ok_or_else(|| err(format!("File not found: {name}")))?,
+                    };
                     self.size += body.encode_utf16().count();
                     if self.size > 1_000_000 {
                         return Err(err("Include expansion limit exceeded".into()));
@@ -549,8 +577,11 @@ pub fn parse_size(s: &str) -> Option<u32> {
     digits.trim().parse::<u32>().ok()?.checked_mul(unit)
 }
 pub fn expand(b: &mut Build, read: &mut impl FnMut(&str) -> Option<String>) -> Result<()> {
-    let mut e = Expansion::default();
-    if b.source.contains("@!") || b.source.contains("!@repo") {
+    let mut e = Expansion {
+        repos: std::mem::take(&mut b.repos),
+        ..Default::default()
+    };
+    if !e.repos.is_empty() || b.source.contains("@!") || b.source.contains("!@repo") {
         e.visit(
             if b.library { "/lib.mbr" } else { "/main" },
             &b.source,

@@ -1,4 +1,4 @@
-import {board} from './board.js';
+import { activateBoard, board, playgroundBoard } from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
 import { studio } from './studio.js';
@@ -9,6 +9,8 @@ import { assemble, type LineAddresses } from './assembler.js';
 import { programStorage, readSetting, writeSetting } from './program-storage.js';
 import { instance } from './toolchain.js';
 import { cpuExports, type Cpu } from './cpu.js';
+
+activateBoard(playgroundBoard());
 
 function $(id: string): HTMLElement {
   const element = document.getElementById(id);

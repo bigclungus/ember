@@ -30,7 +30,7 @@ const wasm = instance.exports as WebAssembly.Exports & {
   response_size(): number;
 };
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath, Inspect, Test }
+export const enum Op { Metadata, Assemble, Disassemble, Compile, Lex, Upgrade, ValidPath, Inspect, Test, ParseToml, WriteToml, ReadLock }
 
 export function request<T>(op: Op, text = '', arg = 0): T {
   const bytes = encoder.encode(text);
@@ -41,6 +41,12 @@ export function request<T>(op: Op, text = '', arg = 0): T {
   const size = wasm.response_size();
   if (!size) throw new Error('Invalid Ember toolchain request');
   return JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, output, size)));
+}
+
+export function toml<T>(op: Op.ParseToml | Op.WriteToml | Op.ReadLock, text: string): T {
+  const result = request<{ Ok: T } | { Err: string }>(op, text);
+  if ('Err' in result) throw Error(result.Err);
+  return result.Ok;
 }
 
 export const metadata = request<{

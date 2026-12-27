@@ -12,6 +12,11 @@ import {
   playgroundFiles,
   storageKey,
   isAsm,
+  isConfig,
+  manifestTemplate,
+  configPaths,
+  readLock,
+  writeLock,
   picker,
   readFolder,
   saveLocal,
@@ -27,7 +32,7 @@ import { valueView } from './value.js';
 import { instance } from './toolchain.js';
 import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
 import { Libraries, libraryName } from './github.js';
-import { activateBoard, board, boardPath, boardText, parseBoard, type Board } from './board.js';
+import { activateBoard, board, boardPath, boardText, legacyBoardPath, parseBoard, type Board } from './board.js';
 import {hardware} from './hardware.js';
 import {silence,mountBoard} from './peripherals.js';
 import { loadImage, instructionStatus } from './runtime.js';
@@ -106,6 +111,13 @@ const m = await new Promise<typeof M>((resolve, reject) =>
   $('loading').textContent = 'Monaco failed to load. Reload the page to retry.';
   throw e;
 });
+m.languages.register({ id: 'ember-toml' });
+m.languages.setLanguageConfiguration('ember-toml', { comments: { lineComment: '#' } });
+m.languages.setMonarchTokensProvider('ember-toml', { tokenizer: { root: [
+  [/#.*/, 'comment'], [/^\s*\[+[^\]]+\]+/, 'type'],
+  [/"(?:[^"\\]|\\.)*"|'[^']*'/, 'string'], [/[\w-]+(?=\s*=)/, 'keyword'],
+  [/\b(?:true|false)\b/, 'keyword'], [/\b(?:0x[\da-fA-F_]+|[\d_]+)\b/, 'number'],
+] } });
 m.languages.register({id:'peripheral-ts'});
 m.languages.setMonarchTokensProvider('peripheral-ts',{tokenizer:{root:[
   [/\/\/.*/, 'comment'], [/'[^']*'|"[^"]*"/,'string'], [/\b(?:const|let|function|export|import|default|return|if|else|from|type|interface|new)\b/,'keyword'],
@@ -126,6 +138,7 @@ const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
 let folder: FileSystemDirectoryHandle | undefined;
 let boardFile: string | undefined;
+let legacyDiskBoard = false;
 let savingBoard = false;
 let addressMode = false;
 let boardOpen = false, boardSelected = false, boardDirty = false;
@@ -182,7 +195,9 @@ function modelFor(path: string, text: string) {
     scheme: 'ember',
     path: writable(path) ? path : '/.virtual/' + encodeURIComponent(path),
   });
-  const model = m.editor.createModel(text, isPeripheral(path)?'peripheral-ts':asmFile(path) ? 'emberasm' : 'ember', uri);
+  const language = isConfig(path) ? 'ember-toml' : isPeripheral(path) ? 'peripheral-ts'
+    : asmFile(path) ? 'emberasm' : 'ember';
+  const model = m.editor.createModel(text, language, uri);
   model.updateOptions({ tabSize: 2, insertSpaces: true });
   files.set(path, model);
   if (writable(path))
@@ -421,7 +436,7 @@ function openBoard() {
   updateToggles();
 }
 function closeBoard() {
-  if (savingBoard) return notify('Saving board.json…');
+  if (savingBoard) return notify('Saving board.toml…');
   if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
   resetBoardTab();
   endMenu();
@@ -515,7 +530,7 @@ function installStdlib() {
   }
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
-  if (savingBoard) throw Error('Wait for board.json to finish saving.');
+  if (savingBoard) throw Error('Wait for board.toml to finish saving.');
   // Validate before replacing any open documents or the running board.
   const config = projectBoard(project, dir || storageBlocked ? undefined : localStorage);
   invalidate();
@@ -537,16 +552,19 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   for (const path of [...files.keys()]) discard(path);
   originals.clear();
   dirty.clear();
-  if (dir && boardFile !== undefined) originals.set(boardPath, boardFile);
+  const diskBoard = project.files.find(([path]) => path === boardPath);
+  if (dir && diskBoard) originals.set(boardPath, diskBoard[1]);
+  legacyDiskBoard = !!dir && !diskBoard && boardFile !== undefined;
   bp.clear();
   stdIndex.clear();
   library = new Libraries();
+  libraryConfig = undefined;
   folder = dir;
   active = '';
   index = [];
   for (const [path, lines] of project.breakpoints) bp.set(path, lines);
   for (const [path, text] of project.files) {
-    if (path === boardPath || !writable(path) || files.has(path)) continue;
+    if (path === boardPath || path === legacyBoardPath || !writable(path) || files.has(path)) continue;
     modelFor(path, text);
     if (dir) originals.set(path, text);
   }
@@ -596,6 +614,7 @@ function drawFiles() {
   $('outline').parentElement!.hidden = boardSelected;
   if (!boardSelected) boardSection.open = false;
   $('hardware').classList.toggle('selected', boardSelected);
+  boardSection.hidden = boardFile === undefined && !boardOpen;
   const modifiedBoard = boardDirty || dirty.has(boardPath);
   $('board-summary').textContent = modifiedBoard
     ? 'Modified'
@@ -612,8 +631,8 @@ function drawFiles() {
   dependencies.replaceChildren();
   bar.replaceChildren();
   const fileIcon = (p: string) => {
-    const i = icon(asmFile(p) ? 'circuit-board' : 'flame');
-    i.classList.add(asmFile(p) ? 'asm' : 'ember');
+    const i = icon(isConfig(p) ? 'settings-gear' : asmFile(p) ? 'circuit-board' : 'flame');
+    i.classList.add(isConfig(p) || asmFile(p) ? 'asm' : 'ember');
     return i;
   };
   for (const p of tabs) {
@@ -665,8 +684,8 @@ function drawFiles() {
       if (dir) list.append(directory(dir));
     }
     if (p === boardPath) {
-      const item = row('circuit-board', 'board.json', () => show(p), modifiedBoard ? '●' : '');
-      item.title = 'Open board.json in Hardware';
+      const item = row('circuit-board', legacyDiskBoard ? 'board.json' : 'board.toml', () => show(p), modifiedBoard ? '●' : '');
+      item.title = legacyDiskBoard ? 'Open legacy board.json. Save as board.toml.' : 'Open board.toml in Hardware';
       item.classList.toggle('current', boardSelected);
       list.append(item);
       continue;
@@ -682,7 +701,10 @@ function drawFiles() {
     if (parent) item.classList.add('nested');
     list.append(item);
   }
-  $('dependencies').hidden = !dependencies.childElementCount;
+  const manifest = configPaths(entry).manifest;
+  dependencies.prepend(row('settings-gear', files.has(manifest) ? 'Open manifest' : 'Create ember.toml',
+    () => files.has(manifest) ? show(manifest) : add(manifest, manifestTemplate)));
+  $('dependencies').hidden = false;
   if (!tree.childElementCount) tree.append(element('div', 'muted', 'No files'));
   tree.scrollTop = scroll;
   dependencies.scrollTop = dependencyScroll;
@@ -692,13 +714,13 @@ function drawFiles() {
   btn('file-menu').setAttribute('aria-label', boardSelected
     ? (active ? 'Return to ' + nameOf(active) : 'Close Hardware')
     : 'File tabs and assembly tools');
-  btn('save').title = boardSelected ? 'Save board.json (Ctrl+S)' : 'Save file (Ctrl+S)';
+  btn('save').title = boardSelected ? 'Save board.toml (Ctrl+S)' : 'Save file (Ctrl+S)';
   btn('save').setAttribute('aria-label', btn('save').title);
   for (const id of ['generated', 'refresh', 'target']) btn(id).disabled = empty;
   $('path').textContent =
     active ? display(active).replaceAll('/', '   ›   ') + (!writable(active) ? '   ·   Read only' : '') : '';
   $('language').textContent = boardSelected ? 'Hardware' : !active ? '' :
-    isPeripheral(active) ? 'TypeScript' : asmFile(active) ? 'EmberASM' : 'Ember';
+    isConfig(active) ? 'TOML' : isPeripheral(active) ? 'TypeScript' : asmFile(active) ? 'EmberASM' : 'Ember';
   $('cursor').hidden = boardSelected;
   $('copyasm').hidden = active !== generated;
   $('addresses').hidden = !asmFile(active);
@@ -728,8 +750,12 @@ function newPath(message: string, suggestion: string) {
   const raw = prompt(message, suggestion)?.trim();
   if (!raw) return;
   const path = raw.startsWith('/') ? raw : '/' + raw;
-  if (!validPath(path) || !supported(path))
-    throw Error('Use a project path ending in .mbr, .ember, .ts, .asm, .emberasm or .s');
+  if (!validPath(path) || (!supported(path) && path !== boardPath))
+    throw Error('Use ember.toml, ember.lock or a .mbr, .ember, .ts, .asm, .emberasm or .s file');
+  if (path === boardPath) {
+    btn('hardware').click();
+    return;
+  }
   if (files.has(path)) throw Error('A file with that name already exists.');
   return path;
 }
@@ -743,7 +769,7 @@ function add(path: string, text: string) {
 }
 on('new', () => {
   const path = newPath('New file', hasProjectFiles() ? 'module.mbr' : 'main.mbr');
-  if (path) add(path, '');
+  if (path) add(path, path.endsWith('/ember.toml') ? manifestTemplate : '');
 });
 on('copyasm', () => {
   const path = newPath('Editable assembly copy', 'program.asm');
@@ -761,7 +787,7 @@ on('rename', () => {
     text = content(files.get(old)!);
   if (bp.has(old)) bp.set(path, bp.get(old)!);
   discard(old);
-  if (entry === old) entry = isAsm(path)||isPeripheral(path) ? primary() : path;
+  if (entry === old) entry = isAsm(path)||isPeripheral(path)||isConfig(path) ? primary() : path;
   add(path, text);
 });
 on('delete', () => {
@@ -806,17 +832,17 @@ input('upload').onchange = async () => {
   input('upload').value = '';
   try {
     const imported = await Promise.all(selected.map(async (f) => ['/' + f.name, await readText(f)] as const));
-    if (savingBoard) throw Error('Wait for board.json to finish saving.');
+    if (savingBoard) throw Error('Wait for board.toml to finish saving.');
     for (const [path, text] of imported) {
-      if (path === boardPath) {
+      if (path === boardPath || path === legacyBoardPath) {
         if (boardFile !== undefined || boardDirty) {
-          notify('Use Hardware → Board files → Import JSON to replace your current board.');
+          notify('Use Hardware → Board files → Import board to replace your current board.');
           continue;
         }
         const next = parseBoard(text);
         invalidate();
         activateBoard(next);
-        boardFile = text;
+        boardFile = boardText(next);
         if (folder) dirty.add(boardPath);
         resetBoardTab();
         drawFiles();
@@ -836,7 +862,7 @@ input('upload').onchange = async () => {
 };
 const safeToLeave = () => !unsaved() || confirm('Discard unsaved edits in this workspace?');
 function startEmpty() {
-  if (savingBoard) return notify('Saving board.json…');
+  if (savingBoard) return notify('Saving board.toml…');
   if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
   const empty: Project = { version: 2, files: [], tabs: [], active: '', entry: '', breakpoints: [] };
   // Commit first. If storage is unavailable, keep the open workspace intact.
@@ -956,7 +982,7 @@ on('quick', () =>
 on('target', () =>
   choose('Select entry file', (q) =>
     [...files.keys()]
-      .filter((p) => writable(p) && !isPeripheral(p) && p.toLowerCase().includes(q))
+      .filter((p) => writable(p) && !isConfig(p) && !isPeripheral(p) && p.toLowerCase().includes(q))
       .map((p) => ({
         label: display(p),
         run: () => {
@@ -995,6 +1021,52 @@ for (const d of document.querySelectorAll('dialog'))
     if (e.target === d) d.close();
   };
 
+// Pins belong to the selected entry directory. Never reuse loaded files when
+// the entry, manifest or lock changes, including an edit during a fetch.
+type LibraryConfig = { manifest: string; source?: string; lock?: string; pins: Map<string,string> };
+let libraryConfig: LibraryConfig | undefined;
+function configureLibraries(update = false) {
+  const { manifest, lock } = configPaths(entry);
+  const source = files.get(manifest)?.getValue();
+  const text = source === undefined ? undefined : files.get(lock)?.getValue();
+  if (!update && libraryConfig?.manifest === manifest && libraryConfig.source === source && libraryConfig.lock === text)
+    return;
+  const pins = readLock(text);
+  if (library.files.has(active)) show(entry || [...files.keys()].find(writable)!);
+  for (const path of library.files.keys()) discard(path);
+  library = new Libraries(new Map(), update ? new Map() : pins);
+  libraryConfig = { manifest, source, lock: text, pins };
+}
+
+function recordPins(lib: Libraries) {
+  const config = libraryConfig;
+  if (lib !== library || !config || config.source === undefined || !lib.pins.size) return;
+  const { manifest, lock } = configPaths(entry);
+  if (manifest !== config.manifest || files.get(manifest)?.getValue() !== config.source ||
+      files.get(lock)?.getValue() !== config.lock) return;
+  const commits = new Map(config.pins);
+  for (const [key, pin] of lib.pins) commits.set(key, pin.commit);
+  if ([...commits].every(([key, sha]) => config.pins.get(key) === sha)) return;
+  const text = writeLock(commits);
+  const model = files.get(lock);
+  updating = true;
+  try {
+    if (model) model.setValue(text);
+    else modelFor(lock, text);
+    config.lock = text;
+    config.pins = commits;
+  } finally {
+    updating = false;
+  }
+  if (folder) {
+    if (originals.get(lock) !== text) dirty.add(lock);
+    else dirty.delete(lock);
+    notify('Updated ' + display(lock) + '. Open and save it to keep the pins on disk.');
+  }
+  persist();
+  drawFiles();
+}
+
 type Image = { path: string; build?: Build; program: Program; addresses: LineAddresses };
 function project() {
   const sources = new Map(library.files);
@@ -1017,6 +1089,8 @@ function runTests() {
   const results = $('test-results');
   results.replaceChildren();
   if (!entry || isAsm(entry) || isPeripheral(entry)) return endTests('Select an Ember entry file first.');
+  try { configureLibraries(); }
+  catch (e) { return endTests('Invalid ember.lock: ' + String(e), true); }
   const selected = entry;
   const lib = library;
   const worker = new Worker(new URL('./test-worker.js', import.meta.url), {type:'module'});
@@ -1058,6 +1132,7 @@ function runTests() {
     }
     for (const d of data.diagnostics) report(d, d.reason, true);
     if (data.diagnostics.length) return endTests('Could not compile tests', true);
+    recordPins(lib);
     let failed = 0;
     for (const c of data.cases) {
       if (c.failure) failed++;
@@ -1230,6 +1305,12 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
       image = { path, addresses, program };
       message = 'Assembled ' + nameOf(path) + ' · ' + program.words.length + ' words';
     } else {
+      try { configureLibraries(); }
+      catch (e) {
+        problem(configPaths(entry).lock, 1, 1, 'Invalid ember.lock: ' + String(e));
+        finish(false);
+        return;
+      }
       const data = project();
       const build = compile(data.main, data.files, undefined, data.entry);
       checked = build;
@@ -1252,6 +1333,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
             pane('problems');
           });
       } else {
+        if (!build.error) recordPins(library);
         for (const d of build.diagnostics)
           problem(mapFile(d.at.file) || active, d.at.line, d.at.col, d.reason, d.at.end - d.at.start);
         if (build.program) {
@@ -1265,7 +1347,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
             build.analysis?.functions.size +
             ' functions';
         } else if (build.library) message = 'Checked ' + display(build.library) + ' · no executable';
-        if (!build.error && writable(active) && active !== entry && !build.included.has(active))
+        if (!build.error && writable(active) && !isConfig(active) && active !== entry && !build.included.has(active))
           message += ' · ' + nameOf(active) + ' outside build';
       }
       if (files.has(generated) && files.get(generated)!.getValue() !== (build.assembly ?? '')) {
@@ -1291,7 +1373,7 @@ function check(verbose = false, path = isAsm(active) ? active : entry) {
     if (!n && !loading) problems.append(element('div', 'muted', 'No problems in the current build.'));
     for (const [p, model] of files) m.editor.setModelMarkers(model, 'ember', markers.get(p) ?? []);
     const sources = new Map([...files].filter(([p, model]) =>
-      (p !== generated || active === generated) && !stdIndex.has(model) && !isPeripheral(p),
+      (p !== generated || active === generated) && !stdIndex.has(model) && !isConfig(p) && !isPeripheral(p),
     ));
     index = projectSymbols(sources, entry, checked).concat(...stdIndex.values());
     drawFiles();
@@ -1316,8 +1398,7 @@ on('build', () => {
 on('refresh', () => {
   invalidate();
   if (!writable(active)) show(entry || [...files.keys()].find(writable)!);
-  for (const path of library.files.keys()) discard(path);
-  library = new Libraries();
+  configureLibraries(true);
   check(true);
 });
 function updateNumbers() {
@@ -1731,10 +1812,10 @@ async function saveBoard(next: Board, demo: boolean, generated?: { path: string;
     } else {
       const sources = new Set(next.nodes?.map(node => node.source));
       const edits = [...sources].filter(path => dirty.has(path));
-      if (edits.length && !confirm('Save these peripherals with board.json?\n\n' + edits.join('\n')))
+      if (edits.length && !confirm('Save these peripherals with board.toml?\n\n' + edits.join('\n')))
         throw Error('Save cancelled. Your edits are still open.');
       // Check for a board conflict before writing dependencies. Save the manifest last.
-      if (edits.length || generated) await checkLocal(dir, 'board.json', originals.get(boardPath));
+      if (edits.length || generated) await checkLocal(dir, 'board.toml', originals.get(boardPath));
       for (const path of edits) {
         const model = files.get(path)!;
         const source = content(model);
@@ -1748,6 +1829,7 @@ async function saveBoard(next: Board, demo: boolean, generated?: { path: string;
       }
       await saveLocal(dir, boardPath, originals.get(boardPath), text);
       originals.set(boardPath, text);
+      legacyDiskBoard = false;
       dirty.delete(boardPath);
     }
     activateBoard(next);

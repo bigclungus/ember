@@ -179,7 +179,8 @@ export function hardware(
     }
     if (dialog instanceof HTMLDialogElement) dialog.onclose = dispose;
     status.setAttribute('role', 'status');
-    let draft = board ? structuredClone(board) : starter(),
+    const current = () => board ? structuredClone(board) : host ? emptyBoard() : starter();
+    let draft = current(),
       page: Page = 'overview';
     const snapshot = () => JSON.stringify({ ...draft, nodes: draft.nodes ?? [], banks: draft.banks ?? [] });
     let baseline = snapshot();
@@ -206,7 +207,7 @@ export function hardware(
       }
     }
     const apply = button(host?.local() ? 'Save board' : 'Apply', () => commit(), 'accent');
-    if (host) apply.title = 'Save board.json to this workspace (Ctrl+S)';
+    if (host) apply.title = 'Save board.toml to this workspace (Ctrl+S)';
     let saving = false;
     function check() {
       status.classList.remove('invalid');
@@ -263,7 +264,7 @@ export function hardware(
           if (host) render();
         }
         onApply(demo?.code, demo?.file);
-        if (host && !demo) status.textContent = 'Saved board.json';
+        if (host && !demo) status.textContent = 'Saved board.toml';
       } catch (e) {
         message(e);
       } finally {
@@ -278,7 +279,7 @@ export function hardware(
     }
     const upload = el('input');
     upload.type = 'file';
-    upload.accept = '.json';
+    upload.accept = '.toml,.json';
     upload.hidden = true;
     upload.onchange = async () => {
       try {
@@ -296,9 +297,9 @@ export function hardware(
     function save() {
       attempt(() => {
         const a = el('a');
-        a.download = 'board.json';
+        a.download = 'board.toml';
         a.href = URL.createObjectURL(
-          new Blob([boardText(draft)], { type: 'application/json' }),
+          new Blob([boardText(draft)], { type: 'application/toml' }),
         );
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -326,7 +327,7 @@ export function hardware(
       status,
       button(host ? 'Revert' : 'Cancel', () => {
         if (dialog instanceof HTMLDialogElement) return dialog.close();
-        replace(structuredClone(board ?? starter()));
+        replace(current());
         discover();
       }, 'hw-cancel'),
       apply,
@@ -578,13 +579,13 @@ export function hardware(
     function files() {
       heading(
         'Board files',
-        host ? 'Save board.json at the workspace root. Commit it with your Ember files and any TypeScript peripherals. Paths start at the workspace root.'
-          : 'This browser stores one board. Export its settings and connections as JSON.',
+        host ? 'Save board.toml at the workspace root. Commit it with your Ember files and any TypeScript peripherals. Paths start at the workspace root.'
+          : 'This browser stores one board. Export its settings and connections as TOML.',
       );
-      choice('Import JSON', 'Load a board into the editor for review.', 'folder-opened', () =>
+      choice('Import board', 'Open board.toml or a legacy board.json for review.', 'folder-opened', () =>
         upload.click(),
       );
-      choice('Export JSON', 'Download the current configuration.', 'save', save);
+      choice('Export TOML', 'Download the current configuration.', 'save', save);
       choice(
         'Download SDK types',
         'Save sdk.ts beside your peripheral for an external TypeScript editor.',

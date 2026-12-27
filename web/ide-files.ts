@@ -1,8 +1,30 @@
-import { boardPath, boardText, legacyBoardKey, parseBoard, starter } from './board.js';
+import { boardPath, boardText, legacyBoardKey, legacyBoardPath, parseBoard, starter } from './board.js';
+import { Op, toml } from './toolchain.js';
 import { readSetting } from './program-storage.js';
 
 export const isAsm = (p: string) => /\.(asm|emberasm|s)$/i.test(p);
-export const supported = (p: string) => isAsm(p) || /\.(ember|mbr|ts)$/i.test(p);
+export const isConfig = (p: string) => /\/ember\.(toml|lock)$/.test(p);
+export const supported = (p: string) => isConfig(p) || isAsm(p) || /\.(ember|mbr|ts)$/i.test(p);
+export const manifestTemplate = `[dependencies]
+# std = { git = "https://github.com/Centronias/ember-std", rev = "master" }
+# drivers = { path = "./drivers" }
+`;
+
+export function configPaths(entry: string) {
+  const dir = entry.slice(0, entry.lastIndexOf('/') + 1) || '/';
+  return { manifest: dir + 'ember.toml', lock: dir + 'ember.lock' };
+}
+
+export function readLock(text?: string) {
+  if (text === undefined) return new Map<string, string>();
+  const data = toml<{ commits: Record<string, string> }>(Op.ReadLock, text);
+  return new Map(Object.entries(data.commits));
+}
+
+export function writeLock(commits: Map<string, string>) {
+  return toml<string>(Op.WriteToml, JSON.stringify({ version: 1, commits: Object.fromEntries(commits) }));
+}
+
 export const storageKey = 'ember.ide.project.v1';
 export type Project = {
   version?: 2;
@@ -18,7 +40,11 @@ type BrowserStorage = Pick<Storage, 'getItem' | 'setItem'>;
 // Only old browser snapshots inherit the previously global board setting.
 export function projectBoard(project: Project, browser?: BrowserStorage) {
   let text = project.files.find(([path]) => path === boardPath)?.[1];
-  if (text === undefined && browser && !project.version) {
+  if (text === undefined) {
+    const legacy = project.files.find(([path]) => path === legacyBoardPath)?.[1];
+    if (legacy !== undefined) text = boardText(parseBoard(legacy));
+  }
+  if (text === undefined && browser && !project.version && project.files.length) {
     const old = browser.getItem(legacyBoardKey);
     if (old) {
       try {
@@ -28,7 +54,7 @@ export function projectBoard(project: Project, browser?: BrowserStorage) {
       }
     }
   }
-  return { text, board: text === undefined ? starter() : parseBoard(text) };
+  return { text, board: text === undefined ? undefined : parseBoard(text) };
 }
 
 // Keep the originals available even if an IDE workspace already exists.
@@ -139,7 +165,11 @@ mov [100], b
 halt
 `,
   );
-  return { files: [...files], active: '/main.mbr', tabs: ['/main.mbr', asm], breakpoints: [] };
+  const welcome: Project = { files: [...files], active: '/main.mbr', tabs: ['/main.mbr', asm], breakpoints: [] };
+  const migrated = projectBoard(welcome, storage);
+  if (migrated.text !== undefined || main === undefined)
+    welcome.files.push([boardPath, migrated.text ?? boardText(starter())]);
+  return welcome;
 }
 
 type Directory = FileSystemDirectoryHandle & {
@@ -163,7 +193,7 @@ export async function readFolder(root: FileSystemDirectoryHandle) {
         continue;
       const path = prefix + '/' + item.name;
       if (item.kind === 'directory') await walk(item, path, depth + 1);
-      else if (path === boardPath || supported(path)) {
+      else if (path === boardPath || path === legacyBoardPath || supported(path)) {
         const f = await item.getFile();
         bytes += f.size;
         if (bytes > 8_000_000 || f.size > 1_000_000 || files.size >= 512)

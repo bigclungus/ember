@@ -9,7 +9,9 @@ mod generate;
 mod inline;
 mod modules;
 mod parse;
+mod project;
 mod source;
+pub use project::{Lock, Project};
 mod testing;
 mod types;
 pub use check::*;
@@ -265,23 +267,20 @@ fn build(
     target: Target,
     io_base: Option<u32>,
 ) -> Build {
-    build_mode(
-        source,
-        read,
-        expression,
-        Build {
-            io_base,
-            library,
-            target,
-            ..Default::default()
-        },
-    )
+    Project {
+        manifest: None,
+        library,
+        target,
+        io_base,
+    }
+    .compile(source, read, expression)
 }
 
 fn build_mode(
     source: &str,
     mut read: impl FnMut(&str) -> Option<String>,
     expression: Option<&str>,
+    manifest: Option<&str>,
     options: Build,
 ) -> Build {
     let mut b = Build {
@@ -289,7 +288,13 @@ fn build_mode(
         nodes: vec![Node::default()],
         ..options
     };
-    if let Err(e) = pipeline(&mut b, &mut read, expression) {
+    let result = (|| {
+        if let Some(text) = manifest {
+            b.repos.insert(String::new(), project::aliases(text, "")?);
+        }
+        pipeline(&mut b, &mut read, expression)
+    })();
+    if let Err(e) = result {
         b.report(e);
     }
     let mut diagnostics = std::mem::take(&mut b.diagnostics);
@@ -304,6 +309,17 @@ fn build_mode(
         if e.file.is_none() {
             b.translate(e)
         }
+    }
+    if manifest.is_some() {
+        for row in &mut b.origins {
+            row.file = project::local_name(&row.file);
+        }
+        for d in &mut diagnostics {
+            if let Some(file) = &mut d.file {
+                *file = project::local_name(file);
+            }
+        }
+        b.included = b.included.iter().map(|p| project::local_name(p)).collect();
     }
     b.error = diagnostics.first().cloned();
     b.diagnostics = diagnostics;

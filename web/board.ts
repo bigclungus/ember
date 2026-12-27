@@ -1,3 +1,5 @@
+import { Op, toml } from './toolchain.js';
+
 // The IDE selects a board for the current workspace. Programs can only use it.
 export const kinds = ['Keyboard', 'Display', 'GPIO', 'Timer', 'Speaker', 'RTC'] as const;
 export type Kind = (typeof kinds)[number];
@@ -36,7 +38,8 @@ export interface Board {
 }
 export const hex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(5, '0');
 export const legacyBoardKey = 'ember.hardware.v1';
-export const boardPath = '/board.json';
+export const boardPath = '/board.toml';
+export const legacyBoardPath = '/board.json';
 export const wired = (k: Kind) => k !== 'Speaker' && k !== 'Display';
 export function size(p: Part) {
   return p.kind === 'Display'
@@ -170,32 +173,37 @@ export function validate(b: Board) {
 // Board paths use the same leading slash as the workspace file map.
 export function parseBoard(text: string): Board {
   try {
-    return validate(JSON.parse(text.replace(/^\uFEFF/, '')));
+    const raw = text.replace(/^\uFEFF/, '').trimStart();
+    if (raw.startsWith('{')) return validate(JSON.parse(raw));
+    const parsed = toml<Board>(Op.ParseToml, raw);
+    // TOML has no null. An unmapped private bank omits base.
+    for (const bank of parsed.banks ?? []) if (!bank.system && !('base' in bank)) Object.assign(bank, { base: null });
+    return validate(parsed);
   } catch (error) {
-    throw Error('Invalid board.json. ' + (error instanceof Error ? error.message : String(error)));
+    throw Error('Invalid board file. ' + (error instanceof Error ? error.message : String(error)));
   }
 }
 export function boardText(value: Board): string {
-  return JSON.stringify(validate(value), null, 2) + '\n';
+  const encoded = JSON.stringify(validate(value), (key, v) => key === 'base' && v === null ? undefined : v);
+  return toml<string>(Op.WriteToml, encoded);
 }
-function restore(): Board | undefined {
-  // Only the IDE owns the default board. Workers and headless callers supply their own.
+export function playgroundBoard(): Board | undefined {
   if (typeof window === 'undefined') return undefined;
   try {
     const raw = window.localStorage.getItem(legacyBoardKey);
-    if (raw) return validate(JSON.parse(raw));
+    if (raw) return parseBoard(raw);
   } catch {
     // Storage can be unavailable in private browsing.
   }
   return starter();
 }
-export let board = restore();
+export let board: Board | undefined;
 // Folder changes must not modify the browser workspace or the legacy playground.
-export function activateBoard(next: Board) {
-  board = validate(next);
+export function activateBoard(next?: Board) {
+  board = next && validate(next);
 }
 export function selectBoard(next?: Board) {
-  if (next) localStorage.setItem(legacyBoardKey, boardText(next));
+  if (next) localStorage.setItem(legacyBoardKey, JSON.stringify(validate(next)));
   else localStorage.removeItem(legacyBoardKey);
   board = next;
 }

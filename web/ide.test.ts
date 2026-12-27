@@ -113,7 +113,7 @@ test('a workspace carries its own clock, devices, memory, wiring and peripheral 
   });
   const root = {
     async *values() {
-      yield file('board.json', text);
+      yield file('board.toml', text);
       yield file('package.json', '{}');
       yield {
         name: 'devices', kind: 'directory',
@@ -129,7 +129,7 @@ test('a workspace carries its own clock, devices, memory, wiring and peripheral 
   const project = { ...browserProject(storage()), files: [...files] };
   assert.deepEqual(projectBoard(project), { board, text });
   assert.equal(boardText(parseBoard('\uFEFF' + text)), text);
-  assert.throws(() => parseBoard('{'), /Invalid board.json/);
+  assert.throws(() => parseBoard('{'), /Invalid board file/);
   assert.throws(() => parseBoard(text.replace('/devices/', '/../')), /peripheral paths/);
 });
 
@@ -137,10 +137,10 @@ test('only legacy browser projects inherit the old browser hardware setting', ()
   const s = storage();
   const previous = { ...starter(), hz: 27_000_000 };
   s.setItem(legacyBoardKey, JSON.stringify(previous));
-  const old = browserProject(s);
+  const old = { ...browserProject(s), files: [['/main.mbr', 'fn main() {}']] as [string,string][] };
   assert.deepEqual(projectBoard(old, s).board, previous);
-  assert.deepEqual(projectBoard(old), { board: starter(), text: undefined });
-  assert.deepEqual(projectBoard({ ...old, version: 2 }, s), { board: starter(), text: undefined });
+  assert.deepEqual(projectBoard(old), { board: undefined, text: undefined });
+  assert.deepEqual(projectBoard({ ...old, version: 2 }, s), { board: undefined, text: undefined });
   old.files.push([boardPath, boardText(starter())]);
   assert.deepEqual(projectBoard(old, s).board, starter());
 });

@@ -13,3 +13,4 @@ ember-asm = { path = "../asm" }
 ember-compiler = { path = "../compiler" }
 serde_json.workspace = true
 serde.workspace = true
+toml = "1.1"
