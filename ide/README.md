@@ -2,11 +2,11 @@
 
 Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Windows and x86-64 Linux. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
 
-[Download the latest release](https://github.com/bigclungus/ember/releases/latest). For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. Test these early builds on a copy of your project.
+[Download the latest release](https://github.com/bigclungus/ember/releases/latest). For the portable tarball, Arch, Debian and Fedora packages, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. Test these early builds on a copy of your project.
 
 ## Install or update on Linux
 
-Run this as your desktop user on x86-64 Linux. Arch uses [Option 2](LINUX.md#option-2-system-wide-arch-package) and asks for confirmation through `sudo pacman -U`. Other distributions get the per-user install.
+Run this as your desktop user on x86-64 Linux. Arch uses [Option 2](LINUX.md#option-2-system-wide-arch-package) and asks for confirmation through `sudo pacman -U`. New installations on Debian, Ubuntu and Fedora use apt or dnf. Other distributions get the per-user install.
 
 ```sh
 curl -fsSL https://github.com/bigclungus/ember/releases/latest/download/install-linux.sh | bash
@@ -47,6 +47,10 @@ Use the left rail for files, search, tests, expression evaluation, sharing and c
 
 At the bottom of Explorer, expand **Outline** to jump to declarations in the active Ember file or labels in assembly. Expand **Dependencies** to browse library sources or open or create the project manifest. Both sections start collapsed.
 
+Click the gear at the bottom left or open **Preferences → Color Scheme** with **Command+Comma** on macOS or **Ctrl+Comma** elsewhere. Ember Coal matches the web editor. Dusk, Glacier and High Contrast change the editor and Live ASM palette. Preview with the arrow keys, save with Enter or cancel with Escape. Your choice stays on this device across workspaces and shared sessions.
+
+A red dot beside a line number marks a breakpoint. Click the dot or press F9 on that line to clear it. A red underline marks a diagnostic listed in **Problems**.
+
 The GPUI tests exercise tab navigation, edits, breakpoints, board configuration, starting and continuing the Starter program, populated device, memory and stack views, and stopping.
 
 Use Ctrl on Windows and Linux or Command on macOS.
@@ -54,6 +58,7 @@ Use Ctrl on Windows and Linux or Command on macOS.
 | Shortcut | Command |
 | --- | --- |
 | F1 | Search commands |
+| Ctrl+Comma | Preferences → Color Scheme |
 | Ctrl+B, Ctrl+J | Toggle Explorer, toggle last panel |
 | Ctrl+P, Ctrl+Shift+F | Quick open, workspace search |
 | Ctrl+F, Ctrl+G | Find in file, go to line |

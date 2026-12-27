@@ -1,5 +1,5 @@
 use super::*;
-use gpui_component::input::{Editor, GutterColumn, Input, InputHitArea};
+use gpui_component::input::{Editor, GutterColumn, GutterStyle, Input, InputHitArea};
 
 mod chrome;
 mod explorer;
@@ -264,7 +264,13 @@ impl Ide {
         let key = &event.keystroke;
         let cmd = key.modifiers.platform || key.modifiers.control;
         let shift = key.modifiers.shift;
-        if self.keyboard.is_some() {
+        if self.prefs.visible {
+            if cmd && key.key == "q" {
+                self.act(Action::Quit, w, cx);
+            } else {
+                self.preference_key(&key.key, w, cx);
+            }
+        } else if self.keyboard.is_some() {
             self.device_key(key, false, event.is_held, cx);
         } else if self.prompt.is_some() {
             match key.key.as_str() {
@@ -303,6 +309,7 @@ impl Ide {
                 "f" if cmd && shift => Action::Ask(Prompt::Search),
                 "g" if cmd => Action::Ask(Prompt::Line),
                 "i" if cmd => Action::Chat,
+                "," if cmd => Action::Preferences,
                 "o" if cmd => Action::Folder,
                 "n" if cmd => Action::Ask(Prompt::New),
                 "w" if cmd => Action::Close,
@@ -325,7 +332,20 @@ impl Ide {
     fn source(&self, path: &str, ed: &Entity<EditorState>, cx: &mut Cx) -> Div {
         let view = ed.clone();
         let name = path.to_owned();
+        let palette = &Theme::global(cx).highlight_theme.style;
+        let gutter = GutterStyle::default()
+            .with_line_number_color(
+                palette
+                    .editor_line_number
+                    .unwrap_or_else(|| rgb(MUTED).into()),
+            )
+            .with_active_line_number_color(
+                palette
+                    .editor_active_line_number
+                    .unwrap_or_else(|| rgb(TEXT).into()),
+            );
         col()
+            .bg(palette.editor_background.unwrap_or_else(|| rgb(BG).into()))
             .size_full()
             .min_w_0()
             .flex_1()
@@ -361,6 +381,7 @@ impl Ide {
             )
             .child(
                 Editor::new(ed)
+                    .gutter_style(gutter)
                     .aria_label(path.to_owned())
                     .readonly(!self.project.files.contains_key(path))
                     .appearance(false)
@@ -849,10 +870,10 @@ impl Render for Ide {
                     .text_color(rgb(0xb6c2d4))
                     .child(self.status.clone()),
             )
-            .when(self.pacman_command.is_some(), |b| {
+            .when(self.package_command.is_some(), |b| {
                 b.child(
-                    button("pacman-command", "Copy pacman command", cx, |s, _, cx| {
-                        if let Some(command) = &s.pacman_command {
+                    button("package-command", "Copy install command", cx, |s, _, cx| {
+                        if let Some(command) = &s.package_command {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                             s.status =
                                 "Copied. Review the command in your terminal before running it."
@@ -888,7 +909,7 @@ impl Render for Ide {
                     .child(rule())
                     .child(row().gap_1().px_1().child(file_mark(path)).child(kind))
             });
-        menus::handlers(col(), cx)
+        menus::handlers(col(), self.prefs.visible, cx)
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
@@ -962,6 +983,7 @@ impl Render for Ide {
             )
             .child(foot)
             .when_some(self.prompt, |b, p| b.child(self.palette(p, cx)))
+            .when(self.prefs.visible, |b| b.child(self.preferences(cx)))
     }
 }
 

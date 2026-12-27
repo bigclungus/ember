@@ -34,6 +34,7 @@ fn mark(action: &Action) -> Div {
         UpdateDeps | CheckUpdate => "cloud-download",
         ToggleExplorer => "files",
         ToggleInspector => "chip",
+        Preferences => "settings-gear",
         Quit => "sign-out",
         _ => "chevron-right",
     };

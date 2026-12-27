@@ -20,6 +20,10 @@ enum Package {
     App(&'static str),
     #[cfg(target_os = "linux")]
     Arch,
+    #[cfg(target_os = "linux")]
+    Deb,
+    #[cfg(target_os = "linux")]
+    Rpm,
 }
 
 impl Package {
@@ -28,6 +32,10 @@ impl Package {
             Self::App(name) => name.to_owned(),
             #[cfg(target_os = "linux")]
             Self::Arch => format!("ember-ide-{_version}-1-x86_64.pkg.tar.zst"),
+            #[cfg(target_os = "linux")]
+            Self::Deb => format!("ember-ide_{_version}-1_amd64.deb"),
+            #[cfg(target_os = "linux")]
+            Self::Rpm => format!("ember-ide-{_version}-1.x86_64.rpm"),
         }
     }
 }
@@ -35,7 +43,7 @@ impl Package {
 pub enum Installed {
     Reopen,
     #[cfg(target_os = "linux")]
-    Pacman(String),
+    SystemPackage(String),
 }
 
 const REPO: &str = "bigclungus/ember";
@@ -162,6 +170,10 @@ impl Update {
             Package::App(_) => "Install",
             #[cfg(target_os = "linux")]
             Package::Arch => "Download Arch package",
+            #[cfg(target_os = "linux")]
+            Package::Deb => "Download .deb",
+            #[cfg(target_os = "linux")]
+            Package::Rpm => "Download RPM",
         };
         format!("{verb} {}", self.version)
     }
@@ -170,15 +182,11 @@ impl Update {
         let run = || -> Result<Installed> {
             let mut response = client(180).get(&self.url).call()?;
             #[cfg(target_os = "linux")]
-            if matches!(self.package, Package::Arch) {
+            if matches!(self.package, Package::Arch | Package::Deb | Package::Rpm) {
                 return linux::download(self, response.body_mut().as_reader());
             }
             let tmp = tempfile::tempdir()?;
-            let path = tmp.path().join(if cfg!(windows) {
-                "Ember.exe"
-            } else {
-                "Ember.zip"
-            });
+            let path = tmp.path().join(self.package.asset(&self.version));
             self.verify(response.body_mut().as_reader(), File::create(&path)?)?;
             replace(&path, &self.version)?;
             Ok(Installed::Reopen)

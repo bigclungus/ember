@@ -54,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 fonts-dejavu-core desktop-file-utils zip unzip
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 fonts-dejavu-core desktop-file-utils
       - name: Select stable Rust and validate release version
         id: version
         shell: bash
@@ -103,16 +103,60 @@ jobs:
           flags=()
           if [[ "$RUNNER_OS" == Linux ]]; then flags+=(--features ui-tests); fi
           cargo test --manifest-path ide/Cargo.toml --release --locked "${flags[@]}"
-      - name: Package portable Linux build and test Arch installation
+      - name: Package portable Linux build
         if: runner.os == 'Linux'
         run: |
           ide/target/release/ember-ide --check-icons
           bash ide/packaging/linux/package.sh ide/target/release/ember-ide out
+          python3 ide/packaging/release_notes.py "$IDE_VERSION" > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: Ember-linux-x64-tar-gz
+          path: out/Ember-linux-x64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build and install the Debian package
+        if: runner.os == 'Linux'
+        run: |
+          bash ide/packaging/linux/make-deb.sh out
+          sudo apt-get install -y --no-install-recommends "./out/ember-ide_${IDE_VERSION}-1_amd64.deb"
+          cmp ide/target/release/ember-ide /usr/bin/ember-ide
+          desktop-file-validate /usr/share/applications/us.clung.ember.ide.desktop
+          [[ $(/usr/bin/ember-ide --version) == "ember-ide $IDE_VERSION" ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: Ember-linux-x64-deb
+          path: out/*.deb
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build and install the Arch package
+        if: runner.os == 'Linux'
+        run: |
           docker run --rm -e IDE_VERSION \
             -v "$PWD/out:/out" -v "$PWD/ide/packaging/linux:/packaging:ro" \
             archlinux:base-devel bash /packaging/ci-arch.sh
-          bash ide/packaging/linux/make-installer.sh out
-          python3 ide/packaging/release_notes.py "$IDE_VERSION" > out/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: Ember-linux-x64-arch
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build and install the Fedora package
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -e IDE_VERSION \
+            -v "$PWD/out:/out" -v "$PWD/ide/packaging/linux:/packaging:ro" \
+            fedora:latest bash /packaging/ci-fedora.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: Ember-linux-x64-rpm
+          path: out/*.rpm
+          if-no-files-found: error
+          compression-level: 0
       - name: Package Windows portable executable
         if: runner.os == 'Windows'
         run: |
@@ -163,6 +207,7 @@ jobs:
           cargo test --manifest-path ide/Cargo.toml --release --locked \
             update::tests::macos_package_upgrade -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os != 'Linux'
         with:
           name: Ember-${{ matrix.platform }}
           path: out/*
@@ -202,6 +247,17 @@ jobs:
             fi
           fi
           echo "new=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.publish.outputs.new == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /ide/packaging/
+            /ide/Cargo.toml
+            /ide/Cargo.lock
+            /ide/CHANGELOG.md
+            /web/Cargo.toml
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.publish.outputs.new == 'true'
         with:
@@ -213,7 +269,19 @@ jobs:
         working-directory: out
         run: |
           tag="ide-v$IDE_VERSION"
-          files=(Ember-macos-arm64.zip Ember-windows-x64.exe Ember-linux-x64.zip "ember-ide-$IDE_VERSION-1-x86_64.pkg.tar.zst" install-linux.sh)
+          bash ../ide/packaging/linux/make-installer.sh .
+          python3 ../ide/packaging/release_notes.py "$IDE_VERSION" > notes.md
+          files=(Ember-macos-arm64.zip Ember-windows-x64.exe Ember-linux-x64.tar.gz
+                 "ember-ide-$IDE_VERSION-1-x86_64.pkg.tar.zst" "ember-ide_${IDE_VERSION}-1_amd64.deb"
+                 "ember-ide-$IDE_VERSION-1.x86_64.rpm" install-linux.sh)
+          # Existing portable clients only discover ZIP updates. This single
+          # transition release teaches them to use tar.gz on the next check.
+          if [[ "$IDE_VERSION" == 0.1.6 ]]; then
+            tar -xzf Ember-linux-x64.tar.gz
+            zip -q -X -r Ember-linux-x64.zip ember-ide
+            unzip -tq Ember-linux-x64.zip
+            files+=(Ember-linux-x64.zip)
+          fi
           sha256sum "${files[@]}" > SHA256SUMS
           test -s notes.md
           args=(--target "$GITHUB_SHA")

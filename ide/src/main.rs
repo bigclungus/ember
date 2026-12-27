@@ -13,6 +13,7 @@ mod icons;
 mod inspector;
 mod language;
 mod menus;
+mod preferences;
 mod project;
 mod share;
 mod sharing;
@@ -114,10 +115,11 @@ struct Ide {
     page: usize,
     query: Entity<InputState>,
     prompt: Option<Prompt>,
+    prefs: preferences::Preferences,
     choice: usize,
     update: Option<update::Update>,
     installing: bool,
-    pacman_command: Option<String>,
+    package_command: Option<String>,
     images: BTreeMap<usize, Arc<RenderImage>>,
     sound: display::Sound,
     muted: bool,
@@ -212,10 +214,11 @@ impl Ide {
             page: 0,
             query,
             prompt: None,
+            prefs: preferences::Preferences::default(),
             choice: 0,
             update: None,
             installing: false,
-            pacman_command: None,
+            package_command: None,
             images: BTreeMap::new(),
             sound: Default::default(),
             muted: true,
@@ -532,18 +535,19 @@ impl Ide {
         let mut index = self.index.borrow_mut();
         let marks = &mut index.marks;
         marks.clear();
-        let mut mark = |p: &str, line: usize, bg: u32, icon: Option<(&'static str, u32)>| {
-            let row = line.saturating_sub(1);
-            let map = marks.entry(p.into()).or_default();
-            let mut d = map
-                .remove(&row)
-                .unwrap_or_else(|| LineDecoration::new(row))
-                .with_background(rgb(bg).into());
-            if let Some((path, color)) = icon {
-                d = d.with_gutter_icon(path, rgb(color).into());
-            }
-            map.insert(row, d);
-        };
+        let mut mark =
+            |p: &str, line: usize, bg: Option<u32>, icon: Option<(&'static str, u32)>| {
+                let row = line.saturating_sub(1);
+                let map = marks.entry(p.into()).or_default();
+                let mut d = map.remove(&row).unwrap_or_else(|| LineDecoration::new(row));
+                if let Some(bg) = bg {
+                    d = d.with_background(rgb(bg).into());
+                }
+                if let Some((path, color)) = icon {
+                    d = d.with_gutter_icon(path, rgb(color).into());
+                }
+                map.insert(row, d);
+            };
         if self.live
             && let Some(out) = &self.output
         {
@@ -552,11 +556,11 @@ impl Ide {
                     && at.path == self.project.active
                     && at.line == self.source_line
                 {
-                    mark(LISTING, i + 1, 0x23464b, None);
+                    mark(LISTING, i + 1, Some(0x23464b), None);
                 }
             }
             if let Some(Some(loc)) = out.lines.get(self.asm_line.wrapping_sub(1)) {
-                mark(&loc.path, loc.line, 0x23464b, None);
+                mark(&loc.path, loc.line, Some(0x23464b), None);
             }
         }
         for peer in &self.peers {
@@ -568,23 +572,28 @@ impl Ide {
                     text.offset_to_position(text.offset_utf16_to_offset(peer.offset))
                         .line as usize
                         + 1,
-                    0x3e355f,
+                    Some(0x3e355f),
                     None,
                 );
             }
         }
         for (p, line) in &self.project.breaks {
-            mark(p, *line, 0x482d38, Some(("icons/circle.svg", 0xff756e)));
+            mark(
+                p,
+                *line,
+                None,
+                Some((icons::path("debug-breakpoint"), 0xff756e)),
+            );
         }
         if let Some(f) = &self.frame
             && !f.running
         {
-            let icon = Some(("icons/arrow-right.svg", 0xffc271));
+            let icon = Some((icons::path("arrow-right"), 0xffc271));
             if let Some(l) = &f.location {
-                mark(&l.path, l.line, 0x4e4228, icon);
+                mark(&l.path, l.line, Some(0x4e4228), icon);
             }
             if let Some(line) = f.asm_line {
-                mark(LISTING, line, 0x4e4228, icon);
+                mark(LISTING, line, Some(0x4e4228), icon);
             }
         }
         drop(index);
@@ -676,6 +685,7 @@ impl Ide {
                     if let Some(loc) = &frame.location
                         && self.keyboard.is_none()
                         && self.prompt.is_none()
+                        && !self.prefs.visible
                         && !self.chat_open
                     {
                         self.open(&loc.path, Some(loc), w, cx);
@@ -829,20 +839,7 @@ fn main() {
             gpui_kit::init(cx);
             menus::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            Theme::update(cx, |theme| {
-                let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
-                style.editor_background = Some(rgb(ui::BG).into());
-                style.editor_gutter_background = Some(rgb(ui::BG).into());
-                style.editor_foreground = Some(rgb(ui::TEXT).into());
-                style.editor_active_line = Some(rgb(0x1b2230).into());
-                style.editor_line_number = Some(rgb(0x73809a).into());
-                style.editor_active_line_number = Some(rgb(0xcdd7e9).into());
-                theme.colors.background = rgb(ui::BG).into();
-                theme.colors.foreground = rgb(ui::TEXT).into();
-                theme.colors.border = rgb(ui::EDGE).into();
-                theme.colors.title_bar = rgb(0x101319).into();
-                theme.colors.title_bar_border = rgb(ui::EDGE).into();
-            });
+            preferences::initialize(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -931,8 +928,17 @@ fn editing_and_navigation(cx: &mut gpui::TestAppContext) {
                 .project
                 .breaks
                 .contains(&("main.mbr".to_owned(), 1))
-        )
+        );
+        let index = ide.read(cx).index.borrow();
+        let mark = &index.marks["main.mbr"][&0];
+        assert_eq!(mark.background(), None);
+        assert_eq!(
+            mark.gutter_icon().unwrap().0.as_ref(),
+            icons::path("debug-breakpoint")
+        );
     });
+    cx.simulate_keystrokes("f9");
+    cx.read(|cx| assert!(ide.read(cx).project.breaks.is_empty()));
     cx.simulate_keystrokes("ctrl-p");
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");

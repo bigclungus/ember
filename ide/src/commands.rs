@@ -94,6 +94,7 @@ pub enum Action {
     Panel(Panel),
     ToggleExplorer,
     ToggleInspector,
+    Preferences,
     CheckUpdate,
     Chat,
     Help,
@@ -151,6 +152,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Toggle chat", Chat),
         ("Toggle Explorer", ToggleExplorer),
         ("Toggle CPU inspector", ToggleInspector),
+        ("Preferences · Color Scheme  ·  Ctrl ,", Preferences),
         ("Manual", Help),
         ("Check for updates", CheckUpdate),
         ("Quit", Quit),
@@ -290,7 +292,7 @@ impl Ide {
         self.chat_open = false;
         self.focus_editor(w, cx);
     }
-    fn focus_editor(&self, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn focus_editor(&self, w: &mut Window, cx: &mut Cx) {
         if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx);
         } else {
@@ -591,14 +593,21 @@ impl Ide {
     }
     pub fn toggle(&mut self, path: String, line: usize, cx: &mut Cx) {
         let point = (path, line);
-        if !self.project.breaks.remove(&point) {
+        let change = if !self.project.breaks.remove(&point) {
             self.project.breaks.insert(point);
-        }
+            "added"
+        } else {
+            "removed"
+        };
+        self.status = format!("Breakpoint {change} on line {line}");
         self.persist = Some(Instant::now());
         self.breakpoints(cx);
         cx.notify();
     }
     pub fn act(&mut self, a: Action, w: &mut Window, cx: &mut Cx) {
+        if self.prefs.visible && !matches!(a, Action::Quit) {
+            return;
+        }
         self.release_keyboard();
         if let Err(e) = self.perform(a, w, cx) {
             self.error(e);
@@ -808,6 +817,13 @@ impl Ide {
                 self.inspector = true;
             }
             Action::ToggleInspector => self.inspector = !self.inspector,
+            Action::Preferences => {
+                if self.prompt.is_some() {
+                    self.dismiss(w, cx);
+                }
+                self.dragging = None;
+                self.open_preferences(w, cx);
+            }
             Action::CheckUpdate => self.check_update(true, cx),
             Action::Chat if self.chat_open => self.close_chat(w, cx),
             Action::Chat => self.start_chat(w, cx),

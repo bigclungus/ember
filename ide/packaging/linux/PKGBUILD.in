@@ -10,7 +10,7 @@ depends=('alsa-lib' 'curl' 'fontconfig' 'freetype2' 'glibc' 'libgcc' 'libstdc++'
          'vulkan-icd-loader' 'vulkan-driver' 'wayland' 'xdg-desktop-portal' 'xdg-utils')
 optdepends=('xdg-desktop-portal-impl: select a file chooser backend for your desktop')
 options=('!strip' '!debug')
-source=('Ember-linux-x64.zip')
+source=('Ember-linux-x64.tar.gz')
 sha256sums=('@SHA256@')
 
 package() {

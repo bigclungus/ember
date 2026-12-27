@@ -6,7 +6,7 @@ Ember is a systems programming language for **EmberCPU**, a simulated 32-bit pro
 
 ## Install or update the desktop IDE on Linux
 
-On x86-64 Arch Linux this checks the download and opens the regular `sudo pacman -U` prompt. On other x86-64 Linux distributions it installs for your user.
+On x86-64 Arch Linux this checks the download and opens the regular `sudo pacman -U` prompt. Fresh Debian and Ubuntu installs use apt. Fedora uses dnf. Other distributions get the per-user tarball.
 
 ```sh
 curl -fsSL https://github.com/bigclungus/ember/releases/latest/download/install-linux.sh | bash

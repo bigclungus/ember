@@ -4,7 +4,7 @@ use crate::{
     project::{asm, ember},
 };
 use anyhow::Result;
-use gpui::{App, Context, HighlightStyle, SharedString, Task, Window, rgb};
+use gpui::{App, Context, Task, Window};
 use gpui_component::input::*;
 use lsp_types as lsp;
 use regex::Regex;
@@ -16,106 +16,8 @@ use std::{
     sync::LazyLock,
 };
 
-#[derive(Default)]
-struct Syntax {
-    asm: bool,
-    text: Rope,
-}
-static PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(ember_compiler::TOKEN_PATTERN).unwrap());
-static ASM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#";[^\n]*|@\w+:\w+|%?\w+:?|"[^"\n]*"?"#).unwrap());
-fn color(t: &str, assembly: bool) -> Option<u32> {
-    Some(if t.starts_with("//") || assembly && t.starts_with(';') {
-        0x8197a6
-    } else if t.starts_with(['"', '\'']) {
-        0xa3d9a5
-    } else if t.starts_with('@') || t.starts_with("!@") {
-        0xe6b875
-    } else if t.as_bytes()[0].is_ascii_digit() {
-        0xf6b886
-    } else if assembly && ember_asm::reg(t).is_ok() {
-        0x86c7ff
-    } else if assembly && ember_asm::code(t).is_some()
-        || !assembly && ember_compiler::KEYWORDS.split_whitespace().any(|k| k == t)
-    {
-        0xe29fd9
-    } else if t.ends_with(':') || t.as_bytes()[0].is_ascii_uppercase() {
-        0x6cdbcd
-    } else {
-        return None;
-    })
-}
-impl InputHighlighter for Syntax {
-    fn language(&self) -> SharedString {
-        if self.asm { "emberasm" } else { "ember" }.into()
-    }
-    fn update(
-        &mut self,
-        _: Option<InputEdit>,
-        text: &Rope,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<EditorState>,
-    ) {
-        self.text = text.clone();
-    }
-    fn styles(
-        &self,
-        r: &Range<usize>,
-        _: &dyn HighlightStyleResolver,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
-        if r.end > self.text.len() {
-            return vec![(r.clone(), HighlightStyle::default())];
-        }
-        let mut spans = vec![];
-        let s = self.text.slice(r.clone()).to_string();
-        let mut at = r.start;
-        for m in (if self.asm { &ASM } else { &PATTERN }).find_iter(&s) {
-            if let Some(c) = color(m.as_str(), self.asm) {
-                let start = r.start + m.start();
-                if at < start {
-                    spans.push((at..start, HighlightStyle::default()));
-                }
-                at = r.start + m.end();
-                spans.push((
-                    start..at,
-                    HighlightStyle {
-                        color: Some(rgb(c).into()),
-                        ..Default::default()
-                    },
-                ));
-            }
-        }
-        if at < r.end {
-            spans.push((at..r.end, HighlightStyle::default()));
-        }
-        spans
-    }
-    fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        if self.asm {
-            return vec![];
-        }
-        let (mut out, mut stack) = (vec![], vec![]);
-        for (i, line) in text.to_string().lines().enumerate() {
-            for m in PATTERN.find_iter(line) {
-                match m.as_str() {
-                    "{" => stack.push(i),
-                    "}" => {
-                        if let Some(from) = stack.pop() {
-                            if i > from {
-                                out.push(FoldRange::new(from, i))
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        out.sort_by_key(|r| r.start_line);
-        out
-    }
-}
+mod syntax;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SymbolKind {
     Function,
@@ -440,29 +342,24 @@ pub fn editor(
 ) -> EditorState {
     let lang = if asm(path) || path == "<assembly>" {
         "emberasm"
-    } else if path.ends_with(".ts") {
+    } else if path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ts"))
+    {
         "typescript"
     } else if path.ends_with(".toml") || path.ends_with(".lock") {
         "toml"
-    } else {
+    } else if ember(path) {
         "ember"
+    } else {
+        "plaintext"
     };
     let mut ed = EditorState::new(w, cx)
         .language(lang)
         .line_number(true)
         .soft_wrap(false)
         .default_value(text.to_owned());
-    if lang.starts_with("ember") {
-        ed.set_highlighter_factory(
-            Rc::new(|lang| {
-                Some(Box::new(Syntax {
-                    asm: lang == "emberasm",
-                    ..Default::default()
-                }))
-            }),
-            cx,
-        );
-    }
+    ed.set_highlighter_factory(Rc::new(syntax::highlighter), cx);
     let provider = Rc::new(Provider {
         path: path.into(),
         index: index.clone(),

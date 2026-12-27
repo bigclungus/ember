@@ -18,6 +18,6 @@ install -m755 "$dir/install-user.sh" "$stage/ember-ide/"
 install -m644 "$dir"/us.clung.ember.ide.{desktop,svg} "$stage/ember-ide/"
 install -m644 "$dir/../../LINUX.md" "$stage/ember-ide/README.md"
 cd "$stage"
-zip -q -X -r Ember-linux-x64.zip ember-ide
-unzip -tq Ember-linux-x64.zip
-mv Ember-linux-x64.zip "$dest/"
+tar -czf Ember-linux-x64.tar.gz ember-ide
+tar -xOzf Ember-linux-x64.tar.gz ember-ide/ember-ide | cmp - ember-ide/ember-ide
+mv Ember-linux-x64.tar.gz "$dest/"

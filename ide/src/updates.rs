@@ -2,10 +2,10 @@ use super::*;
 
 impl Ide {
     pub(crate) fn check_update(&mut self, manual: bool, cx: &mut Cx) {
-        if self.pacman_command.is_some() {
+        if self.package_command.is_some() {
             if manual {
                 self.status =
-                    "Package verified. Use Copy pacman command to install, then reopen Ember."
+                    "Package verified. Use Copy install command to install, then reopen Ember."
                         .into();
                 cx.notify();
             }
@@ -31,7 +31,7 @@ impl Ide {
                 .spawn(async { update::check() })
                 .await;
             let _ = this.update(cx, |ide, cx| {
-                if ide.installing || ide.updated || ide.pacman_command.is_some() {
+                if ide.installing || ide.updated || ide.package_command.is_some() {
                     return;
                 }
                 match result {
@@ -70,10 +70,10 @@ impl Ide {
                 ide.installing = false;
                 match result {
                     #[cfg(target_os = "linux")]
-                    Ok(update::Installed::Pacman(command)) => {
+                    Ok(update::Installed::SystemPackage(command)) => {
                         ide.panel = Panel::Output;
                         ide.log(format!("Verified Ember {}. Run this command in a terminal, then reopen Ember.\n{command}",update.version));
-                        ide.pacman_command = Some(command);
+                        ide.package_command = Some(command);
                     }
                     Ok(update::Installed::Reopen) => {
                         ide.updated = true;

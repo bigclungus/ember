@@ -20,6 +20,7 @@ gpui::actions!(
         RunProgram,
         DebugProgram,
         StopProgram,
+        ShowPreferences,
         CheckUpdates,
         ShowManual,
         Quit
@@ -28,8 +29,18 @@ gpui::actions!(
 
 pub fn init(cx: &mut App) {
     use MenuItem as M;
+    cx.bind_keys([gpui::KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-,"
+        } else {
+            "ctrl-,"
+        },
+        ShowPreferences,
+        None,
+    )]);
     cx.set_menus([
         Menu::new("Ember").items([
+            M::action("Preferences…", ShowPreferences),
             M::action("Check for Updates…", CheckUpdates),
             M::separator(),
             M::action("Quit Ember", Quit),
@@ -71,17 +82,22 @@ pub fn init(cx: &mut App) {
         Menu::new("Help").items([M::action("Ember Manual", ShowManual)]),
     ]);
 }
-pub fn handlers(view: Div, cx: &mut Cx) -> Div {
+pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
     macro_rules! route {
         ($view:expr,$($name:ident=>$action:expr),* $(,)?)=>{
             $view$(.on_action(cx.listener(|s,_:&$name,w,cx|s.act($action,w,cx))))*
         }
     }
+    // The modal owns focus. Keep native edit and workspace actions off its
+    // dispatch path, including the shared-session undo/redo handlers.
+    if modal {
+        return route!(view, Quit=>Action::Quit);
+    }
     route!(view,
         NewFile=>Action::Ask(Prompt::New),OpenFolder=>Action::Folder,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,
-        CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,
+        ShowPreferences=>Action::Preferences,CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,
     )
     .capture_action(cx.listener(|s,_:&edit::MoveDown,_,cx|if s.prompt.is_some(){
         s.choice=(s.choice+1).min(s.choices(cx).len().saturating_sub(1));cx.stop_propagation();cx.notify();
@@ -93,4 +109,39 @@ pub fn handlers(view: Div, cx: &mut Cx) -> Div {
     .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if s.shared_history(false,w,cx){cx.stop_propagation();}))
     .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if s.shared_history(true,w,cx){cx.stop_propagation();}))
     .capture_action(cx.listener(|s,_:&edit::GoToDefinition,w,cx|{s.act(Action::Definition,w,cx);cx.stop_propagation();}))
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn preferences_block_workspace_commands_and_reopen_from_palette(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(init);
+    let (ide, cx) = cx.add_window_view(|window, cx| {
+        let mut project = Project::from_files(
+            "Test",
+            Files::from([("main.mbr".into(), "fn main() {}".into())]),
+        );
+        project.guest = true;
+        Ide::with_project(project, "Ready".into(), window, cx)
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    });
+    cx.read(|cx| assert!(ide.read(cx).prefs.visible));
+    cx.simulate_keystrokes("ctrl-n f1");
+    cx.dispatch_action(CloseTab);
+    cx.read(|cx| {
+        let s = ide.read(cx);
+        assert!(s.prefs.visible && s.prompt.is_none());
+        assert_eq!(s.project.active, "main.mbr");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.read(|cx| assert!(!ide.read(cx).prefs.visible));
+    cx.simulate_keystrokes("f1");
+    cx.simulate_input("Color Scheme");
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| assert!(ide.read(cx).prefs.visible && ide.read(cx).prompt.is_none()));
+    cx.simulate_keystrokes("escape");
 }

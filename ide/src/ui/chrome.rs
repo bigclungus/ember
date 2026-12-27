@@ -272,6 +272,17 @@ impl Ide {
                 false,
                 Action::Ask(Prompt::Commands),
             ),
+            (
+                "preferences",
+                "settings-gear",
+                if cfg!(target_os = "macos") {
+                    "Preferences  ·  ⌘ ,"
+                } else {
+                    "Preferences  ·  Ctrl ,"
+                },
+                self.prefs.visible,
+                Action::Preferences,
+            ),
         ] {
             if id == "help" {
                 rail = rail.child(div().flex_1());

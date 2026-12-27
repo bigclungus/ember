@@ -1,28 +1,42 @@
-//! Linux keeps user installations and pacman-managed files separate.
+//! Linux keeps user installations separate from system packages.
 use super::{Installed, Package, Update};
 use anyhow::{Context, Result, ensure};
+use flate2::bufread::GzDecoder;
 use std::{
     fs::{self, File, Permissions},
-    io::{self, Read},
+    io::{self, BufReader, Read},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
-const PORTABLE: Package = Package::App("Ember-linux-x64.zip");
+const PORTABLE: Package = Package::App("Ember-linux-x64.tar.gz");
 const BIN: &str = "ember-ide";
 const MAX_ELF: u64 = 512 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = MAX_ELF + 16 * 1024 * 1024;
 
 pub(super) fn package() -> Result<Package> {
     let exe = std::env::current_exe()?;
-    if exe == Path::new("/usr/bin/ember-ide")
-        && Path::new("/usr/share/doc/ember-ide/README.md").is_file()
-        && Path::new("/etc/arch-release").exists()
-    {
-        return Ok(Package::Arch);
+    if let Some(package) = system_package(&exe, Path::new("/")) {
+        return Ok(package);
     }
     portable(&exe)?;
     Ok(PORTABLE)
+}
+
+fn system_package(exe: &Path, root: &Path) -> Option<Package> {
+    if exe != root.join("usr/bin/ember-ide")
+        || !root.join("usr/share/doc/ember-ide/README.md").is_file()
+    {
+        return None;
+    }
+    [
+        ("etc/arch-release", Package::Arch),
+        ("etc/debian_version", Package::Deb),
+        ("etc/fedora-release", Package::Rpm),
+    ]
+    .into_iter()
+    .find_map(|(marker, package)| root.join(marker).is_file().then_some(package))
 }
 
 fn portable(exe: &Path) -> Result<()> {
@@ -52,7 +66,7 @@ fn check_destination(exe: &Path, bin: &Path, uid: u32) -> Result<()> {
             && parent.mode() & 0o022 == 0
             && (bin.canonicalize().is_ok_and(|p| p == dir)
                 || dir.join("us.clung.ember.ide.desktop").is_file()),
-        "For in-app updates use the Linux ZIP or install-user.sh as your desktop user"
+        "For in-app updates use the Linux tarball or install-user.sh as your desktop user"
     );
     Ok(())
 }
@@ -66,14 +80,33 @@ pub(super) fn replace(path: &Path, _: &str) -> Result<()> {
 fn unpack(path: &Path, exe: &Path) -> Result<()> {
     // Never extract the archive as a tree. Only the executable should change
     // and the old inode must remain live until a complete executable is ready.
-    let mut archive = zip::ZipArchive::new(File::open(path)?)?;
-    let file = archive.by_name("ember-ide/ember-ide")?;
-    let size = file.size();
-    ensure!(
-        file.is_file() && !file.is_symlink() && (64..=MAX_ELF).contains(&size),
-        "Invalid Linux executable"
-    );
-    let mut payload = file.take(size + 1);
+    let gzip = GzDecoder::new(BufReader::new(File::open(path)?));
+    let mut archive = tar::Archive::new(gzip.take(MAX_ARCHIVE + 1));
+    let mut staged = None;
+    // The release uses a short, fixed path. No GNU or PAX path overrides.
+    for entry in archive.entries()?.raw(true) {
+        let entry = entry?;
+        if entry.path_bytes().as_ref() != b"ember-ide/ember-ide" {
+            continue;
+        }
+        let size = entry.size();
+        ensure!(
+            staged.is_none()
+                && entry.header().entry_type().is_file()
+                && (64..=MAX_ELF).contains(&size),
+            "Invalid Linux executable"
+        );
+        staged = Some(stage_elf(entry, size, exe)?);
+    }
+    // Read through the gzip trailer to validate its checksum before swapping.
+    let mut stream = archive.into_inner();
+    io::copy(&mut stream, &mut io::sink())?;
+    ensure!(stream.limit() > 0, "Linux archive exceeds size limit");
+    staged.context("Missing Linux executable")?.persist(exe)?;
+    Ok(())
+}
+
+fn stage_elf(mut payload: impl Read, size: u64, exe: &Path) -> Result<NamedTempFile> {
     let mut header = [0u8; 64];
     payload.read_exact(&mut header)?;
     ensure!(
@@ -89,8 +122,7 @@ fn unpack(path: &Path, exe: &Path) -> Result<()> {
         .as_file()
         .set_permissions(Permissions::from_mode(0o755))?;
     staged.as_file().sync_all()?;
-    staged.persist(exe)?;
-    Ok(())
+    Ok(staged)
 }
 
 pub(super) fn download(update: &Update, reader: impl Read) -> Result<Installed> {
@@ -98,13 +130,24 @@ pub(super) fn download(update: &Update, reader: impl Read) -> Result<Installed> 
         .context("Missing cache directory")?;
     let dir = root.cache_dir().join("updates");
     let path = save_package(update, reader, &dir)?;
+    install_command(update.package, &path)
+}
+
+fn install_command(package: Package, path: &Path) -> Result<Installed> {
+    let install = match package {
+        Package::Arch => "sudo pacman -U",
+        Package::Deb => "sudo apt install",
+        Package::Rpm => "sudo dnf install",
+        Package::App(_) => anyhow::bail!("Expected a system package"),
+    };
+    ensure!(path.is_absolute(), "Expected an absolute package path");
     let path = path.to_str().context("Invalid package path")?;
     ensure!(
         !path.chars().any(char::is_control),
         "Unsupported cache directory name"
     );
     let quoted = path.replace('\'', "'\\''");
-    Ok(Installed::Pacman(format!("sudo pacman -U '{quoted}'")))
+    Ok(Installed::SystemPackage(format!("{install} '{quoted}'")))
 }
 
 fn save_package(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBuf> {
@@ -112,7 +155,7 @@ fn save_package(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBu
     let mut tmp = NamedTempFile::new_in(dir)?;
     update.verify(reader, &mut tmp)?;
     tmp.as_file().sync_all()?;
-    let path = dir.join(Package::Arch.asset(&update.version));
+    let path = dir.join(update.package.asset(&update.version));
     tmp.persist(&path)?;
     Ok(path)
 }
@@ -121,17 +164,44 @@ fn save_package(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBu
 mod tests {
     use super::super::{select, tests::release};
     use super::*;
+    use flate2::{Compression, write::GzEncoder};
     use semver::Version;
-    use std::io::Write;
-    use zip::{ZipWriter, write::SimpleFileOptions};
+    use tar::{Builder, EntryType, Header};
 
     #[test]
-    fn arch_and_zip_select_their_own_release_asset() {
+    fn system_package_requires_a_known_install_and_distribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let system = root.join("usr/bin/ember-ide");
+        let portable = root.join("home/user/.local/bin/ember-ide");
+        let marker = root.join("usr/share/doc/ember-ide/README.md");
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(root.join("etc/fedora-release"), "").unwrap();
+        assert!(system_package(&system, root).is_none());
+        fs::write(marker, "").unwrap();
+        assert!(system_package(&portable, root).is_none());
+        assert!(matches!(system_package(&system, root), Some(Package::Rpm)));
+        fs::remove_file(root.join("etc/fedora-release")).unwrap();
+        assert!(system_package(&system, root).is_none());
+        fs::write(root.join("etc/debian_version"), "").unwrap();
+        assert!(matches!(system_package(&system, root), Some(Package::Deb)));
+        fs::write(root.join("etc/arch-release"), "").unwrap();
+        assert!(matches!(system_package(&system, root), Some(Package::Arch)));
+    }
+
+    #[test]
+    fn linux_packages_select_their_own_release_asset() {
         let latest = Version::new(1, 0, 0);
         let items = [
             release("ide-v1.3.0", "ember-ide-1.3.0-1-x86_64.pkg.tar.zst"),
-            release("ide-v1.4.0", "Ember-linux-x64.zip"),
+            release("ide-v1.4.0", "Ember-linux-x64.tar.gz"),
             release("ide-v1.5.0", "ember-ide-1.4.0-1-x86_64.pkg.tar.zst"),
+            release("ide-v1.6.0", "ember-ide_1.6.0-1_amd64.deb"),
+            release("ide-v1.7.0", "ember-ide_1.7.0-1_arm64.deb"),
+            release("ide-v1.8.0", "Ember-linux-x64.zip"),
+            release("ide-v1.9.0", "ember-ide-1.9.0-1.x86_64.rpm"),
+            release("ide-v1.10.0", "ember-ide-1.10.0-1.aarch64.rpm"),
         ];
         let arch = select(&items, Package::Arch, &latest).unwrap().unwrap();
         assert!(
@@ -151,6 +221,39 @@ mod tests {
             "ember-ide-1.3.0-1-x86_64.pkg.tar.zst"
         );
         assert_eq!(fs::read(path).unwrap(), b"ok");
+        let deb = select(&items, Package::Deb, &latest).unwrap().unwrap();
+        assert!(deb.url.ends_with("/ide-v1.6.0/ember-ide_1.6.0-1_amd64.deb"));
+        let path = save_package(&deb, &b"ok"[..], cache.path()).unwrap();
+        assert_eq!(path.file_name().unwrap(), "ember-ide_1.6.0-1_amd64.deb");
+        assert!(save_package(&deb, &b"wrong"[..], cache.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"ok");
+        let rpm = select(&items, Package::Rpm, &latest).unwrap().unwrap();
+        assert!(
+            rpm.url
+                .ends_with("/ide-v1.9.0/ember-ide-1.9.0-1.x86_64.rpm")
+        );
+        let path = save_package(&rpm, &b"ok"[..], cache.path()).unwrap();
+        assert_eq!(path.file_name().unwrap(), "ember-ide-1.9.0-1.x86_64.rpm");
+        assert!(save_package(&rpm, &b"ox"[..], cache.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn package_commands_quote_paths_and_keep_privilege_out_of_the_ide() {
+        let path = Path::new("/cache/user's files/ember");
+        for (package, cmd) in [
+            (Package::Arch, "sudo pacman -U"),
+            (Package::Deb, "sudo apt install"),
+            (Package::Rpm, "sudo dnf install"),
+        ] {
+            let Installed::SystemPackage(command) = install_command(package, path).unwrap() else {
+                panic!("missing package command");
+            };
+            assert_eq!(command, format!(r#"{cmd} '/cache/user'\''s files/ember'"#));
+            assert!(install_command(package, Path::new("/cache/\n")).is_err());
+            assert!(install_command(package, Path::new("relative")).is_err());
+        }
+        assert!(install_command(PORTABLE, path).is_err());
     }
 
     #[test]
@@ -173,26 +276,52 @@ mod tests {
     fn replace_only_valid_elf_and_keep_old_inode() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join(BIN);
-        let path = dir.path().join("download.zip");
+        let path = dir.path().join("download.tar.gz");
         fs::write(&exe, b"previous").unwrap();
         let mut running = File::open(&exe).unwrap();
-        let write = |content: &[u8]| {
-            let mut zip = ZipWriter::new(File::create(&path).unwrap());
-            zip.start_file("ember-ide/ember-ide", SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(content).unwrap();
-            zip.finish().unwrap();
+        let write = |content: &[u8], names: &[(&str, EntryType)]| {
+            let mut archive = Builder::new(GzEncoder::new(
+                File::create(&path).unwrap(),
+                Compression::fast(),
+            ));
+            for &(name, kind) in names {
+                let mut header = Header::new_gnu();
+                header.set_entry_type(kind);
+                header.set_size(content.len() as u64);
+                header.set_mode(0o755);
+                archive.append_data(&mut header, name, content).unwrap();
+            }
+            archive.into_inner().unwrap().finish().unwrap();
         };
-        write(&[0; 80]);
+        let binary = ("ember-ide/ember-ide", EntryType::Regular);
+        let other = ("ember-ide/README.md", EntryType::Regular);
+        write(&[0; 80], &[binary]);
         assert!(unpack(&path, &exe).is_err());
         assert_eq!(fs::read(&exe).unwrap(), b"previous");
         let mut bytes = vec![0; 128];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         bytes[16] = 3;
         bytes[18] = 62;
-        write(&bytes);
+        for invalid in [
+            vec![other],
+            vec![binary, binary],
+            vec![(binary.0, EntryType::Symlink)],
+        ] {
+            write(&bytes, &invalid);
+            assert!(unpack(&path, &exe).is_err());
+            assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        }
+        write(&bytes, &[other, binary]);
+        let mut broken = fs::read(&path).unwrap();
+        *broken.last_mut().unwrap() ^= 1;
+        fs::write(&path, broken).unwrap();
+        assert!(unpack(&path, &exe).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        write(&bytes, &[other, binary]);
         unpack(&path, &exe).unwrap();
         assert_eq!(fs::read(&exe).unwrap(), bytes);
+        assert!(!dir.path().join("README.md").exists());
+        assert!(!dir.path().join("ember-ide/README.md").exists());
         assert_eq!(exe.metadata().unwrap().mode() & 0o777, 0o755);
         let mut old = String::new();
         running.read_to_string(&mut old).unwrap();

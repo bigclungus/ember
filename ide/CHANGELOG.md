@@ -1,5 +1,26 @@
 # Ember IDE changelog
 
+## 0.1.6
+
+- Matched the web IDE’s Ember Coal syntax colors, editor background, selection, caret, active line and line numbers.
+- Aligned native highlighting with Monaco for Ember, assembly, inline assembly, peripheral TypeScript and TOML.
+- Added three cycling colors for nested brackets, ignoring brackets in strings and comments.
+- Updated folding and incremental highlighting so edits above the viewport update visible code.
+- Added Preferences → Color Scheme with Ember Coal, Dusk, Glacier and High Contrast.
+- Added a Preferences shortcut (Command+Comma or Ctrl+Comma), menu item, activity bar gear and F1 command.
+- Added live previews for source and Live ASM. Use arrow keys to preview, Enter to save locally across workspaces or Escape to cancel.
+- Replaced red breakpoint rows with gutter dots and added status feedback when toggling a breakpoint.
+- Restored the debugger’s current instruction arrow in the gutter.
+- Split Linux Actions downloads into independent tar.gz, Debian, Arch and Fedora artifacts from a single Rust build.
+- Added a Debian package for Ubuntu and Debian desktops.
+- Added a Fedora RPM.
+- Switched portable Linux updates to tar.gz. This release also includes a compatibility ZIP so older portable copies can update.
+- Added verified package downloads and copyable apt and dnf commands alongside the existing pacman update flow.
+- Updated the Linux one-liner to select apt, dnf, pacman or a per-user installation and check the selected download.
+- Added CI installation and binary comparisons for the Linux packages.
+- Added checks for Monaco color parity, tokenization, preferences, breakpoint rendering, package selection and safe archive replacement.
+- Updated the workbench screenshot and installation guides.
+
 ## 0.1.5
 
 - Moved Chat into a resizable right sidebar. Close it to restore the previous CPU inspector layout.
