@@ -4,10 +4,10 @@
 
 ## Compile from a terminal
 
-On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.0). It includes the CPU emulator for unit tests.
+On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.1). It includes the CPU emulator for unit tests.
 
 ```sh
-url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.0
+url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.1
 curl -fsSLO "$url/emberc-linux-x86_64"
 curl -fsSLO "$url/emberc-linux-x86_64.sha256"
 sha256sum --check emberc-linux-x86_64.sha256
