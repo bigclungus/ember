@@ -1,8 +1,9 @@
-//! Interoperability with web/collab.ts. Yrs transactions stay on the editor
+//! Interoperability with next/share.ts. Yrs transactions stay on the editor
 //! thread, all HTTP runs on the two bounded relay queues. No filesystem access.
 mod relay;
 
 use crate::project::{Files, primary, valid};
+use crate::selection::changed_span;
 use anyhow::{Context, Result, ensure};
 use relay::{Incoming, Relay, random};
 use serde::Deserialize;
@@ -90,23 +91,6 @@ fn change(tx: &mut TransactionMut<'_>, text: TextRef, next: &str) {
     if !insert.is_empty() {
         text.insert(tx, start, insert);
     }
-}
-
-pub(crate) fn changed_span(old: &str, next: &str) -> (usize, usize, usize) {
-    let prefix: usize = old
-        .chars()
-        .zip(next.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(next[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    (prefix, old.len() - suffix, suffix)
 }
 
 pub(super) fn validate(files: &Files) -> Result<()> {
@@ -552,7 +536,7 @@ mod tests {
     use super::*;
     #[test]
     fn browser_yjs_13_6_27_snapshot() {
-        // Y.encodeStateAsUpdate for web/collab.ts's paths and project maps.
+        // Y.encodeStateAsUpdate for next/share.ts's paths and project maps.
         // A large client ID and surrogate pair exercise wire compatibility.
         let snapshot = hex::decode(concat!(
             "010380d0acf30e002801057061746873092f6d61696e2e6d6272017718",

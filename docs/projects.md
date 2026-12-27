@@ -128,7 +128,7 @@ git = "https://github.com/Centronias/ember-drivers"
 path = "./drivers"
 ```
 
-Use **Dependencies → Select project** to choose the entry for builds, debugging and tests. Changes in a dependency recheck the selected project. Go to definition opens editable sibling files. Select a library entry to run its own tests. In Monaco, press **Ctrl+Space** for suggestions or hover over TOML keys for help. The browser and desktop editors use the same field descriptions for the workspace, package, lock and board files.
+Use **Dependencies → Select project** to choose the entry for builds, debugging and tests. Changes in a dependency recheck the selected project. Go to definition opens editable sibling files. Select a library entry to run its own tests. Press **Ctrl+Space** for suggestions or hover over TOML keys for help. The browser and desktop editors use the same field descriptions for the workspace, package, lock and board files.
 
 - Each dependency name is local to the declaring package. Rules match Git URLs across the dependency graph, including `@!repo` and `!@repo`. The optional `.git` suffix and GitHub name casing do not affect matching.
 - The first rule redirects `std` and any transitive request for the same repository at `master` to the local checkout. A missing revision in a dependency means `master`. The explicit `v0.1` request still goes to Git. Use an actual tag or commit in your repository.

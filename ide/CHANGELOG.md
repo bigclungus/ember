@@ -1,5 +1,10 @@
 # Ember IDE changelog
 
+## 0.1.14
+
+- Show the compiler error on an underlined name without a second documentation tooltip covering the message.
+- Reuse the same selection tracking for incoming shared edits on desktop and in the browser.
+
 ## 0.1.13
 
 - Wrap a selection with brackets, parentheses, braces or quotes. Use Ctrl+/ or Command+/ to toggle line comments.

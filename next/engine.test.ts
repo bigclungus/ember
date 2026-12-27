@@ -198,3 +198,64 @@ test('the inspector can pause a running CPU and page memory after a separate bui
   assert.equal(done.registers?.a,3);
   assert.equal(done.paused,false);
 });
+
+test('only the interactive engine can launch a board, and frame data drives stepping and memory', async () => {
+  const entry = 'main.s';
+  const files = {
+    [entry]: 'mov a, [0xE0000]\nhalt',
+    'board.toml': `version = 1
+base = 0xE0000
+hz = 50000
+parts = []
+[[nodes]]
+source = "/device.ts"
+base = 0xE0000
+bytes = 4
+irq = 256
+ports = {}`,
+    'device.ts': 'throw Error("must never execute in the compiler worker")',
+  };
+  const build = await send('build', entry, files);
+  assert.equal(build.ok, true);
+  const denied = await send('run', entry, files);
+  assert.equal(denied.ok, false);
+  assert.match(denied.output, /interactive/i);
+
+  const request = worker.onmessage as unknown as (message:{data:unknown})=>Promise<void>;
+  const run = (action: string) => request({data:{action,entry,id:++id,files,interactive:true,
+    breakpoints:[{path:entry,line:2}]}});
+  const push = (pc:number, reason?:string, code?:number) => request({data:{action:'boardFrame',id,frame:{
+    registers:[pc,0,0,0,pc ? 42 : 0,0,0,0,0,0,0,0],
+    changes:pc ? [] : [0xE0000,42], banks:[], cycles:pc/4, instructions:pc/4, reason, code,
+  }}});
+  const launch = run('debug');
+  const start = responses.shift() as unknown as {board:import('./engine.js').BoardRun};
+  assert.equal(start.board.image?.board.nodes?.[0].source, '/device.ts');
+  assert.deepEqual(start.board.stops, [4]);
+  await push(0);
+  await launch;
+  assert.equal(responses.shift()?.paused, true);
+
+  const step = run('step');
+  assert.ok('board' in responses.shift()!);
+  await push(4,'Paused');
+  await step;
+  const state = responses.shift()!;
+  assert.equal(state.registers?.a, 42);
+  assert.equal(state.location?.line, 2);
+  await request({data:{action:'read', id,base:0xE0000}});
+  assert.equal((responses.shift() as unknown as {page:{bytes:number[]}}).page.bytes[0],42);
+  await request({data:{action:'boardFrame',id,frame:{
+    registers:[4,0,0,0,42,0,0,0,0,0,0,0],changes:[0xE0000,7],banks:[],cycles:1,instructions:1,
+  }}});
+  await request({data:{action:'read', id,base:0xE0000}});
+  assert.equal((responses.shift() as unknown as {page:{bytes:number[]}}).page.bytes[0],7);
+
+  const resume = run('continue');
+  assert.ok('board' in responses.shift()!);
+  await push(4,'Stopped',12);
+  await resume;
+  const result = responses.shift()!;
+  assert.ok(result.ok && !result.paused);
+  assert.match(result.output,/halted/);
+});

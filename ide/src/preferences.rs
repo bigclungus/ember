@@ -36,8 +36,7 @@ struct Scheme {
     brackets: [u32; 3],
 }
 
-// The first entry follows web/ide-language.ts, including the inline assembly
-// colors. A test checks the rule table against Monaco on each build.
+// The browser and desktop use this same palette.
 const SCHEMES: &[Scheme] = &[
     Scheme {
         name: "Ember Coal",
@@ -159,7 +158,7 @@ impl Scheme {
             s.preproc = syntax(self.directive);
             s.label = syntax(self.label);
             s.embedded = syntax(self.instruction);
-            // Monaco inherits the VS Dark bracket colors for Ember Coal.
+
             let [outer, middle, inner] = self.brackets;
             s.punctuation_bracket = syntax(outer);
             s.punctuation_special = syntax(middle);
@@ -507,39 +506,30 @@ impl Ide {
 mod tests {
     use super::*;
     #[test]
-    fn coal_follows_monaco() {
-        let web = include_str!("../../web/ide-language.ts");
+    fn default_palette_preserves_ember_coal_colors() {
         let coal = &SCHEMES[0];
-        for (token, color) in [
-            ("keyword", coal.keyword),
-            ("type", coal.ty),
-            ("call", coal.call),
-            ("identifier", coal.foreground),
-            ("number", coal.number),
-            ("string", coal.string),
-            ("comment", coal.comment),
-            ("comment.doc", coal.doc),
-            ("operator", coal.operator),
-            ("register", coal.register),
-            ("directive", coal.directive),
-            ("label", coal.label),
-            ("instruction", coal.instruction),
+        assert_eq!(coal.name, "Ember Coal");
+        for (color, expected) in [
+            (coal.keyword, 0xf192ac),
+            (coal.ty, 0xe9c383),
+            (coal.call, 0x80c6ff),
+            (coal.foreground, 0xdbdfe9),
+            (coal.number, 0xc6a1ff),
+            (coal.string, 0x9ddbb3),
+            (coal.comment, 0x8691a6),
+            (coal.doc, 0x84c4ac),
+            (coal.operator, 0x89d8d0),
+            (coal.register, 0xf9bf89),
+            (coal.directive, 0xd0a6f6),
+            (coal.label, 0x82d9bf),
+            (coal.instruction, 0x88c7ff),
+            (coal.background, 0x13161d),
+            (coal.active, 0x1d222d),
+            (coal.cursor, 0xff9366),
+            (coal.selection, 0x374562),
         ] {
-            assert!(
-                web.contains(&format!("['{token}', '{color:06X}']")),
-                "Monaco color changed for {token}"
-            );
             let style: gpui::HighlightStyle = syntax(color).unwrap().into();
-            assert_eq!(style.color, Some(rgb(color).into()));
-        }
-        for (key, color) in [
-            ("editor.background", coal.background),
-            ("editor.foreground", coal.foreground),
-            ("editor.lineHighlightBackground", coal.active),
-            ("editorCursor.foreground", coal.cursor),
-            ("editor.selectionBackground", coal.selection),
-        ] {
-            assert!(web.contains(&format!("'{key}': '#{color:06X}'")));
+            assert_eq!(style.color, Some(rgb(expected).into()));
         }
     }
     #[test]

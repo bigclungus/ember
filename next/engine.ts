@@ -1,7 +1,18 @@
+import type { Program } from '../web/assembler.js';
+import type { Board } from '../web/board.js';
+import type { BoardDebug } from '../web/board-session.js';
+
+export interface BoardRun {
+  id: number;
+  stops: number[];
+  image?: {board: Board; program: Program; build?: BoardDebug};
+}
+
 export interface EngineRequest {
   id: number;
   action: 'check' | 'build' | 'run' | 'test' | 'debug' | 'step' | 'continue' | 'into' | 'over' | 'out';
   speed?: number;
+  interactive?: boolean;
   breakpoints?: {path: string; line: number}[];
   files: Record<string, string>;
   entry: string;
@@ -47,31 +58,32 @@ export interface EngineResult {
 type InspectorEvent =
   | {page:{id:number; base:number; bytes:number[]}}
   | {progress:EngineResult};
-type OnInspector = (event:InspectorEvent)=>void;
+type OnBoard = (run:BoardRun, pending:EngineRequest)=>void;
+export type OnInspector = (event:InspectorEvent)=>void;
 
 // GPUI stays responsive while WASM compiles, fetches dependencies, or runs
 // a program. Keep the worker warm between requests, but never queue stale work
 // behind a running program or a previous top-level build.
-export function createEngine(callback: (reply: EngineResult) => void, inspect: OnInspector) {
+export function createEngine(callback: (reply: EngineResult) => void, inspect: OnInspector, onBoard?: OnBoard) {
   // Keep background diagnostics and test discovery off the paused CPU's
   // worker. Superseding a check must never terminate a debug session.
   let latest: number | undefined;
   const deliver = (result: EngineResult) => {
     if (latest === result.id) callback(result);
   };
-  const checks = channel(deliver), execution = channel(deliver,inspect);
+  const checks = channel(deliver), execution = channel(deliver,inspect,onBoard);
   return {
     control: execution.control,
     send(request: EngineRequest) {
       latest = request.id;
       if (['check', 'build', 'test'].includes(request.action)) checks.send(request);
-      else execution.send(request);
+      else execution.send({...request, interactive: !!onBoard});
     },
     stop() { latest = undefined; checks.stop(); execution.stop(); },
   };
 }
 
-function channel(callback: (reply: EngineResult) => void, inspect?: OnInspector) {
+function channel(callback: (reply: EngineResult) => void, inspect?: OnInspector, onBoard?: OnBoard) {
   let worker: Worker | undefined;
   let pending: EngineRequest | undefined;
   let ready = false;
@@ -91,10 +103,14 @@ function channel(callback: (reply: EngineResult) => void, inspect?: OnInspector)
         url.search = new URL(import.meta.url).search;
         const current = new Worker(url, { type: 'module', name: 'Ember toolchain' });
         worker = current;
-        current.onmessage = ({data}: MessageEvent<EngineResult | InspectorEvent | null>) => {
+        current.onmessage = ({data}: MessageEvent<EngineResult | InspectorEvent | {board:BoardRun} | null>) => {
           if (worker !== current) return;
           if (data && ('page' in data || 'progress' in data)) {inspect?.(data);return;}
           if (!pending) return;
+          if (data && 'board' in data) {
+            if (pending.id === data.board.id) onBoard?.(data.board, pending);
+            return;
+          }
           // toolchain.ts instantiates WASM asynchronously before registering onmessage.
           if (data === null) {
             ready = true;

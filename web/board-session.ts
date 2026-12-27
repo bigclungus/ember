@@ -1,12 +1,17 @@
 import type { Board } from './board.js';
 import { hex } from './board.js';
 import type { Frame } from './board-worker.js';
-import type { Cpu } from './cpu.js';
 import type { Program } from './assembler.js';
-import type { Build } from './compiler.js';
 import { keyboard } from './keyboard.js';
 import type { Controls, Register } from './sdk.js';
 import type { StepMode } from './debugger.js';
+
+// The board worker only needs expanded line numbers and function ranges
+// to honor source stepping. The typed program stays in the compiler worker.
+export interface BoardDebug {
+  locations: {line: number}[];
+  analysis: {functions: Map<string, {entry: number; end: number}>};
+}
 
 type Meta = { name: string; controls?: Controls; canvas?: { width: number; height: number }; registers: Record<string, Register> };
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
@@ -17,7 +22,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') 
 }
 
 export class BoardSession {
-  readonly cpu: Cpu;
   private readonly worker: Worker;
   private timer = 0;
   private diagrams: HTMLCanvasElement[] = [];
@@ -32,10 +36,9 @@ export class BoardSession {
   private latest?: Frame;
   private overlay?: HTMLDialogElement;
   constructor(
-    base: Cpu,
     board: Board,
     program: Program,
-    build: Build | undefined,
+    build: BoardDebug | undefined,
     source: (path: string) => string | undefined,
     private update: (f: Frame) => void,
     private fail: (message: string) => void,
@@ -54,29 +57,6 @@ export class BoardSession {
       )
     )
       throw Error('Peripheral execution cancelled.');
-    const ram = new Uint32Array(program.memoryBytes / 4);
-    ram.set(program.words);
-    const bytes = new Uint8Array(ram.buffer);
-    const registers = [
-      'pc',
-      'call_depth',
-      'register_s',
-      'register_sp',
-      'register_a',
-      'register_b',
-      'register_c',
-      'register_d',
-      'register_e',
-      'register_f',
-      'register_cause',
-      'parked',
-    ] as const;
-    const access: Partial<Cpu> = {
-      memory_read: (a) => (a % 4 ? 0 : ram[a / 4] | 0),
-      memory_byte: (a) => bytes[a] ?? 0,
-    };
-    registers.forEach((key, i) => (access[key] = () => this.latest?.registers[i] ?? base[key]()));
-    this.cpu = { ...base, ...access };
     this.worker = new Worker(new URL('./board-worker.js', import.meta.url), { type: 'module' });
     this.worker.onerror = (e) => fail(e.message || 'Could not load board worker');
     this.worker.onmessage = ({ data }) => {
@@ -98,25 +78,13 @@ export class BoardSession {
       const f: Frame = data.frame;
       this.pending = false;
       this.latest = f;
-      for (let i = 0; i < f.changes.length; i += 2) ram[f.changes[i] >>> 2] = f.changes[i + 1];
-      board.banks?.forEach((bank, i) => {
-        if (bank.base !== null) ram.set(f.banks[i], bank.base / 4);
-      });
       this.stats.textContent =
         f.cycles.toLocaleString() + ' cycles · ' + f.instructions.toLocaleString() + ' instructions';
       for (const view of this.viewers) view(f);
+      this.refreshControls(!!this.timer && !f.reason);
       this.update(f);
     };
-    // Only the line table and function ranges are required by stepDestination.
-    const debug = build && {
-      locations: build.locations,
-      analysis: {
-        functions: new Map(
-          Array.from(build.analysis?.functions ?? [], ([k, { entry, end }]) => [k, { entry, end }]),
-        ),
-      },
-    };
-    this.send({ type: 'init', board, program, build: debug, sources });
+    this.send({ type: 'init', board, program, build, sources });
   }
   private mount(board: Board, meta: Meta[], driver: string) {
     const root = document.getElementById('devices')!;

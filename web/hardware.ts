@@ -702,7 +702,7 @@ export function hardware(
         'file-code',
         () => {
           const a = el('a');
-          a.href = 'sdk.txt';
+          a.href = new URL('./sdk.txt', import.meta.url).href;
           a.download = 'sdk.ts';
           a.click();
         },
@@ -711,9 +711,7 @@ export function hardware(
     function demos() {
       heading(
         'Examples',
-        host?.local()
-          ? 'Running a demo opens a program and applies a preset. Save the board and program separately to keep them on disk.'
-          : 'Load a preset to inspect it first. Running a demo applies its preset and opens a new program file.',
+        'Load a preset to inspect it first. Running a demo applies its preset and opens a new program file.',
       );
       function sample(title: string, text: string, next: () => Board, run: string, code: () => string) {
         const box = el('div', '', 'hw-sample');
@@ -1280,3 +1278,7 @@ export function hardware(
     },
   };
 }
+
+// The browser host and inspector must use the same versioned module instance.
+export { activateBoard, boardText, parseBoard } from './board.js';
+export { expandDevices };

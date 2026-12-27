@@ -19,6 +19,21 @@ impl Ide {
         } else {
             use Action::*;
             let a = match key.key.as_str() {
+                "z" | "y"
+                    if cmd
+                        && host(
+                            if shift || key.key == "y" {
+                                "redo"
+                            } else {
+                                "undo"
+                            },
+                            &self.project.active,
+                        ) == "yes" =>
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 "i" if cmd => Chat,
                 "f1" => Ask(Prompt::Commands),
                 "f5" if shift => Stop,
@@ -253,7 +268,8 @@ impl Ide {
             ("beaker", "Run tests", Action::Tests),
             ("split-horizontal", "Live assembly", Action::Split),
             ("file-zip", "Download workspace ZIP", Action::Zip),
-            ("link", "Open Ember Classic in a new tab", Action::Original),
+            ("circuit-board", "Configure hardware", Action::Hardware),
+            ("link", "Share workspace", Action::Share),
             ("settings-gear", "Editor colors", Action::Ask(Prompt::Theme)),
         ] {
             if id == "link" {
@@ -401,8 +417,8 @@ impl Ide {
                     }),
             )
             .child(
-                button("original", "Classic ↗", cx, |s, w, cx| {
-                    s.act(Action::Original, w, cx)
+                button("share", self.share_label.clone(), cx, |s, w, cx| {
+                    s.act(Action::Share, w, cx)
                 })
                 .text_color(rgb(ORANGE)),
             )
@@ -415,7 +431,13 @@ impl Ide {
             ))
             .child(rule())
             .child(glyph("save", 13., if storage_ok { GREEN } else { RED }))
-            .child(if storage_ok { "Browser" } else { "Unsaved" })
+            .child(if !storage_ok {
+                "Unsaved"
+            } else if self.guest {
+                "Guest"
+            } else {
+                "Browser"
+            })
     }
 }
 fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
@@ -503,6 +525,7 @@ impl Render for Ide {
                     }),
             )
             .child(self.footer(cx))
+            .children(self.peer_cursors(cx))
             .when_some(self.prompt, |b, p| b.child(self.palette(p, cx)))
     }
 }

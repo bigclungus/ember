@@ -16,6 +16,7 @@ mod language;
 mod menus;
 mod preferences;
 mod project;
+mod selection;
 mod share;
 mod sharing;
 mod ui;

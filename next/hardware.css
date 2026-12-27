@@ -1,0 +1,118 @@
+/* The pane occupies the workbench between the GPUI toolbar and status bar. */
+#board-workspace {
+  --line: #2b303c;
+  --dim: #9aa6bb;
+  --fg: #dce2ee;
+  --accent: #ff9366;
+  --ok: #76ddba;
+  --bg: #13161d;
+  --panel: #171b24;
+  --mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  position: fixed;
+  z-index: 4;
+  inset: 46px 0 26px;
+  display: grid;
+  grid-template-columns: clamp(224px, 22vw, 268px) minmax(0, 1fr);
+  grid-template-rows: 36px minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 system-ui, sans-serif;
+}
+#board-workspace *, #board-workspace *::before, #board-workspace *::after {
+  box-sizing: border-box;
+}
+#board-workspace [hidden] { display: none !important; }
+#board-workspace :focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+:where(#board-workspace) button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: none;
+}
+:where(#board-workspace) button:hover:enabled { background-color: #ffffff0c; }
+#board-workspace button:disabled { opacity: .45; cursor: default; }
+#board-workspace button.accent { background: var(--accent); }
+#board-workspace button.accent:hover:enabled { background: #ffab84; }
+#board-workspace summary { cursor: pointer; }
+#board-workspace .board-tree {
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  background: #101319;
+  border-right: 1px solid var(--line);
+}
+#board-workspace :is(.board-heading, .board-group, .board-strip, .board-tab) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#board-workspace .board-heading {
+  flex: none;
+  height: 36px;
+  padding-inline: 14px;
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+}
+#board-workspace .board-heading small {
+  margin-left: auto;
+  font: 12px system-ui;
+  text-transform: none;
+}
+#board-workspace #board-outline { overflow: auto; padding-block: 6px; scrollbar-width: thin; }
+#board-workspace :is(.board-group, #board-outline button) {
+  width: 100%;
+  height: 30px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 14px;
+  border-radius: 0;
+  text-align: left;
+}
+#board-workspace #board-outline .current { background: #2b3240; }
+#board-workspace #board-outline .nested { padding-left: 32px; }
+#board-workspace #board-outline i { color: #9ac7fe; }
+#board-workspace #board-outline span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#board-workspace #board-outline small { margin-left: auto; color: var(--dim); font: 11px var(--mono); }
+#board-workspace .board-group { color: var(--dim); margin-top: 6px; }
+#board-workspace .board-strip {
+  justify-content: space-between;
+  padding-right: 8px;
+  background: #101319;
+  border-bottom: 1px solid var(--line);
+}
+#board-workspace .board-tab {
+  height: 100%;
+  padding-inline: 14px;
+  box-shadow: inset 0 2px var(--accent);
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+#board-workspace .board-tab i { color: var(--ok); }
+#board-workspace .board-tab.modified::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#board-workspace #board-editor { min-height: 0; min-width: 0; overflow: hidden; }
+#board-workspace .hw-code textarea { font-size: 14px; }
+@media (max-width: 800px) {
+  #board-workspace { grid-template-columns: minmax(0, 1fr); bottom: 0; }
+  #board-workspace .board-tree { display: none; }
+  #board-workspace .hw-code textarea { font-size: 16px; }
+}

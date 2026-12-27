@@ -1,81 +1,88 @@
-// Guest side of the opt-in native sharing smoke test. Run from the Rust test.
-// Bundle the current web client so stale build artifacts can't hide wire changes.
+// Guest side of the opt-in native sharing smoke test. Bundle the current
+// browser adapter so stale build artifacts can't hide wire changes.
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const { buildSync } = createRequire(resolve(root, 'package.json'))('esbuild');
-const { outputFiles } = buildSync({
-  absWorkingDir: root, entryPoints: ['web/collab.ts'], bundle: true,
-  target: 'es2022', format: 'esm', write: false,
-});
-const { collaboration } = await import('data:text/javascript;base64,' +
-  Buffer.from(outputFiles[0].contents).toString('base64'));
-
 const invite = process.env.EMBER_TEST_INVITE ?? '';
-const secret = /^https:\/\/apps\.clung\.us\/ember\/#share=([a-f0-9]{64})$/.exec(invite)?.[1];
-if (!secret) throw Error('Expected an ephemeral invite from the native test');
+if (!/^https:\/\/apps\.clung\.us\/ember\/#share=[a-f0-9]{64}$/.test(invite))
+  throw Error('Expected an ephemeral invite from the native test');
 
-// Stand in for the DOM and Monaco only. Yjs, framing, encryption, network and
-// the session state machine are the same ones the browser runs, with no WebRTC.
+// Stand in for the page and GPUI only. The session, Yjs, framing, encryption
+// and network are the same ones the browser runs, with WebRTC unavailable.
 let pageHide;
+const fields = new Map();
 function element() {
   return {
-    classList: { toggle() {}, remove() {}, add() {} }, style: {}, children: [],
+    children: [], setAttribute() {}, addEventListener() {},
+    set innerHTML(html) {
+      for (const [,id] of html.matchAll(/id="([^"]+)"/g)) fields.set('#'+id, element());
+    },
+    querySelector(selector) { return fields.get(selector); },
     append(...items) { this.children.push(...items); },
     replaceChildren() { this.children = []; },
     showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-const elements = new Map();
-function getElementById(id) {
-  if (!elements.has(id)) elements.set(id, element());
-  return elements.get(id);
-}
-globalThis.document = { getElementById, createElement: element, addEventListener() {}, hidden: false };
-globalThis.location = new URL('https://apps.clung.us/ember/');
+globalThis.document = { body: element(), createElement: element, addEventListener() {}, hidden: false };
+globalThis.location = new URL(invite);
 globalThis.window = { setTimeout, setInterval, addEventListener(type, callback) {
   if (type === 'pagehide') pageHide = callback;
 } };
 
-const path = '/main.mbr';
-let value, failed = false;
-const guest = collaboration({
-  editor: {
-    createDecorationsCollection: () => ({ set() {} }), getModel: () => null,
-    onDidChangeCursorSelection() {}, onDidChangeModel() {},
-  },
-  selected: () => path, allowed: p => p === path, lock() {},
-  notify() { failed = true; },
-  receive({ files, entry }) {
-    if (entry !== path || files.size !== 1) failed = true;
-    value = files.get(path);
-  },
-}, secret);
-getElementById('peer-name').value = 'WebTest';
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const { buildSync } = createRequire(resolve(root, 'package.json'))('esbuild');
+const { outputFiles } = buildSync({
+  absWorkingDir: root, entryPoints: ['next/share.ts'], bundle: true,
+  target: 'es2022', format: 'esm', write: false,
+  // The real adapter derives its invitation base from the browser module URL.
+  define: { 'import.meta.url': JSON.stringify(new URL('next/app.js',location).href) },
+});
+const { createShare } = await import('data:text/javascript;base64,' +
+  Buffer.from(outputFiles[0].contents).toString('base64'));
 
+const path = 'main.mbr';
+let project, failed = false;
+const guest = createShare({
+  status(label) { if (label === 'Ended') failed = true; },
+  error() { failed = true; },
+});
 const deadline = Date.now() + 35_000;
 async function waitFor(predicate, message) {
   while (!predicate()) {
+    const state = guest.poll();
+    if (state) {
+      if (state.entry !== path || Object.keys(state.files).length !== 1 || !Object.hasOwn(state.files,path))
+        throw Error('Unexpected remote project');
+      project = state;
+      guest.select({path,start:0,end:0});
+    }
     if (failed || Date.now() >= deadline) throw Error(message);
     await sleep(25);
   }
 }
 function append(text) {
-  guest.edit(path, { changes: [{ rangeOffset: value.length, rangeLength: 0, text }] });
-  value += text;
+  const next = project.files[path] + text;
+  project = {...project,files:{[path]:next}};
+  if (!guest.save(project)) throw Error('Guest attempted to write local workspace');
+  guest.select({path,start:next.length,end:next.length});
 }
 
 let result = 1;
 try {
-  await waitFor(() => value === 'hello from native', 'No initial native project');
-  await waitFor(() => getElementById('peer-list').children.some(row =>
-    row.children[0].textContent === 'NativeTest' && row.children[1].textContent === 'main.mbr · Relay'
+  guest.join();
+  fields.get('#peer-name').value = 'WebTest';
+  fields.get('#room-start').onclick();
+  await waitFor(() => project?.files[path] === 'hello from native', 'No initial native project');
+  // The initial sync closes the dialog. Reopen it to inspect the live peers.
+  guest.toggle(project);
+  await waitFor(() => fields.get('#peer-list').children.some(row =>
+    row.textContent === 'NativeTest · main.mbr · Relay'
   ), 'Missing native presence on relay');
+  fields.get('#room-close').onclick();
   append(' & web');
-  await waitFor(() => value === 'hello from native & web!', 'No reply to the browser edit');
+  await waitFor(() => project.files[path] === 'hello from native & web!', 'No reply to the browser edit');
   append('!');
   // The web sender coalesces keystrokes for 32ms before transmitting a batch.
   await sleep(600);

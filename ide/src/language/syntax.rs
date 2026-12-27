@@ -1,5 +1,5 @@
-//! Line-oriented token rules shared with Monaco in web/ide-language.ts and
-//! web/ide.ts. Style names come from GPUI's highlight theme, never literal RGB.
+//! Line-oriented token rules shared by the desktop and web editors.
+//! Style names come from GPUI’s highlight theme.
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_component::input::*;
 use regex::Regex;
@@ -30,7 +30,7 @@ pub(super) fn highlighter(language: &str) -> Option<Box<dyn InputHighlighter>> {
     }))
 }
 
-// Use ASCII word classes like Monaco. Keep strings and comments ahead of
+// Use ASCII word classes. Keep strings and comments ahead of
 // braces so literal delimiters cannot switch into or out of inline assembly.
 static EMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(

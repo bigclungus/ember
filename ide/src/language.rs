@@ -6,6 +6,7 @@ use crate::{
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
 use gpui_component::input::*;
+use gpui_kit::base::input::DiagnosticSet;
 use lsp_types as lsp;
 use regex::Regex;
 use std::{
@@ -271,6 +272,7 @@ pub fn word(text: &Rope, offset: usize, prefix: bool) -> String {
 struct Provider {
     path: String,
     index: Shared,
+    editor: gpui::WeakEntity<EditorState>,
 }
 impl CompletionProvider for Provider {
     fn is_completion_trigger(&self, _: usize, s: &str, _: &mut App) -> bool {
@@ -301,28 +303,50 @@ impl CompletionProvider for Provider {
 impl HoverProvider for Provider {
     fn hover(
         &self,
-        t: &Rope,
+        _: &Rope,
         o: usize,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Task<Result<Option<lsp::Hover>>> {
-        if config::supported(&self.path) {
-            return Task::ready(Ok(config::hover(&self.path, t, o)));
-        }
-        let index = self.index.borrow();
-        let s = index.lookup(
-            &self.path,
-            &word(t, o, false),
-            t.offset_to_position(o).line as usize + 1,
-        );
-        Task::ready(Ok(s.map(|s| lsp::Hover {
-            contents: lsp::HoverContents::Markup(lsp::MarkupContent {
-                kind: lsp::MarkupKind::PlainText,
-                value: format!("{}\n{}\n{}:{}", s.detail, s.docs, s.at.path, s.at.line),
-            }),
-            range: None,
-        })))
+        // GPUI calls us during an editor update. Read its live diagnostics
+        // after that borrow ends, so edits also clear the hover suppression.
+        let editor = self.editor.clone();
+        let index = self.index.clone();
+        let path = self.path.clone();
+        cx.spawn(async move |cx| {
+            editor.read_with(cx, |ed, _| {
+                hover_at(&index.borrow(), &path, ed.text(), o, ed.diagnostics())
+            })
+        })
     }
+}
+fn hover_at(
+    index: &Index,
+    path: &str,
+    text: &Rope,
+    offset: usize,
+    diagnostics: Option<&DiagnosticSet>,
+) -> Option<lsp::Hover> {
+    // The editor has its own diagnostic popover. Returning a second hover
+    // here can also surface an unrelated same-named symbol from the stdlib.
+    if offset > text.len() || diagnostics.and_then(|set| set.for_offset(offset)).is_some() {
+        return None;
+    }
+    if config::supported(path) {
+        return config::hover(path, text, offset);
+    }
+    let s = index.lookup(
+        path,
+        &word(text, offset, false),
+        text.offset_to_position(offset).line as usize + 1,
+    )?;
+    Some(lsp::Hover {
+        contents: lsp::HoverContents::Markup(lsp::MarkupContent {
+            kind: lsp::MarkupKind::PlainText,
+            value: format!("{}\n{}\n{}:{}", s.detail, s.docs, s.at.path, s.at.line),
+        }),
+        range: None,
+    })
 }
 impl LineDecorationProvider for Provider {
     fn has_gutter_icons(&self) -> bool {
@@ -367,7 +391,21 @@ pub fn editor(
     let provider = Rc::new(Provider {
         path: path.into(),
         index: index.clone(),
+        editor: cx.weak_entity(),
     });
+    // A check can finish while a doc is already open. GPUI caches that hover
+    // until the pointer leaves the word, so dismiss it when an error arrives.
+    cx.observe_self(|ed, cx| {
+        if let Some(hover) = ed.hover_popover()
+            && ed
+                .diagnostics()
+                .and_then(|set| set.for_offset(hover.symbol_range.start))
+                .is_some()
+        {
+            ed.dismiss_hover_popover(cx);
+        }
+    })
+    .detach();
     ed.lsp_mut().hover_provider = Some(provider.clone());
     ed.lsp_mut().completion_provider = Some(provider.clone());
     ed.create_line_decorations_collection(provider, cx);
@@ -379,15 +417,30 @@ pub fn position(loc: &Location) -> Position {
         loc.col.saturating_sub(1) as u32,
     )
 }
+fn diagnostic_range(text: &Rope, loc: &Location) -> lsp::Range {
+    let start = position(loc);
+    let offset = text.position_to_offset(&start);
+    // word_range also finds the word immediately before punctuation. Don't
+    // let an error on a separator or delimiter claim the preceding symbol.
+    if let Some(range) = text.word_range(offset).filter(|r| r.contains(&offset)) {
+        return lsp::Range::new(
+            text.offset_to_position(range.start),
+            text.offset_to_position(range.end),
+        );
+    }
+    lsp::Range::new(
+        start,
+        Position::new(start.line, start.character.saturating_add(1)),
+    )
+}
 pub fn diagnostics(ed: &mut EditorState, path: &str, output: &Output) {
     let text = ed.text().clone();
     if let Some(set) = ed.diagnostics_mut() {
         set.reset(&text);
         for (loc, msg) in &output.diagnostics {
             if loc.path == path {
-                let start = position(loc);
                 set.push(lsp::Diagnostic {
-                    range: lsp::Range::new(start, Position::new(start.line, start.character + 1)),
+                    range: diagnostic_range(&text, loc),
                     message: msg.clone(),
                     severity: Some(lsp::DiagnosticSeverity::ERROR),
                     ..Default::default()
@@ -454,5 +507,42 @@ mod tests {
             "std::mem::alloc"
         );
         assert_eq!(word(&text, "λ\nstd::mem::".len(), true), "std::mem::");
+    }
+    #[test]
+    fn unknown_type_diagnostic_owns_its_identifier_but_not_nearby_hovers() {
+        let mut index = Index::default();
+        index.add(
+            "std://option.mbr",
+            "/// Optional value.\nenum Option<T> { Some(T), None }",
+        );
+        index.add("main.mbr", "fn nearby() {}");
+        let src = "λ Option::Some(1) nearby()";
+        let text = Rope::from(src);
+        let mut set = DiagnosticSet::new(&text);
+        let at = Location {
+            path: "main.mbr".into(),
+            line: 1,
+            col: 3,
+        };
+        let start = src.find("Option").unwrap();
+        let hover = |o, set: &DiagnosticSet| hover_at(&index, &at.path, &text, o, Some(set));
+        assert!(hover(start, &set).is_some());
+        set.push(lsp::Diagnostic {
+            range: diagnostic_range(&text, &at),
+            message: "Unknown module or type Option".into(),
+            severity: Some(lsp::DiagnosticSeverity::ERROR),
+            ..Default::default()
+        });
+        assert_eq!(
+            set.iter().next().unwrap().range,
+            start..start + "Option".len()
+        );
+        for offset in start..start + "Option".len() {
+            assert!(set.for_offset(offset).is_some());
+            assert!(hover(offset, &set).is_none());
+        }
+        assert!(hover(src.find("nearby").unwrap(), &set).is_some());
+        set.reset(&text);
+        assert!(hover(start, &set).is_some());
     }
 }

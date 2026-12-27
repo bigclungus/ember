@@ -1,5 +1,5 @@
 //! Completion and hover while a TOML document is incomplete. The schema is
-//! shared with Monaco, while paths and text come from the native editor index.
+//! shared by both GPUI editors. Paths and text come from the workspace index.
 use super::{Index, lsp};
 use gpui_component::input::{Rope, RopeExt};
 use indexmap::IndexMap;
@@ -121,7 +121,7 @@ pub(super) fn hover(path: &str, text: &Rope, offset: usize) -> Option<lsp::Hover
     })
 }
 
-// GPUI inserts literal text, so use the default values in Monaco tab stops.
+// GPUI inserts literal text, so use the default values in snippet tab stops.
 fn example(field: &Field) -> String {
     static STOP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{\d+:([^}]*)\}").unwrap());
     STOP.replace_all(&field.example, "$1").into_owned()

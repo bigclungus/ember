@@ -26,9 +26,6 @@ importers:
       marked:
         specifier: 18.4.4
         version: 18.4.4
-      monaco-editor:
-        specifier: 0.52.2
-        version: 0.52.2
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -224,9 +221,6 @@ packages:
     engines: {node: '>= 20'}
     hasBin: true
 
-  monaco-editor@0.52.2:
-    resolution: {integrity: sha512-GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6sTnMLnOZ3ztSiKcciFUkIJwQ==}
-
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -365,8 +359,6 @@ snapshots:
       isomorphic.js: 0.2.5
 
   marked@18.4.4: {}
-
-  monaco-editor@0.52.2: {}
 
   typescript@5.9.3: {}
 

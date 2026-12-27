@@ -1,10 +1,13 @@
 //! The browser runs the same GPUI document, Explorer and language services
 //! as native Ember. A worker owns the compiler and CPU, the tab owns storage.
+mod browser;
 mod chat;
 mod commands;
 mod frame;
 #[path = "../../ide/src/inspector.rs"]
 mod inspector;
+#[path = "../../ide/src/selection.rs"]
+mod selection;
 use anyhow::{anyhow, ensure};
 use frame::Frame;
 use gpui::ClipboardItem;
@@ -98,6 +101,11 @@ enum Message {
     Edit(chat::Edit),
     Reveal(String),
     Import(Project),
+    Restore(Project),
+    Shared(Project),
+    Peers(Vec<browser::Peer>),
+    Sharing(String),
+    Run(bool),
     Error(String),
 }
 
@@ -158,6 +166,9 @@ struct Ide {
     panel: Panel,
     status: String,
     storage_error: String,
+    guest: bool,
+    share_label: String,
+    peers: Vec<browser::Peer>,
 }
 
 impl Ide {
@@ -229,9 +240,14 @@ impl Ide {
             panel: Panel::Output,
             status: String::new(),
             storage_error: String::new(),
+            guest: host("guest", "") == "yes",
+            share_label: "Share".into(),
+            peers: vec![],
         };
         let restored = host("load", "");
-        let p = if restored.is_empty() {
+        let p = if s.guest {
+            Project::default()
+        } else if restored.is_empty() {
             Self::example()
         } else {
             serde_json::from_str(&restored).unwrap_or_default()
@@ -592,6 +608,20 @@ impl Ide {
                     .with_gutter_icon(icons::path("circle-filled"), rgb(ui::RED).into()),
             );
         }
+        for peer in &self.peers {
+            if let Some(ed) = self.editors.get(&peer.path) {
+                let text = ed.read(cx).text();
+                let offset = text.offset_utf16_to_offset(peer.end);
+                let row = text.offset_to_position(offset).line as usize;
+                let d = index
+                    .marks
+                    .entry(peer.path.clone())
+                    .or_default()
+                    .entry(row)
+                    .or_insert_with(|| LineDecoration::new(row));
+                *d = d.clone().with_background(rgb(0x3e355f).into());
+            }
+        }
         if self.paused && !self.session_edited {
             for (p, l) in self
                 .pc
@@ -661,6 +691,18 @@ impl Ide {
                     p.active = p.entry.clone()
                 }
                 self.replace(p, w, cx)
+            }
+            Ok(Message::Restore(p)) => self.replace(p, w, cx),
+            Ok(Message::Shared(p)) => self.merge_workspace(p, w, cx),
+            Ok(Message::Run(true)) => self.act(Action::Run, w, cx),
+            Ok(Message::Run(false)) => (),
+            Ok(Message::Sharing(label)) => {
+                self.share_label = label;
+                self.selection = None;
+            }
+            Ok(Message::Peers(peers)) => {
+                self.peers = peers;
+                self.marks(cx);
             }
             Ok(Message::Error(e)) => self.error(e),
             Err(e) => self.error(format!("Invalid browser response. {e}")),

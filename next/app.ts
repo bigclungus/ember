@@ -1,10 +1,21 @@
 import {createDock} from './chat.js';
-import {createEngine} from './engine.js';
-import {load, save, openFolder, openZip, downloadZip} from './storage.js';
+import {createBoardEngine} from './board.js';
+import {openHardware, closeHardware} from './hardware.js';
+import {createShare} from './share.js';
+import {load, loadLegacy, save, openFolder, openZip, downloadZip, listLocalWorkspaces, type Workspace} from './storage.js';
 
+let draft: {source: Workspace; updated: Workspace; reveal?: string; run?: boolean} | undefined;
 const pending: unknown[] = [];
 const dock=createDock(message=>pending.push(message));
-const engine = createEngine(result => pending.push({result}), event => pending.push(event));
+let current: Workspace;
+let people: unknown;
+const share = createShare({
+  status: sharing => pending.push({sharing}),
+  error: error => pending.push({error}),
+  // Keep only the latest cursor event between UI ticks.
+  peers: peers => { people = peers; },
+});
+const engine = createBoardEngine(result => pending.push({result}), event => pending.push(event));
 const loading = document.querySelector<HTMLElement>('#loading')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const version = new URL(import.meta.url).search;
@@ -26,7 +37,7 @@ function failure(reason: string) {
   status.textContent = reason;
 }
 window.addEventListener('error', e => {
-  if (!ready || e.error instanceof WebAssembly.RuntimeError) failure('The editor stopped. Reload to retry or open Classic.');
+  if (!ready || e.error instanceof WebAssembly.RuntimeError) failure('The editor stopped. Reload to retry.');
 });
 window.addEventListener('unhandledrejection', e => {
   if (!ready || e.reason instanceof WebAssembly.RuntimeError) failure('Could not start the graphics backend. Check WebGPU or WebGL2 availability.');
@@ -38,7 +49,7 @@ window.addEventListener('beforeunload', e => {
 async function pick(folder: boolean) {
   try {
     const state = await (folder ? openFolder() : openZip());
-    if (!state) return;
+    if (!state || share.active) return;
     const info = folder ? 'This is a snapshot. Edits stay in this browser and do not write back to your folder.' : 'Edits stay in this browser.';
     if (confirm(`Import ${Object.keys(state.files).length} files and replace this workspace? ${info} Download a ZIP first to keep a copy.`))
       pending.push({import: state});
@@ -52,9 +63,19 @@ async function pick(folder: boolean) {
 function host(command: string, data: string): string {
   try {
     switch (command) {
-      case 'reset-chat':dock.reset();break;
+      case 'reset-chat':
+        draft = undefined;
+        closeHardware();
+        engine.stop();
+        dock.reset();
+        break;
       case 'chat':dock.toggle(data==='open');break;
-      case 'select':dock.select(JSON.parse(data));break;
+      case 'select': {
+        const selection = JSON.parse(data);
+        dock.select(selection);
+        share.select(selection);
+        break;
+      }
       case 'valid':return dock.valid(Number(data))?'yes':'no';
       case 'written':dock.result(JSON.parse(data));break;
       case 'references': return JSON.stringify(references);
@@ -66,10 +87,34 @@ function host(command: string, data: string): string {
         if (readFailure) return saveFailure = readFailure;
         const state=JSON.parse(data);
         dock.save(state);
-        save(state);
+        current=state;
+        if (!share.save(state)) save(state);
         saveFailure = '';
         break;
-      case 'next': return pending.length ? JSON.stringify(pending.shift()) : '';
+      case 'next': {
+        const shared=share.poll();
+        if (shared) return JSON.stringify({shared});
+        if (pending.length) return JSON.stringify(pending.shift());
+        if (draft) {
+          // Remote updates take priority. Never replace another editor's
+          // changes with a stale snapshot from the board configurator.
+          const {source, updated, reveal, run} = draft;
+          draft = undefined;
+          if (JSON.stringify(source.files) !== JSON.stringify(current.files) ||
+              JSON.stringify(source.dirs) !== JSON.stringify(current.dirs) ||
+              source.entry !== current.entry)
+            return JSON.stringify({error:'Workspace changed. Reopen Hardware to edit the latest version.'});
+          if (reveal) pending.push({reveal});
+          if (run) pending.push({run:true});
+          return JSON.stringify({shared:updated});
+        }
+        if (people) {
+          const peers = people;
+          people = undefined;
+          return JSON.stringify({peers});
+        }
+        return '';
+      }
       case 'send': engine.send(JSON.parse(data)); break;
       case 'read': engine.control({action:'read',...JSON.parse(data)}); break;
       case 'pause': engine.control({action:'pause'}); break;
@@ -78,9 +123,31 @@ function host(command: string, data: string): string {
       case 'folder': case 'zip': void pick(command === 'folder'); break;
       case 'download': downloadZip(JSON.parse(data)); break;
       case 'confirm': return confirm(data) ? 'yes' : 'no';
-      case 'original': window.open(new URL('../classic/', import.meta.url), '_blank', 'noopener,noreferrer'); break;
+      case 'hardware': {
+        const source = current;
+        void openHardware(source, (updated, reveal, run) => {
+          draft = {source, updated, reveal, run};
+        }, error => pending.push({error}));
+        break;
+      }
+      case 'board': return engine.showBoard() ? '' : 'Run a workspace with board.toml to see its devices.';
+      case 'guest':return location.hash.startsWith('#share=') ? 'yes' : 'no';
+      case 'sharing':return share.active ? 'yes' : 'no';
+      case 'share':share.toggle(current);break;
+      case 'undo': case 'redo':return share.history(data,command==='redo')?'yes':'no';
+      case 'locals':return JSON.stringify(listLocalWorkspaces().filter(w=>w.hash!==location.hash).map(w=>[w.hash,w.name]));
+      case 'local':if (!share.active) location.hash=data;break;
+      case 'recover': {
+        if (share.active) return 'Leave this session to recover a local workspace.';
+        const restore=loadLegacy();
+        if (!restore) return 'No earlier browser workspace was found on this device.';
+        if (confirm('Replace this workspace with the earlier saved version? Download a ZIP first to keep your current files.'))
+          pending.push({restore});
+        break;
+      }
       case 'ready':
         ready = true;
+        share.join();
         requestAnimationFrame(() => { if (!loading.classList.contains('failed')) loading.remove(); });
         break;
     }
@@ -112,15 +179,8 @@ async function boot() {
     if (!ready) failure('Graphics startup timed out. Check that your browser supports WebGPU or WebGL2.');
   },30000);
 }
-// Existing shared links contain a secret in their fragment. Keep it in the
-// fragment and switch to Classic before touching the local GPUI workspace.
-function openClassicLink() {
-  if (!/^#(?:share=[0-9a-f]{64}|local=[0-9a-f]{32})$/.test(location.hash)) return false;
-  const url = new URL('../classic/', import.meta.url);
-  url.search = location.search;
-  url.hash = location.hash;
-  location.replace(url);
-  return true;
-}
-window.addEventListener('hashchange', openClassicLink);
-if (!openClassicLink()) boot().catch(e => {console.error(e); failure('The editor could not start. '+message(e))});
+
+// Invitations and local forks stay in the URL fragment. A new document
+// binds its own storage slot before loading any files.
+window.addEventListener('hashchange', () => location.reload());
+boot().catch(e => {console.error(e); failure('The editor could not start. '+message(e))});

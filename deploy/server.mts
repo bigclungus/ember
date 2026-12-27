@@ -9,12 +9,12 @@ const files: Record<string, [string, string]> = {
   '/next/font-license.txt': ['next/font-license.txt', 'text/plain; charset=utf-8'],
   '/next/chat.js': ['next/chat.js', 'text/javascript; charset=utf-8'],
   '/next/chat.html': ['next/chat.html', 'text/html; charset=utf-8'],
+  '/next/hardware.css': ['next/hardware.css', 'text/css; charset=utf-8'],
   '/next/app.js': ['next/app.js', 'text/javascript; charset=utf-8'],
   '/next/worker.js': ['next/worker.js', 'text/javascript; charset=utf-8'],
   '/next/ember_next.js': ['next/ember_next.js', 'text/javascript; charset=utf-8'],
   '/next/ember_next_bg.wasm': ['next/ember_next_bg.wasm', 'application/wasm'],
   '/next/ember_cpu_web.wasm': ['next/ember_cpu_web.wasm', 'application/wasm'],
-  '/classic/': ['index.html', 'text/html; charset=utf-8'],
   '/mono.woff2': ['mono.woff2', 'font/woff2'],
   '/mono-license.txt': ['mono-license.txt', 'text/plain; charset=utf-8'],
   '/hardware.css': ['hardware.css', 'text/css; charset=utf-8'],
@@ -42,18 +42,9 @@ const files: Record<string, [string, string]> = {
   '/marked.js': ['marked.js', 'text/javascript; charset=utf-8'],
   '/marked-license.txt': ['marked-license.txt', 'text/plain; charset=utf-8'],
   '/ide-chat.js': ['ide-chat.js', 'text/javascript; charset=utf-8'],
-  '/test-worker.js': ['test-worker.js', 'text/javascript; charset=utf-8'],
-  '/ide-frames.js': ['ide-frames.js', 'text/javascript; charset=utf-8'],
   '/ide-check.js': ['ide-check.js', 'text/javascript; charset=utf-8'],
   '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],
-  '/collab.js': ['collab.js', 'text/javascript; charset=utf-8'],
   '/collab-license.txt': ['collab-license.txt', 'text/plain; charset=utf-8'],
-  '/ide.js': ['ide.js', 'text/javascript; charset=utf-8'],
-  '/ide-toml.js': ['ide-toml.js', 'text/javascript; charset=utf-8'],
-  '/ide-language.js': ['ide-language.js', 'text/javascript; charset=utf-8'],
-  '/ide-text.js': ['ide-text.js', 'text/javascript; charset=utf-8'],
-  '/ide-zip.js': ['ide-zip.js', 'text/javascript; charset=utf-8'],
-  '/fflate.js': ['fflate.js', 'text/javascript; charset=utf-8'],
   '/fflate-license.txt': ['fflate-license.txt', 'text/plain; charset=utf-8'],
   '/ide-files.js': ['ide-files.js', 'text/javascript; charset=utf-8'],
   '/runtime.js': ['runtime.js', 'text/javascript; charset=utf-8'],
@@ -61,16 +52,6 @@ const files: Record<string, [string, string]> = {
   '/codicon.ttf': ['codicon.ttf', 'font/ttf'],
   '/codicon-license.txt': ['codicon-license.txt', 'text/plain; charset=utf-8'],
   '/codicon-code-license.txt': ['codicon-code-license.txt', 'text/plain; charset=utf-8'],
-  '/vs/loader.js': ['vs/loader.js', 'text/javascript; charset=utf-8'],
-  '/vs/editor/editor.main.js': ['vs/editor/editor.main.js', 'text/javascript; charset=utf-8'],
-  '/vs/editor/editor.main.css': ['vs/editor/editor.main.css', 'text/css; charset=utf-8'],
-  '/vs/base/worker/workerMain.js': ['vs/base/worker/workerMain.js', 'text/javascript; charset=utf-8'],
-  '/vs/base/browser/ui/codicons/codicon/codicon.ttf': [
-    'vs/base/browser/ui/codicons/codicon/codicon.ttf',
-    'font/ttf',
-  ],
-  '/vs/LICENSE': ['vs/LICENSE', 'text/plain; charset=utf-8'],
-  '/vs/ThirdPartyNotices.txt': ['vs/ThirdPartyNotices.txt', 'text/plain; charset=utf-8'],
   '/github.js': ['github.js', 'text/javascript; charset=utf-8'],
   '/value.js': ['value.js', 'text/javascript; charset=utf-8'],
   '/types.js': ['types.js', 'text/javascript; charset=utf-8'],
@@ -88,17 +69,17 @@ const files: Record<string, [string, string]> = {
 http
   .createServer(async (req, res) => {
     const { pathname: path, search } = new URL(req.url ?? '', 'http://localhost');
-    if (['/next', '/classic'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
+    if (path === '/next' && ['GET', 'HEAD'].includes(req.method ?? '')) {
       return res.writeHead(308, { location: '.' + path + '/' + search }).end();
     }
-    if (['/ide', '/ide/', '/ide.html', '/index.html'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
+    if (['/classic', '/classic/', '/ide', '/ide/', '/ide.html', '/index.html'].includes(path) && ['GET', 'HEAD'].includes(req.method ?? '')) {
       // Relative locations preserve the app mount point behind a reverse proxy.
-      const location = (path === '/ide/' ? '../' : './') + search;
+      const location = (path.endsWith('/') ? '../' : './') + search;
       return res.writeHead(308, { location }).end();
     }
     // Browser peers resolve the signaling endpoint relative to location.href.
     // Native peers and previously opened tabs still use the root endpoint.
-    if (path === '/signal' || path === '/classic/signal') return signal(req, res);
+    if (['/signal', '/classic/signal', '/next/signal'].includes(path)) return signal(req, res);
     if (path === '/healthz') return res.writeHead(200).end('ok');
     if (path === '/connected') {
       res.writeHead(200, {

@@ -5,9 +5,9 @@ const { resolve } = require('node:path');
 const { Resvg } = require('@resvg/resvg-js');
 
 const root = resolve(__dirname, '../..');
-const html = readFileSync(resolve(root, 'web/index.html'), 'utf8');
-const match = html.match(/<div class="brand">\s*<svg[^>]*viewBox="0 0 30 36"[^>]*>([\s\S]*?)<\/svg>/);
-if (!match || !match[1].includes('<path')) throw Error('Cannot find the Ember brand in web/index.html');
+const html = readFileSync(resolve(root, 'web/ember.svg'), 'utf8');
+const match = html.match(/<svg[^>]*viewBox="0 0 30 36"[^>]*>([\s\S]*?)<\/svg>/);
+if (!match || !match[1].includes('<path')) throw Error('Cannot find the Ember brand in web/ember.svg');
 const paths = match[1].trim().replace(/\s+/g, ' ').replaceAll(' /> <path', ' />\n    <path');
 const output = (name, data) => writeFileSync(resolve(root, 'ide', name), data);
 const png = (svg, width) => new Resvg(svg, {fitTo: {mode: 'width', value: width}}).render().asPng();

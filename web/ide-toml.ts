@@ -1,4 +1,3 @@
-import type * as M from 'monaco-editor';
 import data from './ide-toml-schema.json' with { type: 'json' };
 
 // The compiler and board loader validate complete files. These schemas also
@@ -11,7 +10,7 @@ const { schemas, dependency }: { schemas: Record<string, Schema>; dependency: Ta
 const header = /^\s*(\[\[?[\w.-]+\]\]?)/;
 const key = /^\s*([\w.-]+)\s*=/;
 const alias = /^\[dependencies\.[A-Za-z_]\w*\]$/;
-// Mask separators inside strings without changing Monaco's UTF-16 offsets.
+// Mask separators inside strings without changing UTF-16 offsets.
 function code(line: string) {
   return line.replace(/"(?:[^"\\]|\\.)*"?|'[^']*'?|#.*/g, token =>
     token[0] === '#' ? '' : '_'.repeat(token.length));
@@ -185,39 +184,4 @@ export function tomlHelp(file: string, lines: string[], row: number, col: number
     return dependency.fields[name]?.help;
   }
   return schema[section]?.fields[name]?.help ?? schema[section]?.help;
-}
-
-export function registerToml(m: typeof M, paths: () => Iterable<string>) {
-  const id = 'ember-toml';
-  m.languages.register({ id });
-  m.languages.setLanguageConfiguration(id, { comments: { lineComment: '#' } });
-  m.languages.setMonarchTokensProvider(id, { tokenizer: { root: [
-    [/#.*/, 'comment'], [/^\s*\[+[^\]]+\]+/, 'type'],
-    [/"(?:[^"\\]|\\.)*"|'[^']*'/, 'string'], [/[\w-]+(?=\s*=)/, 'keyword'],
-    [/\b(?:true|false)\b/, 'keyword'], [/\b(?:0x[\da-fA-F_]+|[\d_]+)\b/, 'number'],
-  ] } });
-  // The Hardware Source editor owns its draft model outside the file tree.
-  const path = (model: M.editor.ITextModel) => model.uri.scheme === 'inmemory' ? '/board.toml' : model.uri.path;
-  m.languages.registerCompletionItemProvider(id, {
-    triggerCharacters: ['[', '{', ',', '=', '"', "'", '.'],
-    provideCompletionItems(model, { lineNumber, column }) {
-      const { from, to, items } = tomlHints(path(model), model.getLinesContent(), lineNumber - 1, column - 1, [...paths()]);
-      const range = new m.Range(lineNumber, from + 1, lineNumber, to + 1);
-      return { suggestions: items.map(item => ({
-        label: item.label,
-        insertText: item.insertText,
-        detail: item.detail,
-        sortText: (item.label.startsWith('[') ? '1' : '0') + item.label,
-        range,
-        kind: item.snippet ? m.languages.CompletionItemKind.Property : m.languages.CompletionItemKind.Value,
-        insertTextRules: item.snippet ? m.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
-      })) };
-    },
-  });
-  m.languages.registerHoverProvider(id, {
-    provideHover(model, { lineNumber, column }) {
-      const value = tomlHelp(path(model), model.getLinesContent(), lineNumber - 1, column - 1);
-      if (value) return { contents: [{ value }] };
-    },
-  });
 }

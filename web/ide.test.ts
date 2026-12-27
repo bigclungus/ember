@@ -215,30 +215,16 @@ test('IDE local save checks original content and refuses collisions and unsafe p
   assert.deepEqual(parseBoard(text), starter());
 });
 
-test('IDE page, editor assets and runtime are staged locally with matching release keys', async () => {
-  const dir = new URL('../../dist/', import.meta.url);
-  const html = await readFile(new URL('index.html', dir), 'utf8');
-  assert.match(html, /<title>Ember IDE<\/title>/);
-  assert.doesNotMatch(html, /Back to playground|src="app\.js/);
-  const key = html.match(/ide\.js\?v=(\w+)/)?.[1];
-  assert.ok(key);
-  const src = await readFile(new URL('ide.js', dir), 'utf8');
-  for (const name of ['compiler', 'runtime', 'value', 'debugger', 'ide-language', 'ide-toml', 'ide-files', 'assembler'])
-    assert.ok(src.includes('./' + name + '.js?v=' + key));
-  for (const file of [
-    'vs/loader.js',
-    'vs/editor/editor.main.js',
-    'vs/base/worker/workerMain.js',
-    'codicon.ttf',
-  ])
-    assert.ok((await readFile(new URL(file, dir))).length > 0);
-});
-
-test('the deployed IDE, debugger and assembler load from the same release', async () => {
+test('browser tools, debugger and assembler load from the same release', async () => {
   const dist = new URL('../../dist/', import.meta.url);
-  const html = await readFile(new URL('index.html', dist), 'utf8');
-  const entry = html.match(/src="(ide\.js\?v=[a-f0-9]+)"/)?.[1];
-  assert.ok(entry);
+  const src = await readFile(new URL('ide-chat.js', dist), 'utf8');
+  const key = src.match(/ide-check\.js\?v=(\w+)/)?.[1];
+  assert.ok(key);
+  const entry = 'board-worker.js?v=' + key;
+  await assert.rejects(readFile(new URL('ide.js', dist)), {code:'ENOENT'});
+  await assert.rejects(readFile(new URL('vs/loader.js', dist)), {code:'ENOENT'});
+  for (const file of ['codicon.ttf','ide.css','hardware.css','sdk-typescript.js'])
+    assert.ok((await readFile(new URL(file, dist))).length > 0);
   const url = new URL(entry, dist);
   const imports = new Set([url.href]);
   for (const file of imports) {

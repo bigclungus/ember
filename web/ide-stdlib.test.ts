@@ -33,7 +33,7 @@ test('stdlib keeps module and impl scope, generic signatures and source position
   assert.equal(items[4].detail, 'typealias Bytes = &Byte');
 });
 
-test('packaged chat and Monaco share the same stdlib declarations and source', async () => {
+test('packaged chat and the GPUI editor share the same stdlib declarations and source', async () => {
   const lib: StdLibrary = JSON.parse(await readFile('dist/ide-stdlib.json', 'utf8'));
   const parts = JSON.parse(await readFile('dist/ide-reference.json', 'utf8'));
   assert.match(lib.revision, /^[a-f0-9]{40}$/);

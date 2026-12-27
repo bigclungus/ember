@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) use crate::selection::map_selection;
 use crate::ui::{
     ACTIVE, BASE, BG, EDGE, GREEN, MUTED, ORANGE, RED, TEXT, col, command, glyph, row, tip,
 };
@@ -373,35 +374,5 @@ impl Ide {
         if !self.debugging() {
             self.status = "Shared edits received".into();
         }
-    }
-}
-
-// GPUI selections are byte ranges. Keep both ends anchored to unaffected text
-// when another peer inserts or deletes content above the visible selection.
-pub(crate) fn map_selection(
-    old: &str,
-    next: &str,
-    range: std::ops::Range<usize>,
-) -> std::ops::Range<usize> {
-    let (start, end, suffix) = share::changed_span(old, next);
-    let map = |offset: usize| {
-        if offset <= start {
-            offset
-        } else if offset >= end {
-            next.len().saturating_sub(old.len().saturating_sub(offset))
-        } else {
-            next.len() - suffix
-        }
-    };
-    map(range.start)..map(range.end)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::map_selection;
-    #[test]
-    fn remote_edit_keeps_multibyte_selection() {
-        assert_eq!(map_selection("hi 😀", "abc hi 😀", 3..7), 7..11);
-        assert_eq!(map_selection("abc hi 😀", "hi 😀", 7..11), 3..7);
     }
 }

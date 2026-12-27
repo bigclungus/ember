@@ -1,6 +1,4 @@
 import { markdown } from './chat-markdown.js';
-import type * as M from 'monaco-editor';
-import { symbols } from './ide-language.js';
 import { metadata } from './toolchain.js';
 import {
   relay,
@@ -18,8 +16,24 @@ import {
   type Message,
 } from './ide-relay.js';
 
-type Editor = M.editor.IStandaloneCodeEditor;
-type File = { path: string; model: M.editor.ITextModel; editable: boolean };
+type Selection = {
+  isEmpty(): boolean;
+  startLineNumber: number;
+  endLineNumber: number;
+  start: number;
+  end: number;
+};
+interface Source {
+  getValue(): string;
+  getVersionId(): number;
+  getLanguageId(): string;
+  getValueInRange(sel: Selection): string;
+}
+interface Editor {
+  getModel(): Source | undefined;
+  getSelection(): Selection | null;
+}
+type File = { path: string; model: Source; editable: boolean };
 type Shared = Attachment & { file: File; start: number; version: number };
 export interface Host {
   files: () => File[];
@@ -71,7 +85,7 @@ async function scratch(source: string, language: string, files: [string, string]
   });
 }
 
-export function createChat(m: typeof M | undefined, host: Host) {
+export function createChat(host: Host) {
   const question = el('question') as HTMLTextAreaElement,
     messages = el('messages'),
     scope = field('scope'),
@@ -219,7 +233,7 @@ export function createChat(m: typeof M | undefined, host: Host) {
         editable: f.editable,
         version: f.model.getVersionId(),
         line: sel?.startLineNumber ?? 1,
-        start: sel ? f.model.getOffsetAt(sel.getStartPosition()) : 0,
+        start: sel ? sel.start : 0,
         code: sel ? f.model.getValueInRange(sel) : f.model.getValue(),
       }))
       .sort((a, b) => Number(b.file.model === file?.model) - Number(a.file.model === file?.model));
@@ -253,68 +267,13 @@ export function createChat(m: typeof M | undefined, host: Host) {
         : 'Choose what to share below. Agent edits shared code directly.';
     }
   }
-  function preview(
-    title: string,
-    text: string,
-    edit?: { a: Shared; offset: number; before: string; after: string },
-  ) {
+  function preview(title: string, text: string) {
     el('preview-title').textContent = title;
     const root = el('diff');
     root.replaceChildren();
-    button('accept').hidden = !edit;
     button('dismiss').onclick = () => view.close();
-    if (!edit || !m) {
-      item(root, 'pre', text);
-      view.showModal();
-      return;
-    }
-    const { a, offset, before, after } = edit;
-    const model = a.file.model;
-    const fresh = () =>
-      !model.isDisposed() &&
-      model.getVersionId() === a.version &&
-      host.files().some((f) => f.model === model && f.editable);
-    if (!fresh()) {
-      status('File changed. Ask again against the current version.');
-      return;
-    }
-    const start = a.start + offset,
-      end = start + before.length,
-      original = model.getValue();
-    const changed = original.slice(0, start) + after + original.slice(end);
+    item(root, 'pre', text);
     view.showModal();
-    const diff = m.editor.createDiffEditor(root, {
-      readOnly: true,
-      automaticLayout: true,
-      renderSideBySide: innerWidth > 760,
-      minimap: { enabled: false },
-      wordWrap: 'on',
-    });
-    const left = m.editor.createModel(original, model.getLanguageId()),
-      right = m.editor.createModel(changed, model.getLanguageId());
-    diff.setModel({ original: left, modified: right });
-    const range = m.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end));
-    diff.getModifiedEditor().revealLineInCenter(range.startLineNumber);
-    button('accept').onclick = () => {
-      if (!fresh()) {
-        view.close();
-        status('File changed. Ask again before applying.');
-        return;
-      }
-      view.close();
-      host.reveal(a.file);
-      model.pushStackElement();
-      model.pushEditOperations([], [{ range, text: after }], () => null);
-      model.pushStackElement();
-      status('Applied to editor. Undo with Ctrl+Z.');
-    };
-    view.onclose = () => {
-      diff.dispose();
-      left.dispose();
-      right.dispose();
-      button('accept').onclick = null;
-      view.onclose = null;
-    };
   }
   function codeBlock(parent: HTMLElement, code: string, language: string, selection?: Shared) {
     const block = item(parent, 'section', '', 'answer-code');
@@ -325,9 +284,6 @@ export function createChat(m: typeof M | undefined, host: Host) {
         .writeText(code)
         .then(() => status('Copied.'))
         .catch(() => status('Select the code to copy.'));
-    if (m && selection?.editable)
-      item(bar, 'button', 'Review edit').onclick = () =>
-        preview(selection.path, '', { a: selection, offset: 0, before: selection.code, after: code });
     item(block, 'pre', code);
   }
   function answer(parent: HTMLElement, s: string, selection?: Shared) {
@@ -405,24 +361,6 @@ export function createChat(m: typeof M | undefined, host: Host) {
     if (!phone.matches)
       (config.hidden ? question : el('signin').hidden ? field('relay-url') : button('login')).focus();
   }
-  function register(ed: Editor) {
-    if (!m) return;
-    ed.addAction({
-      id: 'ember.ask',
-      label: 'Ask about selection',
-      keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.KeyI],
-      contextMenuGroupId: 'navigation',
-      contextMenuOrder: 0,
-      run: () => open(ed),
-    });
-    ed.onDidFocusEditorText(() => {
-      target = ed;
-      summary();
-    });
-    ed.onDidChangeCursorSelection(() => {
-      if (ed === target) summary();
-    });
-  }
   function reset() {
     target = undefined;
     chosenScope = false;
@@ -430,7 +368,6 @@ export function createChat(m: typeof M | undefined, host: Host) {
     clear();
     summary();
   }
-  button('ask').onclick = () => (el('chat').hidden ? open() : host.close());
   button('close-chat').onclick = host.close;
   button('clear-chat').onclick = reset;
   button('config-chat').onclick = () => showSettings(config.hidden);
@@ -559,19 +496,6 @@ export function createChat(m: typeof M | undefined, host: Host) {
       const shared = context(),
         focus = shared[0],
         entry = host.entry();
-      const outline =
-        m && !discover && (mode === 'workspace' || mode === 'file')
-          ? shared
-              .slice(0, 50)
-              .flatMap((a) =>
-                symbols(a.file.model)
-                  .filter((s) => s.kind !== 'let')
-                  .slice(0, 60)
-                  .map((s) => a.path + ':' + s.line + ' ' + s.detail),
-              )
-              .join('\n')
-              .slice(0, 2600)
-          : undefined;
       if (!parts) {
         const url = baseURL('./ide-reference.json');
         const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) });
@@ -610,7 +534,6 @@ export function createChat(m: typeof M | undefined, host: Host) {
       };
       const contextData = discover ? workspaceContext(shared, entry, host.tabs(), current().file?.path) : {
         scope: mode,
-        outline,
         language: focus?.file.model.getLanguageId(),
         entry: mode === 'workspace' ? entry : undefined,
         files: shared.slice(0, 120).map((a) => ({ path: a.path, line: a.line, editable: a.editable })),
@@ -712,7 +635,7 @@ export function createChat(m: typeof M | undefined, host: Host) {
               const file = host.files().find(f => f.path === path);
               const original = file?.model.getValue() ?? null;
               if (a ? !file?.editable || file.model.getVersionId() !== a.version ||
-                (m && file.model !== a.file.model) || original?.slice(a.start, a.start + a.code.length) !== a.code
+                original?.slice(a.start, a.start + a.code.length) !== a.code
                 : !!file) throw Error('File changed. Ask again against the current version.');
               const start = a ? a.start + replacement(a, before, after).offset : 0;
               const end = start + before.length;
@@ -778,5 +701,5 @@ export function createChat(m: typeof M | undefined, host: Host) {
   };
   arrange();
   clear();
-  return { open, register, reset, summary };
+  return { open, reset, summary };
 }

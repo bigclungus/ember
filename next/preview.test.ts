@@ -9,7 +9,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { brotliDecompressSync } from 'node:zlib';
 
-test('GPUI opens at the root and existing bookmarks and Classic keep their assets', async t => {
+test('GPUI is the only editor, including on older bookmarks', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ember-next-'));
   const socketPath = path.join(dir, 'test.sock');
   const server = spawn(process.execPath, ['dist/server.mjs'], { env: { SOCKET_PATH: socketPath } });
@@ -29,23 +29,24 @@ test('GPUI opens at the root and existing bookmarks and Classic keep their asset
     await sleep(50);
   }
   assert.equal((await get('/next?from=ide')).headers.location, './next/?from=ide');
-  assert.equal((await get('/classic?from=ide')).headers.location, './classic/?from=ide');
+  assert.equal((await get('/classic?from=ide')).headers.location, './?from=ide');
   const mount = 'https://example.org/ember/';
   const root = (await get('/')).body.toString();
   const key = root.match(/app\.js\?v=([\da-f]{16})/)?.[1];
   assert.ok(key);
   for (const path of ['/','/next/']) {
     const html=(await get(path)).body.toString();
-    assert.doesNotMatch(html,/preview|monaco|ide\.js/i);
+    assert.doesNotMatch(html,/preview|classic|monaco|ide\.js/i);
     const base = new URL(html.match(/<base href="([^"]+)"/)![1], mount + path.slice(1));
     assert.equal(base.href, mount + 'next/');
     const script = html.match(/<script type="module" src="([^"]+)"/)![1];
     assert.equal(new URL(script,base).href,mount+'next/app.js?v='+key);
-    assert.equal(new URL(html.match(/<a href="([^"]+)"/)![1],base).href,mount+'classic/');
   }
-  const classic = (await get('/classic/')).body.toString();
-  assert.match(classic, /ide\.js\?v=[\da-f]{16}/);
-  assert.equal(new URL(classic.match(/<base href="([^"]+)"/)![1], mount+'classic/').href, mount);
+  assert.equal((await get('/classic/?from=ide')).headers.location, '../?from=ide');
+  for (const file of ['/ide.js','/ide-frames.js','/vs/loader.js','/vs/editor/editor.main.js']) {
+    assert.equal((await get(file)).status,404,file);
+  }
+  assert.equal((await get('/next/signal')).status,403);
   assert.equal((await get('/classic/signal')).status,403); // Signaling requires JSON POST.
   assert.equal((await get('/signal')).status,403);
   assert.equal((await get('/relay/models')).status,401);

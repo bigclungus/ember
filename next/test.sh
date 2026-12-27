@@ -5,4 +5,5 @@ export PATH="$PWD/node_modules/.bin:$PATH"
 tsc -p next/tsconfig.json
 mkdir -p build
 esbuild next/storage.test.ts --bundle --format=esm --platform=node --external:fflate --outfile=build/storage.test.mjs
-node --test build/storage.test.mjs next/engine.test.ts next/preview.test.ts
+esbuild next/share.test.ts --bundle --format=esm --platform=node --outfile=build/share.test.mjs
+node --test build/share.test.mjs build/storage.test.mjs next/engine.test.ts next/preview.test.ts

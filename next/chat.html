@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head>
+<base href="../"><meta charset="utf-8"><title>Ember assistant</title>
+<link rel="stylesheet" href="codicon.css"><link rel="stylesheet" href="ide.css?v=BUILD_ID">
+</head><body>
+<aside id="chat" hidden aria-label="Ember assistant">
+  <div class="bar">
+    <h2>Ember chat<span id="model-name"></span></h2>
+    <button id="chat-done" class="chat-mobile">Done</button>
+    <button id="clear-chat" data-icon="add" title="New chat"></button
+    ><button id="config-chat" data-icon="settings-gear" title="Model and RelayPool settings"></button
+    ><button id="close-chat" data-icon="close" title="Close chat"></button>
+  </div>
+  <section id="connection">
+    <div id="chat-options" class="chat-mobile">
+      <label for="chat-model">Model</label>
+      <label for="effort">Reasoning effort</label>
+    </div>
+    <div id="signin">
+      <strong
+        ><i class="codicon codicon-sparkle chat-mobile" aria-hidden="true"></i>Ember assistant</strong
+      >
+      <p>
+        Ask about selected code, check a fix or explore the language. Sign in with Pocket ID to use
+        RelayPool.
+      </p>
+      <button id="login" class="accent">Sign in with Pocket ID</button>
+      <small>Only the context you choose and recent chat go to the model when you send.</small>
+      <button id="manual">Use your own RelayPool</button>
+    </div>
+    <div id="custom-connection" hidden>
+      <strong>Custom RelayPool</strong>
+      <p>
+        Use a trusted endpoint that allows this site. Your token stays in this tab. Code is shared only
+        when you send a message.
+      </p>
+      <label
+        >RelayPool API base<input
+          type="url"
+          placeholder="https://your-relay.example/v1"
+          id="relay-url"
+          autocomplete="off"
+          spellcheck="false"
+      /></label>
+      <label
+        >Access token (if required)<input id="relay-key" type="password" autocomplete="off"
+      /></label>
+      <button class="accent" id="connect-chat">Load models</button>
+      <button id="use-login">Back to sign in</button>
+    </div>
+    <button id="disconnect-chat">Disconnect</button>
+    <p id="connect-status" role="status"></p>
+  </section>
+  <div id="messages" role="log" aria-label="Conversation"></div>
+  <div id="composer">
+    <div class="choices" id="model-row">
+      <select id="chat-mode" aria-label="Chat mode">
+        <option>Ask</option>
+        <option>Agent</option></select
+      ><select id="chat-model" aria-label="Model">
+        <option>auto</option></select
+      ><select id="effort" aria-label="Reasoning effort">
+        <option value="">Effort: auto</option>
+        <option value="none">None</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">Extra high</option>
+      </select>
+    </div>
+    <input
+      id="custom-model"
+      aria-label="Custom model ID"
+      placeholder="Model or pool ID"
+      autocomplete="off"
+      hidden
+    />
+    <div class="choices" id="scope-row">
+      <select id="scope" aria-label="Code to share">
+        <option value="docs">Docs only</option>
+        <option value="selection">Selection</option>
+        <option value="file">Active file</option>
+        <option value="workspace">Workspace</option></select
+      ><button id="context-info" title="Preview shared code"><i class="codicon codicon-eye" aria-hidden="true"></i><span id="context-label"></span></button>
+    </div>
+    <textarea
+      rows="3"
+      id="question"
+      aria-label="Ask about Ember"
+      placeholder="Ask about Ember or EmberASM…"
+      spellcheck="false"
+    ></textarea>
+    <div class="choices" id="chat-actions">
+      <button id="explain">Explain</button><button id="fix">Fix</button><button id="retry">Retry</button
+      ><span class="space"></span
+      ><button id="cancel-chat" aria-label="Stop reply" data-icon="stop-circle" hidden>Stop</button
+      ><button class="accent" id="send" aria-label="Send message" data-icon="send">Send</button>
+    </div>
+    <small id="chat-status" role="status"></small>
+  </div>
+</aside>
+<dialog id="preview">
+  <div class="bar">
+    <strong id="preview-title"></strong><span class="space"></span
+    ><button id="dismiss">Close</button>
+  </div>
+  <div id="diff"></div>
+</dialog>
+<script type="module" src="next/chat.js?v=BUILD_ID"></script>
+</body></html>

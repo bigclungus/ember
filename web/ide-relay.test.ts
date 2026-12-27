@@ -50,8 +50,8 @@ test('Packaged reference, worker and language metadata belong to this build', as
   assert.match(searchDocs(parts, 'slice pointer', 6000), /slice/i);
   assert.match(searchDocs(parts, '@conf:noStack', 6000), /@conf:noStack/);
   assert.ok(metadata.ops.includes('MOV') && metadata.keywords.includes('fn'));
-  const js = await readFile('dist/ide.js', 'utf8');
-  const version = js.match(/ide-chat.js\?v=(\w+)/)![1];
+  const js = await readFile('dist/ide-chat.js', 'utf8');
+  const version = js.match(/ide-check.js\?v=(\w+)/)![1];
   for (const file of ['ide-check', 'ide-chat'])
     assert.ok((await readFile('dist/' + file + '.js', 'utf8')).includes('?v=' + version));
 });

@@ -77,7 +77,11 @@ pub enum Action {
     CopyAssembly,
     Explorer,
     Panel,
-    Original,
+    Hardware,
+    Board,
+    Share,
+    Recover,
+    Local(String),
 }
 impl Action {
     pub fn icon(&self) -> &'static str {
@@ -112,7 +116,10 @@ impl Action {
             CopyAssembly => "copy",
             Panel => "layout-panel",
             Explorer => "files",
-            Original => "link",
+            Share => "link",
+            Hardware | Board => "circuit-board",
+            Recover => "history",
+            Local(_) => "folder-opened",
             Theme(_) | Ask(Prompt::Theme) => "settings-gear",
             _ => "file",
         }
@@ -290,9 +297,19 @@ impl Ide {
                     ("Close tab", Close),
                     ("New empty workspace", Empty),
                     ("Open example workspace", Example),
-                    ("Open Ember Classic", Original),
+                    ("Share workspace", Share),
+                    ("Configure hardware", Hardware),
+                    ("Show running board", Board),
                 ] {
                     add(name.into(), a)
+                }
+                if self.share_label == "Share" {
+                    add("Recover earlier browser workspace".into(), Recover);
+                    let saved: Vec<(String, String)> =
+                        serde_json::from_str(&host("locals", "")).unwrap_or_default();
+                    for (hash, name) in saved {
+                        add(format!("Switch to {name}"), Local(hash));
+                    }
                 }
                 if self.prompt == Some(Prompt::Commands) {
                     for (name, a) in [
@@ -516,6 +533,13 @@ impl Ide {
     pub fn act(&mut self, a: Action, w: &mut Window, cx: &mut Cx) {
         use Action::*;
         let active = self.project.active.clone();
+        if matches!(a, Folder | Import | Empty | Example | Recover | Local(_))
+            && host("sharing", "") == "yes"
+        {
+            self.status = "Leave the shared session before switching workspaces".into();
+            cx.notify();
+            return;
+        }
         match a {
             Ask(p) => self.ask(p, if p == Prompt::Rename { &active } else { "" }, w, cx),
             Open(path) => self.open(&path, None, w, cx),
@@ -557,7 +581,11 @@ impl Ide {
             }
             Save => {
                 self.save();
-                self.status = "Saved in this browser".into()
+                self.status = if host("guest", "") == "yes" {
+                    "Shared session · Fork locally to keep a copy".into()
+                } else {
+                    "Saved in this browser".into()
+                }
             }
             Close => self.close_tab(&active, w, cx),
             Delete => self.delete_path(&active, w, cx),
@@ -565,8 +593,20 @@ impl Ide {
                 self.status =
                     "Folder imports are snapshots. Import again to read disk changes.".into()
             }
-            Original => {
-                host("original", "");
+            Hardware | Board | Share | Recover => {
+                let op = match a {
+                    Hardware => "hardware",
+                    Board => "board",
+                    Share => "share",
+                    _ => "recover",
+                };
+                let error = host(op, "");
+                if !error.is_empty() {
+                    self.error(error);
+                }
+            }
+            Local(hash) => {
+                host("local", &hash);
             }
             Explorer => self.explorer = !self.explorer,
             Chat => self.set_chat(!self.chat_open, cx),

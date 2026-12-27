@@ -1,6 +1,8 @@
 import type { LineAddresses, Program } from '../web/assembler.js';
 import { ENTRY, faultReason, sourceSpan, type Build } from '../web/compiler.js';
-import { cpuExports } from '../web/cpu.js';
+import type { Board } from '../web/board.js';
+import type { Frame } from '../web/board-worker.js';
+import { cpuExports, type Cpu } from '../web/cpu.js';
 import { stepDestination } from '../web/debugger.js';
 import { instructionStatus, loadImage, sourceFrames, staticBindings, visibleBindings } from '../web/runtime.js';
 import { cpuModule, disconnected } from '../web/toolchain.js';
@@ -20,7 +22,7 @@ export function location(build: Build, entry: string, span: Parameters<typeof so
 // Keep the paused CPU independent of compiler requests. The module, image
 // loader and source mapping are shared with the existing browser toolchain.
 export class Execution {
-  private readonly cpu = cpuExports(new WebAssembly.Instance(cpuModule, disconnected));
+  private cpu = cpuExports(new WebAssembly.Instance(cpuModule, disconnected));
   private readonly assemblyLines: Uint32Array;
   private readonly targets = new Map<string, number[]>();
   private instructions = 0;
@@ -116,14 +118,54 @@ export class Execution {
     return {stack, statics};
   }
 
-  advance({action, entry, breakpoints}: EngineRequest, budget = 10_000_000): Reply {
-    if (relative(entry) !== relative(this.entry)) {
-      return {ok: false, output: 'Start debugging again to switch entry points.'};
-    }
+  stops(breakpoints: EngineRequest['breakpoints']) {
     const stops = new Set<number>();
     for (const {path, line} of breakpoints ?? []) {
       for (const pc of this.targets.get(relative(path) + ':' + line) ?? []) stops.add(pc);
     }
+    return stops;
+  }
+
+  // Mirror the board worker's RAM deltas and registers here. This keeps typed
+  // values and source maps in the worker that produced them, and never steps
+  // a second CPU while a peripheral is driving the program.
+  attachBoard(board: Board) {
+    const ram = new Uint32Array(this.program.memoryBytes / 4);
+    ram.set(this.program.words);
+    const bytes = new Uint8Array(ram.buffer);
+    const registers = [
+      'pc', 'call_depth', 'register_s', 'register_sp', 'register_a', 'register_b', 'register_c',
+      'register_d', 'register_e', 'register_f', 'register_cause', 'parked',
+    ] as const;
+    const access: Partial<Cpu> = {
+      memory_read: (a) => (a % 4 ? 0 : ram[a / 4] | 0),
+      memory_byte: (a) => bytes[a] ?? 0,
+    };
+    let values: number[] = [];
+    registers.forEach((key, i) => (access[key] = () => values[i] ?? 0));
+    this.cpu = { ...this.cpu, ...access };
+
+    return (frame: Frame) => {
+      values = frame.registers;
+      this.instructions = frame.instructions;
+      this.cycles = frame.cycles;
+      const changes = frame.changes;
+      for (let i = 0; i < changes.length; i += 2) ram[changes[i] >>> 2] = changes[i + 1];
+      board.banks?.forEach((bank, i) => {
+        if (bank.base !== null) ram.set(frame.banks[i], bank.base / 4);
+      });
+    };
+  }
+
+  boardStatus(action: EngineRequest['action'], frame: Frame) {
+    return this.result(action, frame.code ?? 1, frame.code === undefined ? frame.reason ?? 'Paused' : '');
+  }
+
+  advance({action, entry, breakpoints}: EngineRequest, budget = 10_000_000): Reply {
+    if (relative(entry) !== relative(this.entry)) {
+      return {ok: false, output: 'Start debugging again to switch entry points.'};
+    }
+    const stops = this.stops(breakpoints);
     const cpu = this.cpu;
     const destination = action === 'into' || action === 'over' || action === 'out'
       ? stepDestination(action, cpu, this.build) : undefined;
@@ -144,20 +186,27 @@ export class Execution {
       else if (action === 'step' || destination?.(pc) ||
         (!this.build && (action === 'into' || action === 'over'))) pause = 'Paused';
     }
+    const yielded = !pause && budget < 10_000_000 && this.instructions >= limit &&
+      code === 1 && !cpu.parked() && pc < end;
+    if (yielded) pause = 'Paused';
+    return this.result(action, code, pause, yielded, this.instructions === limit);
+  }
+
+  private result(action: EngineRequest['action'], code: number, pause: string, yielded = false, exhausted = false): Reply {
+    const cpu = this.cpu;
+    const pc = cpu.pc() >>> 0;
+    const end = this.assemblyLines.length * 4;
     const registers = {
       a: cpu.register_a() >>> 0, b: cpu.register_b() >>> 0, c: cpu.register_c() >>> 0,
       d: cpu.register_d() >>> 0, e: cpu.register_e() >>> 0, f: cpu.register_f() >>> 0,
       sp: cpu.register_sp() >>> 0, s: cpu.register_s() >>> 0, cause: cpu.register_cause() >>> 0, pc,
     };
-    const yielded = !pause && budget < 10_000_000 && this.instructions >= limit &&
-      code === 1 && !cpu.parked() && pc < end;
-    if (yielded) pause = 'Paused';
-    const paused = !!pause && pc < end;
+    const paused = !!pause && (pc < end || !!cpu.parked());
     const ok = paused || (!cpu.parked() &&
       (code === 0 || (code === 1 && pc >= end) || (code === 12 && !this.build?.faults.has(pc))));
     const reason = paused ? pause
       : code === 12 ? (this.build && faultReason(this.build, cpu)) ?? 'Program halted'
-      : code === 1 && this.instructions === limit && pc < end ? 'Instruction limit reached.'
+      : code === 1 && exhausted && pc < end ? 'Instruction limit reached.'
       : instructionStatus(code, cpu, end, this.build);
     // WFI parks with the PC already advanced to the next instruction.
     const at = cpu.parked() ? pc - 4 : pc;

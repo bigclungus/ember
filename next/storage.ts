@@ -9,8 +9,9 @@ export type Workspace = {
   breaks?: [string,number][];
 };
 
-// Nothing in this module reads the original IDE's workspace or stores disk handles.
-const key = 'ember.ide.next.v1';
+// Earlier snapshots remain read-only, including when this tab saves a migrated copy.
+const currentKey = 'ember.ide.next.v1';
+const legacyKey = 'ember.ide.project.v1';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const supported = (name: string) =>
@@ -83,12 +84,12 @@ class Snapshot {
     const tabs = new Set(previous?.tabs.filter(p => Object.hasOwn(files, p)));
     if (active) tabs.add(active);
     const breaks = previous?.breaks?.filter(([path,line])=>
-      (Object.hasOwn(files,path)||path==='<assembly>') && Number.isSafeInteger(line) && line>0);
+      (Object.hasOwn(files,path)||path==='<assembly>') && Number.isInteger(line) && line>0 && line<=0xffffffff);
     return { files, entry, active, dirs: [...this.dirs].sort(), tabs: [...tabs], ...(breaks?{breaks}:{}) };
   }
 }
 
-function validated(state: Workspace) {
+export function validated(state: Workspace) {
   if (!state || !state.files || typeof state.files !== 'object' || Array.isArray(state.files) ||
       typeof state.active !== 'string' || typeof state.entry !== 'string' ||
       !Array.isArray(state.tabs) || !Array.isArray(state.dirs) ||
@@ -104,22 +105,133 @@ function validated(state: Workspace) {
   return snapshot.workspace(state);
 }
 
-let lastRead: string | null | undefined;
-
-export function load(): Workspace | null {
-  const raw = localStorage.getItem(key);
-  const result = raw === null ? null : validated(JSON.parse(raw));
-  lastRead = raw;
-  return result;
+// Earlier snapshots used slash-prefixed paths, an array of file pairs and
+// breakpoints grouped by file. Validate each path before adding it to the map
+// so a duplicate or conflicting file cannot replace another one on import.
+function migrate(raw: string): Workspace {
+  const project = JSON.parse(raw);
+  const relative = (path: unknown) => {
+    if (typeof path !== 'string') throw Error('Invalid saved workspace path.');
+    return path.replace(/^\//, '');
+  };
+  if (!Array.isArray(project?.files) || !Array.isArray(project.tabs) || !Array.isArray(project.breakpoints))
+    throw Error('Invalid saved workspace.');
+  const snapshot = new Snapshot();
+  for (const pair of project.files) {
+    if (!Array.isArray(pair) || typeof pair[1] !== 'string') throw Error('Invalid saved file.');
+    const path = relative(pair[0]);
+    snapshot.file(path, encoder.encode(pair[1]).length);
+    snapshot.files[path] = pair[1];
+  }
+  const breaks: [string, number][] = [];
+  for (const point of project.breakpoints) {
+    if (!Array.isArray(point) || !Array.isArray(point[1])) continue;
+    const path = relative(point[0]);
+    for (const line of point[1]) breaks.push([path, line]);
+  }
+  return snapshot.workspace({
+    files: snapshot.files, dirs: [], breaks, active: relative(project.active ?? ''),
+    entry: relative(project.entry ?? ''), tabs: project.tabs.map(relative),
+  });
 }
 
-export function save(state: Workspace): void {
-  const raw = JSON.stringify(validated(state));
-  if (lastRead !== undefined && localStorage.getItem(key) !== lastRead)
-    throw Error('Another tab changed this workspace. Export a ZIP before reloading.');
-  if (raw !== lastRead) localStorage.setItem(key, raw);
-  lastRead = raw;
+// Before browser workspaces, the editor stored the source and assembly slots
+// separately. Only consult these for an absent default workspace, never a fork.
+function playground(): Workspace | null {
+  const read = (key: string) => localStorage.getItem('ember.' + key) ?? localStorage.getItem('toy-cpu.' + key);
+  const snapshot = new Snapshot();
+  function add(path: string, contents: string | null) {
+    if (contents === null) return;
+    const dot = path.lastIndexOf('.');
+    let name = path;
+    for (let n = 1; Object.hasOwn(snapshot.files, name); n++)
+      name = path.slice(0, dot) + '-' + n + path.slice(dot);
+    snapshot.file(name, encoder.encode(contents).length);
+    snapshot.files[name] = contents;
+  }
+  add('main.mbr', read('source'));
+  let files: unknown;
+  try { files = JSON.parse(read('files') ?? '[]'); }
+  catch { /* Unreadable file lists must not prevent recovering other drafts. */ }
+  if (Array.isArray(files)) for (const pair of files) {
+    if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].startsWith('/') && typeof pair[1] === 'string')
+      add(pair[0].slice(1), pair[1]);
+  }
+  for (let i = 1; i <= 4; i++) add('slot-' + i + '.asm', read('program.' + i));
+  add('sum.asm', read('program.draft'));
+  return Object.keys(snapshot.files).length ? snapshot.workspace() : null;
 }
+
+// A fork gets a new slot in one write. A quota error leaves the guest session intact.
+export function fork(state: Workspace): string {
+  const id = crypto.randomUUID().replaceAll('-', '');
+  const suffix = '.fork.' + id;
+  if (localStorage.getItem(currentKey + suffix) !== null || localStorage.getItem(legacyKey + suffix) !== null)
+    throw Error('Please try creating the fork again.');
+  localStorage.setItem(currentKey + suffix, JSON.stringify(validated(state)));
+  return '#local=' + id;
+}
+
+// Bind the storage slot once per page. A hash change while a save is pending
+// must never redirect a write to a different workspace or persist guest data.
+export function workspaceStorage(hash: string) {
+  const guest = hash.startsWith('#share=');
+  const id = /^#local=([0-9a-f]{32})$/.exec(hash)?.[1];
+  const invalid = hash.startsWith('#local=') && !id;
+  const suffix = id ? '.fork.' + id : '';
+  const key = currentKey + suffix;
+  let lastRead: string | null | undefined;
+
+  function loadLegacy(): Workspace | null {
+    if (guest) return null;
+    if (invalid) throw Error('Invalid local workspace link.');
+    const raw = localStorage.getItem(legacyKey + suffix);
+    if (raw !== null) return migrate(raw);
+    return id ? null : playground();
+  }
+
+  function load(): Workspace | null {
+    if (guest) return null;
+    if (invalid) throw Error('Invalid local workspace link.');
+    const raw = localStorage.getItem(key);
+    const result = raw === null ? loadLegacy() : validated(JSON.parse(raw));
+    if (!result && id) throw Error('This fork is not saved in this browser.');
+    lastRead = raw;
+    return result;
+  }
+
+  function save(state: Workspace): void {
+    if (guest) return;
+    const raw = JSON.stringify(validated(state));
+    if (lastRead === undefined || localStorage.getItem(key) !== lastRead)
+      throw Error('Another tab changed this workspace. Export a ZIP before reloading.');
+    if (raw !== lastRead) localStorage.setItem(key, raw);
+    lastRead = raw;
+  }
+
+  function listLocalWorkspaces(): {hash: string, name: string}[] {
+    if (guest) return [];
+    const ids = new Set<string>();
+    for (let i = 0; i < localStorage.length; i++) {
+      const match = /^ember\.ide\.(?:next|project)\.v1\.fork\.([0-9a-f]{32})$/.exec(localStorage.key(i) ?? '');
+      if (match) ids.add(match[1]);
+    }
+    const forks = [...ids].map(id => {
+      let name = 'Fork ' + id.slice(0, 8);
+      try {
+        const raw = localStorage.getItem(legacyKey + '.fork.' + id);
+        const title = raw && JSON.parse(raw)?.name;
+        if (typeof title === 'string' && title) name = title;
+      } catch { /* A damaged old snapshot should not hide a newer fork. */ }
+      return { hash: '#local=' + id, name };
+    });
+    return [{hash:'', name:'Browser workspace'}, ...forks.sort((a,b) => a.name.localeCompare(b.name))];
+  }
+
+  return { load, loadLegacy, save, listLocalWorkspaces };
+}
+
+export const { load, loadLegacy, save, listLocalWorkspaces } = workspaceStorage(globalThis.location?.hash ?? '');
 
 export function archive(state: Workspace) {
   const { dirs, files } = validated(state);

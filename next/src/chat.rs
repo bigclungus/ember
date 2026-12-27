@@ -1,4 +1,4 @@
-//! Browser chat uses the same relay and tools as the existing web client.
+//! Browser chat and peer presence use UTF-16 offsets in the active buffer.
 //! Apply acknowledged changes on GPUI's UI thread through the editor history.
 use super::*;
 
@@ -38,7 +38,7 @@ impl Ide {
         cx.notify()
     }
     pub fn sync_selection(&mut self, cx: &Cx) {
-        if !self.chat_open {
+        if !self.chat_open && self.share_label == "Share" {
             return;
         }
         let path = &self.project.active;

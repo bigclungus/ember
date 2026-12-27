@@ -53,7 +53,7 @@ See [GitHub's signing instructions](https://docs.github.com/en/actions/how-tos/d
 
 ## Refresh launcher artwork
 
-The source is the two-color flame in `web/index.html`. After editing it, regenerate the committed header PNG, macOS artwork, Windows ICO and Linux launcher SVG. Run from the repository root with Node and pnpm.
+The source is the two-color flame in `web/ember.svg`. After editing it, regenerate the committed header PNG, macOS artwork, Windows ICO and Linux launcher SVG. Run from the repository root with Node and pnpm.
 
 ```sh
 tools=$(mktemp -d)

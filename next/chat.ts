@@ -1,5 +1,5 @@
 // The browser's chat view is isolated from canvas keyboard handling.
-// Reuse the web relay, scope picker, Markdown and agent loop without Monaco.
+// Reuse the web relay, scope picker, Markdown and agent loop in an isolated view.
 import type { Workspace } from './storage.js';
 
 export interface Edit {
@@ -91,8 +91,6 @@ class Source {
   getValue(){return this.text;}
   getLanguageId(){return /\.(s|asm|emberasm)$/i.test(this.path)?'emberasm':this.path.endsWith('.toml')?'toml':this.path.endsWith('.ts')?'typescript':'ember';}
   getVersionId(){return this.version;}
-  getLinesContent(){return this.text.split(/\r?\n/);}
-  getOffsetAt(at:{offset:number}){return at.offset;}
   getValueInRange(sel:{start:number;end:number}){return this.text.slice(sel.start,sel.end);}
 }
 
@@ -116,11 +114,11 @@ async function mount(bridge:Bridge) {
       const code=editor.getModel()?.text;
       if (!code || selection?.path!==workspace.active) return null;
       const {start,end}=selection;
-      return {start,end,isEmpty:()=>start===end, getStartPosition:()=>({offset:start}),
+      return {start,end,isEmpty:()=>start===end,
         startLineNumber:code.slice(0,start).split('\n').length, endLineNumber:code.slice(0,end).split('\n').length};
     },
   };
-  const assistant=createChat(undefined,{
+  const assistant=createChat({
     files:()=>Array.from(models.values(),model=>({path:'/'+model.path,model,editable:true})),
     editor:()=>editor,
     tabs:()=>workspace.tabs.filter(p=>models.has(p)).map(p=>'/'+p),
