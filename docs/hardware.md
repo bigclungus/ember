@@ -102,25 +102,25 @@ Hardware IRQs and INT share the same writable vector words. For IRQ 1, the CPU r
 
 ```ember
 asm fn keyIRQ() {
-    @asm:push a, b, c, d, e, f
-    call onKey
-    @asm:pop f, e, d, c, b, a
-    iret
+  @asm:push a, b, c, d, e, f
+  call onKey
+  @asm:pop f, e, d, c, b, a
+  iret
 }
 
 fn onKey() {
-    let event = *(0xE0000 as *Word)
-    let key = (event & 255) as Uint
-    if (event & 256) == 0 && key >= 4 && key <= 29 {
-        *(0xE1010 as *Word) = (65 + key - 4) as Word
-    }
+  let event = *(0xE0000 as *Word)
+  let key = (event & 255) as Uint
+  if (event & 256) == 0 && key >= 4 && key <= 29 {
+    *(0xE1010 as *Word) = (65 + key - 4) as Word
+  }
 }
 
 fn main() {
-    *(8 as *() -> ()) = keyIRQ
-    *(0xE0008 as *Word) = 1
-    asm { enableint }
-    loop { asm { wfi } }
+  *(8 as *() -> ()) = keyIRQ
+  *(0xE0008 as *Word) = 1
+  asm { enableint }
+  loop { asm { wfi } }
 }
 ```
 

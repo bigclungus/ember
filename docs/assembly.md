@@ -18,6 +18,8 @@ mov [100], b
 halt
 ```
 
+Use two spaces per indentation level in EmberASM. Whitespace before an instruction is optional.
+
 ## Term definitions
 
 | Term | Meaning |

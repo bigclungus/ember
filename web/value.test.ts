@@ -62,11 +62,11 @@ test('unit expressions inspect as () with no backing bytes', () => {
   assert.equal(describe(v, v.type, v.address).text, '()');
 });
 
-test('opaque pointers show the address without trying to expand a unit value', () => {
-  const v = evaluate('',new Map(),'4000 as *()');
+test('unit pointers expand to unit without reading the target address', () => {
+  const v = evaluate('',new Map(),'0xffffffff as *()');
   const p = describe(v,v.type,v.address);
-  assert.equal(p.text,'opaque @4000');
-  assert.equal(p.target,undefined);
+  assert.equal(p.target,0xffffffff);
+  assert.equal(describe(v,v.type.element!,p.target!).text,'()');
 });
 
 test('inspect raw words as eight hex digits', () => {

@@ -964,7 +964,7 @@ fn main() {
 }
 
 #[test]
-fn opaque_pointer_callback_round_trip() {
+fn unit_pointer_callback_round_trip() {
     let b = compile(
         r#"struct InterruptHandler {
     handler: (*()) -> (),
@@ -1230,4 +1230,37 @@ fn main() {
     for (i, value) in [42, 55, 55, 7, 55, 11].into_iter().enumerate() {
         assert_eq!(cpu.memory.read(4000 + i as u32 * 4).unwrap(), value);
     }
+}
+
+#[test]
+fn generic_copy_accepts_unit_pointers_without_accessing_their_targets() {
+    // The unit pointers are misaligned and one is outside memory. A load
+    // or store through either would fault. The same loop must copy words.
+    let b = compile(
+        r#"fn copy<T>(src: *T, dest: *T, n: Uint) {
+  let i = 0
+  while i < n {
+    dest[i] = src[i]
+    i = i + 1
+  }
+}
+
+fn main() {
+  let p = 1 as *()
+  let q = 0xffffffff as *()
+  *p = ()
+  let value: () = *p
+  copy(p, q, 3)
+  assert(p + 1 == p && p - 1 == p, "unit stride")
+  assert(&q[9] == q, "unit index")
+  let word = 4000 as *Word
+  *word = 42
+  copy(word, word + 1, 1)
+  assert(word[1] == 42, "word copy")
+}"#,
+        |_| None,
+    );
+    assert!(b.error.is_none(), "{:?}", b.error);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4004).unwrap(), 42);
 }

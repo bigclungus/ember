@@ -1261,7 +1261,6 @@ impl Checker<'_> {
                             if !self.b.types[&t].is("pointer") {
                                 return Err(left.span.err("Expected a pointer"));
                             }
-                            self.b.types[&t].require_pointee(n.span, "dereference")?;
                             self.b.types[&t].element.clone()
                         }
                         "&" => {
@@ -1513,9 +1512,7 @@ impl Checker<'_> {
             "Index" | "Range" => {
                 let name = self.expr(x, scope, "")?;
                 let t = self.b.types[&name].clone();
-                if n.kind == "Index" {
-                    t.require_pointee(n.span, "index")?;
-                } else if t.is("pointer") {
+                if n.kind == "Range" && t.is("pointer") {
                     return Err(left.span.err("Cannot slice a raw pointer without a size"));
                 }
                 if !matches!(t.kind, "array" | "slice" | "pointer") {
@@ -1588,7 +1585,6 @@ impl Checker<'_> {
                     self.expect(y, &b, &a)?;
                     result = "Bool".into()
                 } else if add && t.is("pointer") {
-                    t.require_pointee(n.span, "perform arithmetic on")?;
                     self.expect(y, &b, "Uint")?;
                     result = a
                 } else {

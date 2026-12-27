@@ -151,7 +151,8 @@ ptr[0] = 'B';              // changes arr[1]</pre>
             <p>Writing an allocator? <code>heap()</code> returns all unused RAM as a single <code>&amp;Byte</code> slice. Every call shares the same memory. Use your own allocator exclusively when accessing this region.</p>
             <p><code>panic()</code> or <code>panic("message")</code> stops the program and reports the source line. The optional message must be a string literal.</p>
             <p>Pointer arithmetic counts elements. Word accesses require an address divisible by four.</p>
-            <p>Use <code>*()</code> for an opaque address. For example, a callback of type <code>(*()) -&gt; ()</code> can take <code>&amp;state as *()</code>. Cast the context back to its original pointer type before dereferencing, indexing or performing pointer arithmetic. Keep the data alive for as long as the handler can run.</p>
+            <p><code>*()</code> points to unit. Reading <code>*p</code> or <code>p[i]</code> yields <code>()</code>. Unit reads and writes access zero bytes at the target. Adding or subtracting an element count leaves the address unchanged.</p>
+            <p>Use <code>*Word</code> for a raw word address. For example, a callback of type <code>(*Word) -&gt; ()</code> can take <code>&amp;state as *Word</code>. Cast it back to the original pointer type to access the context. Keep the data alive for as long as the handler can run.</p>
             <h3>Allowed casts with <code>as</code></h3>
             <pre>Bool     → Uint, Int, Byte, Word
 Byte     → Uint, Int, Char, Bool, Word
@@ -184,17 +185,17 @@ asm fn rotateRaw(x: Uint, n: Uint): Uint {
             <pre>struct Foo { x: Uint }
 
 impl Foo {
-    fn bar(self): Uint = self.x + 1
+  fn bar(self): Uint = self.x + 1
 }
 
 asm fn probe(p: *Foo): Uint {
-    call Foo::bar
-    ret
+  call Foo::bar
+  ret
 }
 
 fn main() {
-    let f = Foo { x: 41 }
-    assert(probe(&amp;f) == 42, "method call failed")
+  let f = Foo { x: 41 }
+  assert(probe(&amp;f) == 42, "method call failed")
 }</pre>
             <p>Inside <code>impl Foo</code>, a raw method can use <code>call bar</code>. Local labels take precedence. For an associated function without <code>self</code>, put the first argument word in A. Inline <code>asm { ... }</code> blocks forbid <code>call</code>.</p>
             <p>Raw calls can use an existing specialization like <code>Foo&lt;Uint&gt;::bar</code> but cannot generate one. Call a non-generic Ember wrapper to request the specialization.</p>
@@ -204,20 +205,20 @@ fn main() {
 static ptr: *Uint = &amp;myStatic
 
 asm fn address(): *Uint {
-    mov a, myStatic
-    ret
+  mov a, myStatic
+  ret
 }
 
 asm fn write(value: Uint) {
-    mov [myStatic], a
-    ret
+  mov [myStatic], a
+  ret
 }
 
 fn main() {
-    assert(address() == ptr, "wrong address")
-    write(7)
-    let current = asm -&gt; a { mov a, [myStatic] }
-    assert(current == 7, "wrong value")
+  assert(address() == ptr, "wrong address")
+  write(7)
+  let current = asm -&gt; a { mov a, [myStatic] }
+  assert(current == 7, "wrong value")
 }</pre>
             <p>A raw <code>asm fn</code> receives its first argument word in A. Here <code>write(7)</code> puts 7 in A before the store. With a pointer static, <code>mov a, ptr</code> gives the address of the pointer slot, <code>mov a, [ptr]</code> reads the pointer, and a subsequent <code>mov a, [a]</code> reads the pointed-to word.</p>
             <p>Static names follow Ember module scope, including imports and paths such as <code>device::counter</code>. Local labels, registers and the <code>byte</code> keyword take priority. Use <code>self::counter</code> for the current module or <code>::counter</code> for the root to avoid a collision. Inline register inputs are Ember expressions, so <code>asm(a = myStatic)</code> passes the value and <code>asm(a = &amp;myStatic)</code> passes its address.</p>

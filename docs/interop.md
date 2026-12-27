@@ -6,27 +6,27 @@ Use an inline `asm` block for a few instructions inside a function, or an `asm f
 
 ```ember
 fn rotateLeft(value: Uint, count: Uint): Uint {
-    asm(a = value, b = count) -> a {
-        rol a, b
-    }
+  asm(a = value, b = count) -> a {
+    rol a, b
+  }
 }
 
 fn writeByte(ptr: *Byte, value: Byte) {
-    asm(a = ptr, b = value) {
-        mov byte [a], b
-    }
+  asm(a = ptr, b = value) {
+    mov byte [a], b
+  }
 }
 
 asm fn rotateRaw(value: Uint, count: Uint): Uint {
-    rol a, b
-    ret
+  rol a, b
+  ret
 }
 
 fn main() {
-    asm { disableint }
-    let bits = rotateLeft(1, 4);
-    *(4000 as *Uint) = rotateRaw(bits, 2);
-    writeByte(4001 as *Byte, 0xff);
+  asm { disableint }
+  let bits = rotateLeft(1, 4);
+  *(4000 as *Uint) = rotateRaw(bits, 2);
+  writeByte(4001 as *Byte, 0xff);
 }
 ```
 
@@ -44,17 +44,17 @@ Inside a raw `asm fn`, use `call Foo::bar` to call a method or associated functi
 struct Foo { x: Uint }
 
 impl Foo {
-    fn bar(self): Uint = self.x + 1
+  fn bar(self): Uint = self.x + 1
 }
 
 asm fn probe(p: *Foo): Uint {
-    call Foo::bar
-    ret
+  call Foo::bar
+  ret
 }
 
 fn main() {
-    let f = Foo { x: 41 }
-    assert(probe(&f) == 42, "method call failed")
+  let f = Foo { x: 41 }
+  assert(probe(&f) == 42, "method call failed")
 }
 ```
 
@@ -73,20 +73,20 @@ static myStatic: Uint = 42
 static ptr: *Uint = &myStatic
 
 asm fn address(): *Uint {
-    mov a, myStatic
-    ret
+  mov a, myStatic
+  ret
 }
 
 asm fn write(value: Uint) {
-    mov [myStatic], a
-    ret
+  mov [myStatic], a
+  ret
 }
 
 fn main() {
-    assert(address() == ptr, "wrong address")
-    write(7)
-    let current = asm -> a { mov a, [myStatic] }
-    assert(current == 7, "wrong value")
+  assert(address() == ptr, "wrong address")
+  write(7)
+  let current = asm -> a { mov a, [myStatic] }
+  assert(current == 7, "wrong value")
 }
 ```
 

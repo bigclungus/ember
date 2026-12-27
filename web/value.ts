@@ -46,7 +46,7 @@ function hex(cpu:Cpu, at:number, bytes:number) {
 export function describe(state:State, type:Ty, at:number) {
   const {cpu,build} = state;
   const valid = (at:number,bytes:number) => at>=0 && at+bytes <= (build.program?.memoryBytes ?? MEMORY_BYTES);
-  if (!valid(at,type.bytes)) return {error:'Outside memory'};
+  if (type.bytes && !valid(at,type.bytes)) return {error:'Outside memory'};
   if (type.bytes && !type.narrow && !type.array && at%4) return {error:'Unaligned address'};
   const word = type.narrow ? cpu.memory_byte(at) : type.bytes>=4 && at%4===0 ? cpu.memory_read(at)>>>0 : 0;
   if (type.record) {
@@ -68,7 +68,6 @@ export function describe(state:State, type:Ty, at:number) {
     return {base,size,text};
   }
   if (type.kind==='pointer') {
-    if (type.element?.kind==='()') return {text:'opaque @'+word};
     return {target:word,text:'→ @'+word};
   }
   if (type.callable) {

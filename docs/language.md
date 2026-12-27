@@ -6,13 +6,13 @@ Start with a file named `main.mbr` or `main.ember`. Execution begins in `fn main
 
 ## Functions and values
 
-Use PascalCase for types and camelCase for functions and fields. The compiler checks the exact spelling of built-ins. User-defined names follow these conventions by choice.
+Indent Ember and EmberASM with two spaces per level. Use PascalCase for types and camelCase for functions and fields. The compiler checks the exact spelling of built-ins. User-defined names follow these conventions by choice.
 
 Use `fn name(parameters): result` for declarations. Ember infers an omitted result from the final expression and explicit returns. A body without a value returns `()`. Write `fn someFun() = 0;` as shorthand for `fn someFun(): Uint { 0 }`. A newline, a closing brace or the end of the file also ends an expression body. See [optional semicolons](optional-semicolons.md).
 
 Unconstrained integer literals default to `Uint`, and negative literals infer `Int`. Write `fn zero(): Byte = 0;` to choose a different result. Caller expectations do not change the inferred type. Methods and generic functions infer a result for each specialization. Add an explicit result to break recursive inference cycles. Entry points and raw assembly functions still default to `()`. A function that never returns can declare `!`. A standalone function name is a one-word function pointer. Use `(arguments) -> result` for its type. Calls check argument types and evaluate left to right. Local variables are mutable, with optional type annotations.
 
-The unit type `()` has one value, also written `()`. It takes zero bytes and uses no argument or return registers. You can bind the result of a call returning unit with `let result = action()` and return it from a generic function. The call still executes. A function of type `(()) -> ()` takes one unit argument. A function of type `() -> ()` takes none. The opaque pointer `*()` keeps its existing restrictions.
+The unit type `()` has one value, also written `()`. It takes zero bytes and uses no argument or return registers. You can bind the result of a call returning unit with `let result = action()` and return it from a generic function. The call still executes. A function of type `(()) -> ()` takes one unit argument. A function of type `() -> ()` takes none.
 
 ## Structs, tuples and enums
 
@@ -45,9 +45,9 @@ Use `let` to unpack a tuple or fixed-size array. Match the exact shape, includin
 
 ```ember
 fn main() {
-    let (vector, [first, _, last]) = (1, [10, 20, 30])
-    let [a, b]: &2 Char = "ok"
-    let (first, last) = (last, first)
+  let (vector, [first, _, last]) = (1, [10, 20, 30])
+  let [a, b]: &2 Char = "ok"
+  let (first, last) = (last, first)
 }
 ```
 
@@ -119,10 +119,10 @@ impl<V> IntMap<V> { fn read(self): V = self.value; }
 impl Uint { fn bump(self) { *self = *self + 1; } }
 
 fn main() {
-    let s = String { first: '*' };
-    let entry = IntMap { key: 0, value: s.code() };
-    let n = entry.read();
-    n.bump();
+  let s = String { first: '*' };
+  let entry = IntMap { key: 0, value: s.code() };
+  let n = entry.read();
+  n.bump();
 }
 ```
 
@@ -143,17 +143,17 @@ Associated functions can introduce type parameters after their own name. In `imp
 ```ember
 struct Something {}
 impl Something {
-    fn bytes<T>(): Uint = sizeOf<T>()
+  fn bytes<T>(): Uint = sizeOf<T>()
 }
 struct Cell<T> { value: T }
 impl<T> Cell<T> {
-    fn map<U>(self, f: (T) -> U): Cell<U> = Cell<U> { value: f(self.value) }
+  fn map<U>(self, f: (T) -> U): Cell<U> = Cell<U> { value: f(self.value) }
 }
 fn main() {
-    let n = Something::bytes<Uint>()
-    let a = Cell { value: n }
-    let b = a.map<Byte> { it as Byte }
-    let c = a.map { it > 0 }
+  let n = Something::bytes<Uint>()
+  let a = Cell { value: n }
+  let b = a.map<Byte> { it as Byte }
+  let c = a.map { it > 0 }
 }
 ```
 
@@ -185,11 +185,11 @@ Outside inline callbacks, a lambda compiles to an ordinary one-word function poi
 fn apply(n: Uint, f: (Uint) -> Uint): Uint { f(n) }
 
 fn main() {
-    let add = { x: Uint, y: Uint -> x + y };
-    let positive: (Uint) -> Bool = { it > 0 };
-    let a = apply(3, { x: Uint -> x + 1 });
-    let b = apply(3) { x -> x + 1 };
-    let c = apply(3) { it + 1 };
+  let add = { x: Uint, y: Uint -> x + y };
+  let positive: (Uint) -> Bool = { it > 0 };
+  let a = apply(3, { x: Uint -> x + 1 });
+  let b = apply(3) { x -> x + 1 };
+  let c = apply(3) { it + 1 };
 }
 ```
 
@@ -232,16 +232,16 @@ static samples: &3 Int = [-5, 2, 3];
 fn twice(n: Int): Int { n * 2 }
 
 fn map(items: &Int, transform: (Int) -> Int): () {
-    let i = 0;
-    while i < items.size {
-        items[i] = transform(items[i]);
-        i = i + 1;
-    }
+  let i = 0;
+  while i < items.size {
+    items[i] = transform(items[i]);
+    i = i + 1;
+  }
 }
 
 fn main(): () {
-    let f: (Int) -> Int = twice;
-    map(samples[0..2], f);
+  let f: (Int) -> Int = twice;
+  map(samples[0..2], f);
 }
 ```
 
@@ -260,13 +260,13 @@ In a type, `&T` is a slice and `&5 T` is an array of five elements. The count mu
 
 ```ember
 fn main() {
-    let arr: &3 Char = "abc";
-    let address = &arr;            // *&3 Char
-    let whole: &Char = &arr;       // size 3, same storage
-    let tail = arr[1..];           // &Char, size 2
-    let first = arr as *Char;      // arr.ptr
-    let second = tail as *Char;    // tail.ptr, also &arr[1]
-    second[0] = 'B';               // arr now contains aBc
+  let arr: &3 Char = "abc";
+  let address = &arr;            // *&3 Char
+  let whole: &Char = &arr;       // size 3, same storage
+  let tail = arr[1..];           // &Char, size 2
+  let first = arr as *Char;      // arr.ptr
+  let second = tail as *Char;    // tail.ptr, also &arr[1]
+  second[0] = 'B';               // arr now contains aBc
 }
 ```
 
@@ -276,31 +276,33 @@ Arrays and slices have two read-only fields. `.size` counts elements and `.ptr` 
 
 For older programs, replace `&[T]` with `&T` and `[T; 5]` with `&5 T` in type positions. Array literals, repeated values like `[0; 5]`, indexing and ranges keep their brackets.
 
-## Opaque pointers
+## Unit pointers and raw words
 
-`*()` stores one 32-bit address. Use it when a callback needs to carry context of a type that only the callback knows. Convert a typed pointer with `as *()` and cast back to the original pointer type before dereferencing, indexing or doing pointer arithmetic. The cast preserves the address. It does not check the original type or extend the lifetime of the data.
+A `*()` is a four-byte pointer to the zero-sized value `()`. Reading `*p` or `p[i]` produces `()`. Writing `()` evaluates the operands but touches no bytes at the target. Every offset has the same address because the element size is zero. Generic code such as `dest[i] = src[i]` works for unit elements.
+
+Use `*Word` to carry a raw address in a callback. Dereferencing it accesses four bytes and adding one advances four bytes. Cast back to the original pointer type before accessing the context. The cast preserves the address and does not extend the data's lifetime.
 
 ```ember
 struct InterruptHandler {
-    handler: (*()) -> (),
-    context: *(),
+  handler: (*Word) -> (),
+  context: *Word,
 }
 
-fn increment(context: *()) {
-    let counter = context as *Uint
-    *counter = *counter + 1
+fn increment(context: *Word) {
+  let counter = context as *Uint
+  *counter = *counter + 1
 }
 
 fn main() {
-    let count = 41
-    let entry = InterruptHandler { handler: increment, context: &count as *() }
-    let invoke = entry.handler
-    invoke(entry.context)
-    // count is now 42
+  let count = 41
+  let entry = InterruptHandler { handler: increment, context: &count as *Word }
+  let invoke = entry.handler
+  invoke(entry.context)
+  // count is now 42
 }
 ```
 
-`(*()) -> ()` is a function taking one opaque pointer and returning unit. `*() -> ()` remains a pointer to a zero-argument function pointer.
+`(*()) -> ()` is a function taking a pointer to unit and returning unit. `*() -> ()` remains a pointer to a zero-argument function pointer.
 
 ## Raw words
 
@@ -344,13 +346,13 @@ The implicit conversion from `*&N T` to `&T` still works where a slice is expect
 
 ```ember
 fn main() {
-    let src = "abc";
-    let dest = heap()[..src.size];
-    let i = 0;
-    while i < src.size {
-        dest[i] = src[i] as Byte;
-        i = i + 1;
-    }
+  let src = "abc";
+  let dest = heap()[..src.size];
+  let i = 0;
+  while i < src.size {
+    dest[i] = src[i] as Byte;
+    i = i + 1;
+  }
 }
 ```
 

@@ -95,16 +95,16 @@ export function counterDemo(base: number) {
 static ticks: Uint = 0;
 
 fn main() {
-    let base = 0x${base.toString(16).toUpperCase()};
-    let count = (base + 4) as *Uint;
-    let pending = (base + 8) as *Uint;
+  let base = 0x${base.toString(16).toUpperCase()};
+  let count = (base + 4) as *Uint;
+  let pending = (base + 8) as *Uint;
 
-    loop {
-        if *pending != 0 {
-            ticks = *count;
-            *pending = 1;  // Writing a one clears this tick's pending bit.
-        }
+  loop {
+    if *pending != 0 {
+      ticks = *count;
+      *pending = 1;  // Writing a one clears this tick's pending bit.
     }
+  }
 }
 `;
 }

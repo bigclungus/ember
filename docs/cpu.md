@@ -19,12 +19,12 @@ One flat address space holds code, data, I/O and stack. All addresses and offset
 
 ```ember
 fn main() {
-    let buf = [0 as Byte; 4];
-    buf[0] = 0x11;
-    buf[1] = 0x22;
-    buf[2] = 0x33;
-    buf[3] = 0x44;
-    let word = *(buf.ptr as *Uint); // 0x44332211
+  let buf = [0 as Byte; 4];
+  buf[0] = 0x11;
+  buf[1] = 0x22;
+  buf[2] = 0x33;
+  buf[3] = 0x44;
+  let word = *(buf.ptr as *Uint); // 0x44332211
 }
 ```
 
@@ -54,11 +54,11 @@ For example, IRQ 1 produces `0x101` and `int 1` produces `0x201`. Both use the h
 
 ```ember
 asm fn entry() {
-    @asm:push a, b, c, d, e, f
-    mov a, cause
-    call dispatch
-    @asm:pop f, e, d, c, b, a
-    iret
+  @asm:push a, b, c, d, e, f
+  mov a, cause
+  call dispatch
+  @asm:pop f, e, d, c, b, a
+  iret
 }
 ```
 

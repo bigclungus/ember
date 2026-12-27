@@ -16,8 +16,8 @@ On the starter board, address `0xE1010` holds the first character cell. This Emb
 
 ```ember
 fn main() {
-    let display = 0xE1010 as *Word
-    display[0] = 'A' as Uint as Word
+  let display = 0xE1010 as *Word
+  display[0] = 'A' as Uint as Word
 }
 ```
 

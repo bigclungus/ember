@@ -31,15 +31,15 @@ Applications start in `main.mbr` or `main.ember` and need a root `fn main()`. Th
 ```ember
 // /main.mbr
 mod moduleA {
-    mod module1;
-    struct SomeType { n: Uint }
+  mod module1;
+  struct SomeType { n: Uint }
 }
 use moduleA::{module1::SomeType1, SomeType};
 
 fn main() {
-    let a = SomeType { n: 20 };
-    let b = SomeType1 { n: 22 };
-    let answer = moduleA::module1::add(a, b);
+  let a = SomeType { n: 20 };
+  let b = SomeType1 { n: 22 };
+  let answer = moduleA::module1::add(a, b);
 }
 ```
 

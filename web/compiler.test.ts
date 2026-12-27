@@ -2408,7 +2408,7 @@ fn main() { *(4000 as *Uint) = sum(); }`);
   assert.equal(cpu.memory_read(970000),42);
 });
 
-test('opaque pointers pass through callbacks, aliases, statics and typed pointer slots', () => {
+test('unit pointers pass through callbacks, aliases, statics and typed pointer slots', () => {
   load(`
     typealias Context = *();
     static saved: Context = 0 as *()
@@ -2429,14 +2429,38 @@ test('opaque pointers pass through callbacks, aliases, statics and typed pointer
   assert.deepEqual([4000,4004,4008].map(n => cpu.memory_read(n)), [42,4,1]);
 });
 
-test('opaque pointers require a concrete pointee to access memory or offset the address', () => {
+test('unit pointers have zero stride and evaluate their operands once', () => {
+  load(`
+    static calls: Uint = 0
+    fn index(): Uint { calls = calls + 1; 17 }
+    fn makeUnit() { calls = calls + 1 }
+    fn copy<T>(src: *T, dst: *T) { dst[0] = src[0] }
+    fn main() {
+      let unit = ()
+      let p: *() = &unit
+      let q = 1 as *()
+      *q = *p
+      p[index()] = makeUnit()
+      copy(q, p)
+      let read: () = q[index()]
+      let same = p + index() == p && q - 3 == q && &p[9] == p
+      *(4000 as *Uint) = calls
+      *(4004 as *Uint) = same as Uint
+      *(4008 as *Uint) = sizeOf<*()>()
+      let words = 4012 as *Word
+      *words = 123
+      copy(words, words + 1)
+    }
+  `);
+  run();
+  assert.deepEqual([4000,4004,4008,4012,4016].map(n => cpu.memory_read(n)), [4,1,4,123,123]);
+});
+
+test('unit pointers still enforce pointee types and raw pointer bounds syntax', () => {
   for (const [stmt, message] of [
-    ['*p;', /dereference an opaque pointer/],
-    ['*p = 0;', /dereference an opaque pointer/],
-    ['p[0];', /index an opaque pointer/],
-    ['p[0] = 0;', /index an opaque pointer/],
-    ['p + 1;', /arithmetic on an opaque pointer/],
-    ['p - 1;', /arithmetic on an opaque pointer/],
+    ['*p = 0;', /Expected \(\), got Uint/],
+    ['p[0] = 0;', /Expected \(\), got Uint/],
+    ['let v = p[..];', /Cannot slice a raw pointer/],
     ['let q: *Uint = p;', /Expected \*Uint, got \*\(\)/],
     ['let n = 1; let q: *() = &n;', /Expected \*\(\), got \*Uint/],
     ['let q: *! = p;', /pointer target/],

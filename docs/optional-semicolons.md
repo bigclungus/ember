@@ -4,14 +4,14 @@ In Ember, a newline can end a statement or declaration. EmberASM still uses semi
 
 ```ember
 fn main() {
-    let separate = 10
-        - 3; // A separate expression. The binding still holds 10.
-    let explicit = 10 \
-        - 3
-    let implicit = 10 -
-        3
-    let words = [explicit; 8]
-    *(4000 as *Uint) = words[7] + implicit
+  let separate = 10
+    - 3; // A separate expression. The binding still holds 10.
+  let explicit = 10 \
+    - 3
+  let implicit = 10 -
+    3
+  let words = [explicit; 8]
+  *(4000 as *Uint) = words[7] + implicit
 }
 ```
 

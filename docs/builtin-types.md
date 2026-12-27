@@ -22,16 +22,16 @@ io display: textout = textout(32);
 io light: lamp;
 
 fn poll_key() {
-    let c: char = *key;
-    *light = c == '\n';
-    *display = if c == '\n' { ' ' } else { c };
+  let c: char = *key;
+  *light = c == '\n';
+  *display = if c == '\n' { ' ' } else { c };
 }
 
 fn main() {
-    let delta: int = -7 / 2;
-    let negative: bool = delta < 0;
-    *light = negative;
-    loop { poll_key(); }
+  let delta: int = -7 / 2;
+  let negative: bool = delta < 0;
+  *light = negative;
+  loop { poll_key(); }
 }
 ```
 
