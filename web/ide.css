@@ -2205,3 +2205,94 @@ dialog::backdrop {
 .crt-input:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
 .crt-input textarea { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; margin: 0; opacity: 0; font-size: 16px; resize: none; cursor: pointer; }
 .crt-input span { pointer-events: none; }
+
+/* Live workspace */
+nav #share { border: 1px solid #41495b; color: #c9dbf5; }
+nav #share.live { color: var(--ok); background: #1b3335; border-color: #35605a; }
+#share-badges { display: flex; padding-left: 5px; }
+#share-badges:empty { display: none; }
+#share-badges i {
+  font: 600 11px/20px system-ui;
+  color: #12151c;
+  border: 1px solid #12151c;
+  border-radius: 50%;
+  width: 22px;
+  margin-left: -5px;
+  text-align: center;
+}
+@media (max-width: 1440px) { #share-badges { display: none; } }
+#sharing {
+  width: min(414px, 94vw);
+  max-height: min(90dvh, calc(var(--visible-height,100dvh) - 16px));
+  background: var(--panel);
+  padding: 14px 18px 18px;
+}
+#sharing form, .room-actions, #room-link, #sharing .peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#sharing h2 { font: 600 16px system-ui; letter-spacing: normal; text-transform: none; color: var(--fg); }
+#sharing label, #sharing p { color: var(--dim); font: 13px/1.5 system-ui; }
+#sharing label { display: block; margin: 12px 0 4px; }
+#sharing input { min-width: 0; width: 100%; padding: 9px; }
+#sharing button { min-height: 34px; }
+#sharing .accent { padding-inline: 14px; }
+#room-start { width: 100%; }
+#room-link { margin-block: 12px; }
+#room-status { margin: 16px 0 8px; color: var(--ok); }
+#room-stop { color: #ffacab; }
+#peer-list { max-height: 32dvh; overflow-y: auto; }
+#sharing .peer-row {
+  width: 100%;
+  border-left: 3px solid;
+  background: #202631;
+  margin-bottom: 4px;
+  padding: 10px;
+}
+.peer-row small, .peer-row strong { text-overflow: ellipsis; overflow: hidden; }
+.peer-row small { color: #afb9cd; }
+.peer-caret {
+  pointer-events: none;
+  border-left: 2px solid;
+  min-height: 19px;
+  width: 0;
+  z-index: 4;
+}
+.peer-caret span {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  padding: 1px 5px;
+  font: 600 11px/15px system-ui;
+  color: #101319;
+  white-space: nowrap;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 3px 3px 3px 0;
+}
+.peer-first span { bottom: auto; top: 100%; border-radius: 0 3px 3px; }
+.peer-selection-0 { background: #64d8cb40; }
+.peer-selection-1 { background: #ff979d40; }
+.peer-selection-2 { background: #b39bff40; }
+.peer-selection-3 { background: #ffc56e40; }
+.peer-selection-4 { background: #70b7ff40; }
+.peer-selection-5 { background: #df91cd40; }
+.peer-selection-6 { background: #93d47240; }
+.peer-selection-7 { background: #ffa57d40; }
+@media (min-width: 1121px) and (max-width: 1320px) {
+  #quick { left: 42%; width: 26vw; }
+}
+@media (max-width: 1080px) {
+  #share:not(.live) span { display: none; }
+}
+@media (max-width: 700px) {
+  nav #share { padding-inline: 6px; gap: 3px; border-color: transparent; min-height: 38px; }
+  #sharing input { font-size: 16px; }
+  #sharing button { min-height: 42px; }
+}
+@media (max-width: 380px) {
+  body:has(#share.live) .brand { display: none; }
+}

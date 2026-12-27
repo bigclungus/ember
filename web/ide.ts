@@ -1,6 +1,7 @@
 import type { StdLibrary } from './ide-stdlib.js';
 import { workspaceZip } from './ide-zip.js';
-import { nativeEditor } from './ide-text.js';
+import { collaboration, type SharedProject } from './collab.js';
+import { nativeEditor, textChange } from './ide-text.js';
 import { createChat } from './ide-chat.js';
 import type * as M from 'monaco-editor';
 import { definition, registerLanguages, projectSymbols, type Model, type SymbolInfo } from './ide-language.js';
@@ -137,6 +138,10 @@ const writable = (p: string) => p.startsWith('/');
 const hasProjectFiles = () => [...files.keys()].some(writable);
 const pathOf = (model: Model) => [...files].find(([, v]) => v === model)?.[0]!;
 const content = (model: Model) => model.getValue(m.editor.EndOfLinePreference.TextDefined, true);
+const invite = /^#share=([0-9a-f]{64})$/.exec(location.hash)?.[1] ?? '';
+const guest = !!invite;
+let sharing = guest, boardConflict = false;
+let renaming: [string,string] | undefined;
 let folder: FileSystemDirectoryHandle | undefined;
 let boardFile: string | undefined;
 let legacyDiskBoard = false;
@@ -202,8 +207,9 @@ function modelFor(path: string, text: string) {
   model.updateOptions({ tabSize: 2, insertSpaces: true });
   files.set(path, model);
   if (writable(path))
-    model.onDidChangeContent(() => {
+    model.onDidChangeContent(e => {
       if (updating) return;
+      if (sharing) room.edit(path,e,model);
       if (folder) {
         if (content(model) !== originals.get(path)) dirty.add(path);
         else dirty.delete(path);
@@ -225,6 +231,7 @@ function workspaceFiles(): [string, string][] {
   return [...files].filter(([p]) => writable(p)).map(([p, v]) => [p, content(v)]);
 }
 function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<string,string>) {
+  if (guest) return;
   if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
   const project: Project = {
     version: 2,
@@ -241,6 +248,14 @@ function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<str
 
 function persist() {
   if (updating) return;
+  if (sharing) {
+    room.sync(renaming);
+    renaming = undefined;
+  }
+  if (guest) {
+    $('saved').textContent = 'Shared workspace';
+    return;
+  }
   if (folder) {
     $('saved').textContent = dirty.size ? dirty.size + ' unsaved' : 'Local folder';
     $('saved').classList.toggle('bad', dirty.size > 0);
@@ -447,6 +462,7 @@ function closeBoard() {
   drawFiles();
 }
 function resetBoardTab() {
+  boardConflict = false;
   hardwareTab.dispose();
   boardOpen = boardSelected = boardDirty = false;
   boardCount = deviceCount();
@@ -584,9 +600,9 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
     project.entry && files.has(project.entry) ? project.entry : primary();
   installStdlib();
   tabs = project.tabs.filter((p) => files.has(p));
-  $('project').textContent = dir?.name ?? 'Browser workspace';
+  $('project').textContent = guest ? 'Shared workspace' : dir?.name ?? 'Browser workspace';
   $('browser').hidden = !dir;
-  $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
+  $('recover').hidden = guest || !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
   if (boardFile !== undefined && !board) {
     if (first) show(entry || first);
@@ -622,6 +638,7 @@ function restore() {
   }
 }
 function drawFiles() {
+  if (sharing && !updating) room.changed();
   $('center').classList.toggle('board-view', boardSelected);
   $('board-editor').hidden = !boardSelected;
   $('outline').parentElement!.hidden = boardSelected;
@@ -802,6 +819,7 @@ on('rename', () => {
   const old = active,
     text = content(files.get(old)!);
   if (bp.has(old)) bp.set(path, bp.get(old)!);
+  if (sharing) renaming = [old,path];
   discard(old);
   if (entry === old) entry = isAsm(path)||isPeripheral(path)||isConfig(path) ? primary() : path;
   add(path, text);
@@ -811,10 +829,14 @@ on('delete', () => {
   if (board?.nodes?.some(n => n.source === active))
     return notify('Remove this peripheral from Hardware and apply the change before deleting its file.');
   const last = ![...files.keys()].some(p => p !== active && writable(p));
+  if (sharing && last && !boardFile && boardDirty) return notify('Apply your hardware draft first.');
   const warning = last && boardFile === undefined ? ' This is the last file. The workspace and chat will reset.' : '';
-  if (!confirm('Delete ' + display(active) + ' from browser storage?' + warning)) return;
+  if (!confirm(sharing ? 'Delete ' + display(active) + ' for everyone?' : 'Delete ' + display(active) + ' from browser storage?' + warning)) return;
   if (last) {
-    if (boardFile === undefined) return startEmpty();
+    if (boardFile === undefined) {
+      if (sharing) return workspace({ version:2, files:[], active:'', tabs:[], breakpoints:[] });
+      return startEmpty();
+    }
     if (boardDirty && !confirm('Discard unapplied hardware changes?')) return;
     return workspace({ version: 2, files: [[boardPath, boardFile]], active: '', tabs: [], breakpoints: [] });
   }
@@ -845,7 +867,7 @@ on('download', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 });
 on('recover', () => {
-  if (folder) return;
+  if (folder || sharing) return;
   const old = playgroundFiles(localStorage).files;
   choose('Copy a playground file into this workspace', (q) =>
     [...old].filter(([path]) => path.toLowerCase().includes(q)).map(([path, text]) => {
@@ -935,7 +957,7 @@ on('save', async () => {
   }
   if (!folder) {
     persist();
-    if (!storeFailed) notify('Saved in browser');
+    if (!storeFailed) notify(guest ? 'Live workspace. Use ZIP to keep a copy.' : 'Saved in browser');
     return;
   }
   const path = active,
@@ -1836,6 +1858,8 @@ function start(run: boolean, reset = false) {
 }
 async function saveBoard(next: Board, demo: boolean, generated?: { path: string; text: string }, sourceText?: string) {
   if (saving || savingBoard) throw Error('Wait for the current save to finish.');
+  if (boardConflict && !confirm('Someone changed the shared board. Replace their board with this draft?')) throw Error('Save cancelled.');
+  boardConflict = false;
   const created = expandDevices(next, files.keys());
   if (generated) created.set(generated.path, generated.text);
   const text = created.size ? boardText(next) : sourceText ?? boardText(next);
@@ -1881,7 +1905,7 @@ async function saveBoard(next: Board, demo: boolean, generated?: { path: string;
     boardFile = text;
   } finally {
     savingBoard = false;
-    if (dir) persist();
+    if (dir || sharing) persist();
     drawFiles();
   }
 }
@@ -2026,7 +2050,7 @@ on('edit-chat', () => {
 $('edit-undo').onmousedown = (e) => e.preventDefault();
 on('edit-undo', () => {
   editor.focus();
-  editor.trigger('toolbar', 'undo', null);
+  if (!room.undo(false)) editor.trigger('toolbar', 'undo', null);
 });
 $('tabs').addEventListener('click', endMenu);
 $('crumb').addEventListener('click', endMenu);
@@ -2037,7 +2061,7 @@ redo.setAttribute('aria-label', 'Redo');
 redo.onmousedown = (e) => e.preventDefault();
 redo.onclick = () => {
   editor.focus();
-  editor.trigger('toolbar', 'redo', null);
+  if (!room.undo(true)) editor.trigger('toolbar', 'redo', null);
 };
 const docs = element('button', '');
 docs.id = 'edit-docs';
@@ -2056,7 +2080,9 @@ on('panels', () => {
   btn('reveal').click();
 });
 on('breakpoint', () => toggle(active, editor.getPosition()!.lineNumber));
-for (const action of ['undo', 'redo']) on(action, () => editor.trigger('toolbar', action, null));
+for (const action of ['undo', 'redo']) on(action, () => {
+  if (!room.undo(action === 'redo')) editor.trigger('toolbar', action, null);
+});
 for (const key of [
   'Tab',
   '{',
@@ -2215,6 +2241,12 @@ window.addEventListener(
       return;
     }
     const key = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key.toUpperCase();
+    if (sharing && (editor.hasTextFocus() || e.target === $('native-text')) &&
+        ['Ctrl+Z','Ctrl+Shift+Z','Ctrl+Y'].includes(key) && room.undo(key !== 'Ctrl+Z')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const id = Object.keys(keys).find((id) => keys[id].toUpperCase() === key.toUpperCase());
     if (!id && !['F1', 'F9', 'Ctrl+Shift+P'].includes(key)) return;
     e.preventDefault();
@@ -2236,7 +2268,104 @@ for (const name of registerNames) {
 $('dock').hidden = compact.matches;
 responsive();
 stop();
-restore();
+function receiveWorkspace(shared: SharedProject, initial: boolean, renames: Map<string,string>) {
+  const remote = shared.files;
+  const root = typeof shared.entry === 'string' && remote.has(shared.entry) &&
+    /\.(mbr|ember)$/i.test(shared.entry) ? shared.entry : primaryEntry(remote.keys());
+  if (initial) {
+    workspace({version:2, entry:root, files:[...remote], active:root, tabs:[], breakpoints:[]});
+    return;
+  }
+  const current = renames.get(active) ?? active;
+  const wasBoard = boardSelected;
+  const raw = remote.get(boardPath);
+  let openHardware = false;
+  updating = true;
+  try {
+    invalidate();
+    for (const p of [...files.keys()]) {
+      if (!writable(p) || remote.has(p)) continue;
+      if (active === p) {
+        editor.setModel(null);
+        active = '';
+      }
+      discard(p);
+    }
+    entry = root;
+    for (const [p,value] of remote) {
+      if (p === boardPath) continue;
+      const model = files.get(p);
+      if (!model) modelFor(p,value);
+      else if (content(model) !== value) {
+        // Keep the model, scroll position, breakpoints and selections alive.
+        const before = model.getValue(m.editor.EndOfLinePreference.LF);
+        const after = value.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+        if (before !== after) {
+          const edit = textChange(before,after);
+          model.applyEdits([{range:m.Range.fromPositions(edit.start,edit.end),text:edit.text}]);
+        }
+        if (content(model) !== value) model.setValue(value);
+      }
+      if (folder) {
+        if (originals.get(p) === value) dirty.delete(p);
+        else dirty.add(p);
+      }
+    }
+    if (raw !== boardFile) {
+      boardFile = raw;
+      try { activateBoard(raw === undefined ? undefined : parseBoard(raw)); }
+      catch { activateBoard(); }
+      if (folder) {
+        if (raw === originals.get(boardPath)) dirty.delete(boardPath);
+        else dirty.add(boardPath);
+      }
+      if (boardDirty || savingBoard) {
+        boardConflict = true;
+        notify('Hardware changed remotely. Reopen the board to see it, or save your draft to replace it.');
+      } else {
+        openHardware = wasBoard && raw !== undefined;
+        resetBoardTab();
+      }
+    }
+    if (!active) {
+      const path = files.has(current) ? current : entry || [...files.keys()].find(writable);
+      if (path && !boardSelected) show(path);
+    }
+    if (openHardware) show(boardPath);
+  } finally { updating = false; }
+  persist();
+  drawFiles();
+  schedule();
+}
+const room = collaboration({
+  editor, notify,
+  lineHeight: () => editor.getOption(m.editor.EditorOption.lineHeight),
+  selected: () => boardSelected ? boardPath : writable(active) ? active : '',
+  allowed: p => p.startsWith('/') && supported(p) && !/[\\\0]/.test(p) &&
+    p.slice(1).split('/').every(s => !!s && s !== '.' && s !== '..'),
+  snapshot: () => {
+    const sources = new Map(workspaceFiles());
+    if (boardFile !== undefined) sources.set(boardPath,boardFile);
+    return {files:sources,entry};
+  },
+  receive: receiveWorkspace,
+  jump: (path,offset) => {
+    if (path === boardPath) return show(boardPath);
+    const pos = files.get(path)?.getPositionAt(offset);
+    if (pos) show(path,pos.lineNumber,pos.column);
+  },
+  lock: on => {
+    if (on && (boardDirty || savingBoard || saving)) throw Error('Finish saving or apply hardware changes before sharing.');
+    sharing = on;
+    for (const id of ['new-workspace','folder','empty-folder','browser','recover']) btn(id).disabled = on;
+  },
+},invite);
+window.addEventListener('hashchange', () => {
+  if (/^#share=[0-9a-f]{64}$/.test(location.hash) && location.hash !== '#share=' + invite)
+    location.reload();
+});
+if (guest) workspace({version:2, files:[], active:'', tabs:[], breakpoints:[]});
+else restore();
 // Load independently so missing reference data never blocks editing or builds.
 const stdURL = new URL('./ide-stdlib.json', import.meta.url);
 stdURL.search = new URL(import.meta.url).search;

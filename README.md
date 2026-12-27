@@ -28,6 +28,14 @@ In browsers with a directory picker, Open local folder switches to a separate pr
 
 A folder can contain several projects. The IDE looks for the shallowest main.mbr, main.ember, lib.mbr or lib.ember, in that order at the same depth. Click **Entry** to switch projects. Modules and local includes resolve from the directory containing the selected entry. For example, opening a parent folder and selecting std/lib.mbr lets mod mem load std/mem/mod.mbr. The sidebar lists directories containing supported source files. Opening a parent folder does not implicitly import sibling projects.
 
+### Live collaboration
+
+Choose **Share → Start sharing → Copy link**. Anyone with the link can edit all IDE workspace files, including unsaved buffers. Share it only with trusted people. Guests open a separate in-memory workspace. Their browser files stay private. The host's browser workspace autosaves as usual. In a local folder, edits stay in the IDE until the host saves them. A remote rename or delete changes the shared file tree and leaves existing files on disk alone.
+
+Up to eight people can join. Change your display name in Share. Select a person to jump to their file and cursor. Colored carets and highlights show other people's positions and selections. Undo and redo target your own typing. Apply or save Hardware to publish the board and any new peripherals together. Draft board forms, debugger state, breakpoints and AI chat are local. Review shared TypeScript before running it.
+
+Keep at least one participant connected. **Stop sharing** revokes the link. Closing the host tab leaves the session available to remaining participants. Use **ZIP** to keep a copy before leaving. The server holds temporary signaling messages and encrypted relay packets in memory. It does not store workspace history. The invitation key stays in the URL fragment and client tabs. Direct WebRTC connections use Cloudflare STUN and may reveal network addresses to peers. If a direct connection fails, encrypted updates travel through the same app's HTTP relay.
+
 ### Live assembly
 
 Select **Live ASM** on an Ember file to compile after a short pause while editing. The second editor shows the generated assembly beside your code or below it on a phone. Select a source line to find the corresponding instructions. Select instructions to highlight mapped lines in the first corresponding source file. Startup code and some labels have no mapping.

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { signal } from './rooms.mjs';
 import { readFile } from 'node:fs/promises';
 
 const files: Record<string, [string, string]> = {
@@ -34,6 +35,8 @@ const files: Record<string, [string, string]> = {
   '/ide-frames.js': ['ide-frames.js', 'text/javascript; charset=utf-8'],
   '/ide-check.js': ['ide-check.js', 'text/javascript; charset=utf-8'],
   '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],
+  '/collab.js': ['collab.js', 'text/javascript; charset=utf-8'],
+  '/collab-license.txt': ['collab-license.txt', 'text/plain; charset=utf-8'],
   '/ide.js': ['ide.js', 'text/javascript; charset=utf-8'],
   '/ide-language.js': ['ide-language.js', 'text/javascript; charset=utf-8'],
   '/ide-text.js': ['ide-text.js', 'text/javascript; charset=utf-8'],
@@ -78,6 +81,7 @@ http
       const location = (path === '/ide/' ? '../' : './') + search;
       return res.writeHead(308, { location }).end();
     }
+    if (path === '/signal') return signal(req, res);
     if (path === '/healthz') return res.writeHead(200).end('ok');
     if (path === '/connected') {
       res.writeHead(200, {

@@ -13,8 +13,7 @@ export function textPosition(value: string, offset: number): Monaco.IPosition {
   return { lineNumber, column: offset - start + 1 };
 }
 
-// Apply just the changed range so unrelated markers and breakpoints stay put.
-export function textChange(before: string, after: string) {
+export function textOffsets(before: string, after: string) {
   let start = 0,
     end = before.length,
     next = after.length;
@@ -29,6 +28,12 @@ export function textChange(before: string, after: string) {
     end++;
     next++;
   }
+  return { start, end, next };
+}
+
+// Apply just the changed range so unrelated markers and breakpoints stay put.
+export function textChange(before: string, after: string) {
+  const {start, end, next} = textOffsets(before, after);
   return {
     start: textPosition(before, start),
     end: textPosition(before, end),
@@ -125,8 +130,21 @@ export function nativeEditor(m: typeof Monaco, editor: Monaco.editor.IStandalone
   editor.onDidChangeModel(() => {
     if (!field.hidden) display(false);
   });
+  field.onselect = () => {
+    if (!writing && !field.hidden && editor.getModel()) editor.setSelection(selection());
+  };
   editor.onDidChangeModelContent(() => {
-    if (!writing && !field.hidden) display(false);
+    if (writing || field.hidden) return;
+    const model = editor.getModel();
+    if (!model) return display(false);
+    // Keep the iOS keyboard and native selection open through a remote edit.
+    const value = model.getValue(lf);
+    if (field.value === value) return;
+    const {start,end,next} = textOffsets(field.value,value);
+    const move = (n: number) => n < start ? n : n < end ? next : n + next - end;
+    const a = move(field.selectionStart), b = move(field.selectionEnd), dir = field.selectionDirection;
+    field.setRangeText(value.slice(start,next), start, end, 'preserve');
+    field.setSelectionRange(a,b,dir);
   });
   return { close };
 }

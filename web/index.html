@@ -34,6 +34,7 @@
         ><i class="codicon codicon-chevron-down"></i>
       </button>
       <nav>
+        <button id="share" data-icon="organization" title="Share workspace"><span id="share-badges" aria-hidden="true"></span><span id="share-label">Share</span></button>
         <button id="save" title="Save file (Ctrl+S)" data-icon="save"></button>
         <button id="build" data-icon="tools" title="Build (Ctrl+Shift+B)">Build</button>
         <button id="debug" data-icon="debug-alt" title="Start debugging (F5)">Debug</button>
@@ -357,6 +358,28 @@
       <span id="saved"></span>
       <span id="cursor"></span><span id="language"></span>
     </footer>
+    <dialog id="sharing" aria-labelledby="room-title">
+      <form method="dialog"><h2 id="room-title">Share workspace</h2>
+        <button data-icon="close" aria-label="Close sharing"></button></form>
+      <label for="peer-name">Your display name</label>
+      <input id="peer-name" maxlength="28" autocomplete="off" spellcheck="false" />
+      <div id="room-intro">
+        <p>Anyone with the link can see and edit all workspace files, including unsaved code. Apply hardware changes before sharing. Chat and credentials stay private.</p>
+        <p>Share only with people you trust. Peers can see connection addresses. If WebRTC is blocked, encrypted edits travel through the relay.</p>
+        <button id="room-start" class="accent" data-icon="link">Start sharing</button>
+      </div>
+      <div id="room-active" hidden>
+        <div id="room-link" hidden><input id="invite-link" readonly aria-label="Invite link" />
+          <button id="room-copy" class="accent" data-icon="copy">Copy link</button></div>
+        <div id="room-status" role="status"></div>
+        <div id="peer-list"></div>
+        <p id="room-detail"></p>
+        <div class="room-actions">
+          <button id="room-export" data-icon="file-zip">Download ZIP</button>
+          <button id="room-stop">Leave</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="picker">
       <input aria-label="Find" id="query" autocomplete="off" />
       <div id="results"></div>
