@@ -54,7 +54,12 @@ export function projectBoard(project: Project, browser?: BrowserStorage) {
       }
     }
   }
-  return { text, board: text === undefined ? undefined : parseBoard(text) };
+  // Keep an invalid board.toml editable without installing stale hardware.
+  try {
+    return { text, board: text === undefined ? undefined : parseBoard(text) };
+  } catch {
+    return { text, board: undefined };
+  }
 }
 
 // Keep the originals available even if an IDE workspace already exists.

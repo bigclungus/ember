@@ -120,7 +120,13 @@ function select(label: string, choices: string[], index: number, set: (index: nu
 }
 
 interface HardwareHost {
-  save: (board: Board, demo: boolean, generated?: { path: string; text: string }) => Promise<void>;
+  save: (board: Board, demo: boolean, generated?: { path: string; text: string }, text?: string) => Promise<void>;
+  text: () => string | undefined;
+  editText: (area: HTMLElement, changed: () => void) => {
+    read(): string;
+    write(text: string): void;
+    dispose(): void;
+  };
   local: () => boolean;
   area: HTMLElement;
   outline: HTMLElement;
@@ -173,6 +179,7 @@ export function hardware(
     };
     viewport?.addEventListener('resize', fit);
     function dispose() {
+      editor?.dispose();
       viewport?.removeEventListener('resize', fit);
       dialog.remove();
       list.replaceChildren();
@@ -185,6 +192,19 @@ export function hardware(
       page: Page = 'overview';
     const snapshot = () => JSON.stringify({ ...draft, nodes: draft.nodes ?? [], banks: draft.banks ?? [] });
     let baseline = snapshot();
+    // Keep the exact spelling (including comments) until the visual model changes.
+    let original = host?.text() ?? (host ? boardText(draft) : '');
+    let raw = original, rawSnapshot = baseline;
+    let editor: ReturnType<HardwareHost['editText']> | undefined;
+    const code = el('div', '', 'hw-code');
+    code.hidden = true;
+    const editing = () => !code.hidden;
+    function textForDraft() {
+      if (snapshot() === rawSnapshot) return raw;
+      if (raw && raw !== boardText(parseBoard(raw)) &&
+          !confirm('Visual changes will reformat board.toml and remove comments. Continue?')) return;
+      return boardText(draft);
+    }
     let counter = availablePath(new Set(paths()), '/counter.ts');
     const discovered = new Map<string, Map<string, number>>([['Text720', new Map([['vram', 14400]])]]);
     const nodes = () => (draft.nodes ??= []),
@@ -193,6 +213,7 @@ export function hardware(
     const all = () => [...devices(), ...banks()];
     const findBank = (key: string) => banks().find((m) => m.name === key);
     let pendingCounter: Connection | undefined;
+    const needsFiles = () => draft.parts.length || pendingCounter || draft.nodes?.some(n => n.source === 'Text720');
     function required(n: Connection) {
       return discovered.get(n.source) ?? new Map<string, number>();
     }
@@ -216,9 +237,19 @@ export function hardware(
       status.classList.remove('invalid');
       if (status.textContent !== 'Saved board.toml' || snapshot() !== baseline) status.textContent = '';
       apply.disabled = false;
-      host?.changed(snapshot() !== baseline, count(draft));
       try {
-        if (panel.querySelector('input:invalid')) {
+        if (editing()) {
+          raw = editor!.read();
+          try {
+            draft = parseBoard(raw);
+            rawSnapshot = snapshot();
+          } catch (e) {
+            host?.changed(raw !== original, 0);
+            throw e;
+          }
+        }
+        host?.changed(snapshot() !== baseline || raw !== original, count(draft));
+        if (!editing() && panel.querySelector('input:invalid')) {
           host?.changed(true, count(draft));
           throw Error('Use a unique bank name starting with a letter.');
         }
@@ -267,7 +298,9 @@ export function hardware(
           saving = dialog.inert = list.inert = true;
           const generated = pendingCounter && nodes().includes(pendingCounter)
             ? { path: counter, text: counterSource } : undefined;
-          await host.save(next, !!demo, generated);
+          const text = textForDraft();
+          if (text === undefined) return;
+          await host.save(next, !!demo, generated, text);
           if (!dialog.isConnected) return;
         } else selectBoard(next);
         const counterBase = pendingCounter && nodes().includes(pendingCounter) ? pendingCounter.base : undefined;
@@ -278,7 +311,11 @@ export function hardware(
           render();
           discover();
         }
-        baseline = snapshot();
+        baseline = rawSnapshot = snapshot();
+        if (host) {
+          original = raw = host.text()!;
+          if (editing() && editor!.read() !== raw) editor!.write(raw);
+        }
         badge();
         host?.changed(false, count(draft));
         if (dialog instanceof HTMLDialogElement) dialog.close();
@@ -322,12 +359,12 @@ export function hardware(
     };
     function save() {
       attempt(() => {
-        if (host && (draft.parts.length || pendingCounter || nodes().some(n => n.source === 'Text720')))
+        if (host && needsFiles())
           throw Error('Save the board first to create the TypeScript files.');
         const a = el('a');
         a.download = 'board.toml';
         a.href = URL.createObjectURL(
-          new Blob([boardText(draft)], { type: 'application/toml' }),
+          new Blob([host && snapshot() === rawSnapshot ? raw : boardText(draft)], { type: 'application/toml' }),
         );
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -340,13 +377,49 @@ export function hardware(
       b.append(icon(id));
       return b;
     }
+    const mode = button('Source', () => attempt(() => {
+      if (editing()) {
+        // Re-parse before switching. Never replace malformed text with an old board.
+        draft = parseBoard(editor!.read());
+        code.hidden = true;
+        body.hidden = clear.hidden = mobile.hidden = examples.hidden = fileTool.hidden = false;
+        filename.hidden = true;
+        mode.textContent = 'Source';
+        go('overview');
+        discover();
+      } else {
+        if (panel.querySelector('input:invalid')) return check();
+        if (needsFiles()) throw Error('Save the board first to create the TypeScript files.');
+        const text = textForDraft();
+        if (text !== undefined) openText(text);
+      }
+    }), 'hw-mode');
+    const filename = el('code', 'board.toml', 'hw-filename');
+    filename.hidden = true;
+    function openText(text: string) {
+      if (!host) return;
+      body.hidden = clear.hidden = mobile.hidden = examples.hidden = fileTool.hidden = true;
+      filename.hidden = code.hidden = false;
+      mode.textContent = 'Visual';
+      list.replaceChildren(host.row('file-code', 'board.toml', host.show, 'Source'));
+      editor ??= host.editText(code, () => {
+        if (!editing()) return;
+        status.textContent = '';
+        saveFailure = undefined;
+        check();
+      });
+      if (editor.read() !== text) editor.write(text);
+      check();
+    }
+    const fileTool = tool('Board files', 'folder-opened', () => go(page === 'files' ? 'overview' : 'files'));
     const examples = button('Examples', () => go(page === 'examples' ? 'overview' : 'examples'));
     head.append(
       icon('circuit-board'),
       el('strong', 'Hardware'),
       el('span', '', 'space'),
+      ...(host ? [filename, mode] : []),
       examples,
-      tool('Board files', 'folder-opened', () => go(page === 'files' ? 'overview' : 'files')),
+      fileTool,
       ...(dialog instanceof HTMLDialogElement ? [tool('Close', 'close', () => dialog.close())] : []),
     );
     const clear = button('Clear board', () => replace(emptyBoard()), 'hw-clear');
@@ -355,6 +428,11 @@ export function hardware(
       status,
       button(host ? 'Revert' : 'Cancel', () => {
         if (dialog instanceof HTMLDialogElement) return dialog.close();
+        saveFailure = undefined;
+        raw = original;
+        rawSnapshot = baseline;
+        pendingCounter = undefined;
+        if (editing() || (host && !board && host.text() !== undefined)) return openText(original);
         replace(current());
         discover();
       }, 'hw-cancel'),
@@ -373,7 +451,7 @@ export function hardware(
     body.append(panel);
     dialog.append(head);
     if (!host) dialog.append(mobile);
-    dialog.append(body, foot, upload);
+    dialog.append(body, code, foot, upload);
     function go(p: Page) {
       page = p;
       render();
@@ -394,6 +472,7 @@ export function hardware(
           .then((ports) => {
             if (!dialog.isConnected || inspectedSources.get(file) !== code) return;
             discovered.set(file, ports);
+            if (editing()) return;
             if (typeof page === 'object' && 'source' in page && page.source === file) wiring(page);
             if (page === 'overview') render();
             else check();
@@ -1130,6 +1209,7 @@ export function hardware(
       wiring(i);
     }
     function render() {
+      if (editing()) return;
       panel.replaceChildren();
       panel.classList.toggle('hw-component', page !== 'overview');
       examples.setAttribute('aria-pressed', String(page === 'examples'));
@@ -1148,6 +1228,7 @@ export function hardware(
         save: () => apply.click(),
         resume: () => {
           fit();
+          if (editing()) return check();
           if (!pendingCounter) counter = availablePath(new Set(paths()), '/counter.ts');
           if (page === 'add' || page === 'examples') render();
           if (typeof page === 'object' && 'source' in page && page !== pendingCounter &&
@@ -1162,8 +1243,11 @@ export function hardware(
       };
       host.show();
     }
-    render();
-    discover();
+    if (host && !board && host.text() !== undefined) openText(original);
+    else {
+      render();
+      discover();
+    }
     if (dialog instanceof HTMLDialogElement) dialog.showModal();
   });
   return {

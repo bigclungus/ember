@@ -22,7 +22,11 @@ test('only the welcome project ships with a board and TOML supersedes legacy JSO
   project.files.push([boardPath, boardText(emptyBoard())]);
   assert.deepEqual(projectBoard(project).board, emptyBoard());
   project.files[1][1] = 'invalid';
-  assert.throws(() => projectBoard(project), /Invalid board/);
+  assert.deepEqual(projectBoard(project), { text: 'invalid', board: undefined });
+  const source = '# keep this comment\n' + boardText(emptyBoard()).replace('50000', '27_000_000');
+  project.files[1][1] = source;
+  assert.equal(projectBoard(project).text, source);
+  assert.equal(projectBoard(project).board?.hz, 27000000);
 });
 
 test('manifest paths follow the selected entry and local modules keep physical locations and test scope', () => {

@@ -531,7 +531,7 @@ function installStdlib() {
 }
 function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   if (savingBoard) throw Error('Wait for board.toml to finish saving.');
-  // Validate before replacing any open documents or the running board.
+  // Invalid board documents open in Source with no active hardware.
   const config = projectBoard(project, dir || storageBlocked ? undefined : localStorage);
   invalidate();
   const created = config.board ? expandDevices(config.board, project.files.map(([path]) => path)) : new Map<string,string>();
@@ -584,7 +584,10 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   $('browser').hidden = !dir;
   $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
-  if (boardFile !== undefined && !entry && ![...files.keys()].some(p => writable(p) && isAsm(p)) && !project.active) show(boardPath);
+  if (boardFile !== undefined && !board) {
+    if (first) show(entry || first);
+    show(boardPath);
+  } else if (boardFile !== undefined && !entry && ![...files.keys()].some(p => writable(p) && isAsm(p)) && !project.active) show(boardPath);
   else if (first) show(files.has(project.active) && writable(project.active) ? project.active : entry || first);
   else {
     closeDrawers();
@@ -624,6 +627,7 @@ function drawFiles() {
   const modifiedBoard = boardDirty || dirty.has(boardPath);
   $('board-summary').textContent = modifiedBoard
     ? 'Modified'
+    : boardFile !== undefined && !board ? 'Invalid TOML'
     : boardCount + (boardCount === 1 ? ' device' : ' devices');
   $('empty-workspace').hidden = !!active || boardSelected;
   $('editor').hidden = !active;
@@ -854,7 +858,7 @@ input('upload').onchange = async () => {
           if (folder) dirty.add(file);
         }
         activateBoard(next);
-        boardFile = boardText(next);
+        boardFile = sources.size || path === legacyBoardPath ? boardText(next) : text;
         if (folder) dirty.add(boardPath);
         resetBoardTab();
         drawFiles();
@@ -1747,6 +1751,10 @@ function resume(mode?: StepMode | 'instruction', first = false) {
   batch();
 }
 function start(run: boolean, reset = false) {
+  if (boardFile !== undefined && !board) {
+    show(boardPath);
+    return notify('Fix and save board.toml before running.');
+  }
   const s = reset ? session : check(true);
   if (!s) return;
   endMenu();
@@ -1809,11 +1817,11 @@ function start(run: boolean, reset = false) {
     }
   } else pause('Paused');
 }
-async function saveBoard(next: Board, demo: boolean, generated?: { path: string; text: string }) {
+async function saveBoard(next: Board, demo: boolean, generated?: { path: string; text: string }, sourceText?: string) {
   if (saving || savingBoard) throw Error('Wait for the current save to finish.');
   const created = expandDevices(next, files.keys());
   if (generated) created.set(generated.path, generated.text);
-  const text = boardText(next);
+  const text = created.size ? boardText(next) : sourceText ?? boardText(next);
   const dir = folder;
   savingBoard = true;
   try {
@@ -1883,6 +1891,39 @@ const hardwareTab = hardware(
   path => files.get(path)?.getValue(),
   {
     save: saveBoard,
+    text: () => boardFile,
+    editText: (area, changed) => {
+      if (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0) {
+        const input = document.createElement('textarea');
+        input.setAttribute('aria-label', 'board.toml source');
+        input.setAttribute('autocorrect', 'off');
+        input.autocapitalize = 'none';
+        input.spellcheck = false;
+        input.oninput = changed;
+        area.append(input);
+        let crlf = false;
+        return {
+          read: () => crlf ? input.value.replaceAll('\n', '\r\n') : input.value,
+          write: (text) => {
+            crlf = text.includes('\r\n');
+            input.value = text;
+          },
+          dispose: () => input.remove(),
+        };
+      }
+      const code = m.editor.create(area, {
+        language: 'ember-toml', theme: 'ember-coal', ariaLabel: 'board.toml source',
+        automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false,
+        lineNumbersMinChars: 3, fontFamily: 'EmberMono, monospace', fontSize: 14,
+        lineHeight: 24, padding: { top: 10, bottom: 10 }, wordWrap: 'on', occurrencesHighlight: 'off',
+      });
+      code.onDidChangeModelContent(changed);
+      return {
+        read: () => content(code.getModel()!),
+        write: (text) => code.setValue(text),
+        dispose: () => code.dispose(),
+      };
+    },
     local: () => !!folder,
     area: $('board-editor'),
     outline: $('board-outline'),
@@ -2157,7 +2198,7 @@ window.addEventListener(
       return;
     }
     const key = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key.toUpperCase();
-    const id = Object.keys(keys).find((id) => keys[id].toUpperCase() === key);
+    const id = Object.keys(keys).find((id) => keys[id].toUpperCase() === key.toUpperCase());
     if (!id && !['F1', 'F9', 'Ctrl+Shift+P'].includes(key)) return;
     e.preventDefault();
     e.stopPropagation();

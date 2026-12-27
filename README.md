@@ -654,7 +654,7 @@ The Ember project, EmberASM draft and pane split persist locally. Ember reads pr
 
 Open **Hardware** from Explorer or the circuit board icon. The board opens in a tab beside your source files. Choose a device or memory bank in Explorer, or use the component picker above the board. Switching tabs keeps the selected component and its draft settings. For a TypeScript peripheral, use **Open** in its settings to jump to the source file.
 
-The workspace root file `board.toml` defines the simulated hardware. Click it in Explorer to edit it in Hardware. **New workspace** starts without a board or devices. Use the circuit board icon to create one. The welcome example includes its own board file.
+The workspace root file `board.toml` defines the simulated hardware. Click it in Explorer to open Hardware. Choose **Source** to edit TOML directly and **Visual** to preview the same draft. Use **Apply** or **Save board** to commit it. Source saves preserve comments and formatting. Changing settings visually can rewrite the file, and the IDE asks before discarding custom formatting. Invalid TOML stays in Source with an error. If a folder opens with a broken board, repair and save it before running. **New workspace** starts without a board or devices. Use the circuit board icon to create one. The welcome example includes its own board file.
 
 Older browser projects migrate to TOML. A local folder with only `board.json` can still load it. **Save board** writes `board.toml` and leaves the old JSON untouched. If both exist, only TOML is loaded. Remove the old file from Git once you have verified the migration.
 
