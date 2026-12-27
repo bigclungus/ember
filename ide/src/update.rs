@@ -40,11 +40,7 @@ impl Package {
     }
 }
 
-pub enum Installed {
-    Reopen,
-    #[cfg(target_os = "linux")]
-    SystemPackage(String),
-}
+pub mod handoff;
 
 const REPO: &str = "bigclungus/ember";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -166,32 +162,10 @@ impl Update {
     }
 
     pub fn label(&self) -> String {
-        let verb = match self.package {
-            Package::App(_) => "Install",
-            #[cfg(target_os = "linux")]
-            Package::Arch => "Download Arch package",
-            #[cfg(target_os = "linux")]
-            Package::Deb => "Download .deb",
-            #[cfg(target_os = "linux")]
-            Package::Rpm => "Download RPM",
-        };
-        format!("{verb} {}", self.version)
+        format!("Update to {}", self.version)
     }
-
-    pub fn install(&self) -> Result<Installed, String> {
-        let run = || -> Result<Installed> {
-            let mut response = client(180).get(&self.url).call()?;
-            #[cfg(target_os = "linux")]
-            if matches!(self.package, Package::Arch | Package::Deb | Package::Rpm) {
-                return linux::download(self, response.body_mut().as_reader());
-            }
-            let tmp = tempfile::tempdir()?;
-            let path = tmp.path().join(self.package.asset(&self.version));
-            self.verify(response.body_mut().as_reader(), File::create(&path)?)?;
-            replace(&path, &self.version)?;
-            Ok(Installed::Reopen)
-        };
-        run().map_err(|e| format!("Could not update Ember: {e:#}"))
+    pub fn system_package(&self) -> bool {
+        !matches!(self.package, Package::App(_))
     }
 }
 

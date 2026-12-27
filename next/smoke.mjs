@@ -46,6 +46,8 @@ async function key(key, code, windowsVirtualKeyCode, text = '') {
 // Observe the real compiler responses. No test hooks or mock CPU in the app.
 function observe() {
   window.replies = [];
+  // Observe writes inside this context without touching the host clipboard.
+  navigator.clipboard.writeText = async text => { window.copied = text; };
   window.Worker = class extends Worker {
     constructor(...args) {
       super(...args);
@@ -95,6 +97,19 @@ try {
   await send('Page.navigate', {url});
   const initial = await result('check');
   assert.match(initial.output, /Compiled main\.mbr/);
+  await wait(1200); // Allow the first frame of results to paint on software WebGL.
+  // Drag over the output while the source editor has focus.
+  for (const [type,x,buttons] of [['mousePressed',283,1],['mouseMoved',405,1],
+    ['mouseMoved',552,1],['mouseReleased',552,0]]) {
+    await send('Input.dispatchMouseEvent',{type,x,y:662,button:'left',buttons,clickCount:1});
+    await wait(120);
+  }
+  for (const type of ['keyDown','keyUp']) {
+    await send('Input.dispatchKeyEvent',{type,key:'c',code:'KeyC',modifiers:2,windowsVirtualKeyCode:67});
+  }
+  await wait(250);
+  assert.equal((await send('Runtime.evaluate', {expression:'window.copied'})).result.value,initial.output);
+  console.log('Output selection copied');
   await click(1250, 22);
   assert.match((await result('run')).output, /Program halted/);
   await click(1000, 22);

@@ -136,7 +136,6 @@ struct Ide {
     confirm_close: bool,
     changed: bool,
     busy: bool,
-    updated: bool,
     stack_page: Option<u32>,
     follow_pc: bool,
     drawing: bool,
@@ -148,11 +147,19 @@ struct Ide {
 }
 type Cx<'a> = Context<'a, Ide>;
 impl Ide {
-    fn new(w: &mut Window, cx: &mut Cx) -> Self {
-        let project = std::env::args_os()
-            .nth(1)
-            .map(|p| Project::open(std::path::Path::new(&p)))
-            .unwrap_or_else(|| Project::load(Project::DEFAULT_NAME));
+    fn new(recovery: Option<update::handoff::Recovery>, w: &mut Window, cx: &mut Cx) -> Self {
+        let mut args = std::env::args_os().skip(1);
+        let project = if let Some(report) = &recovery {
+            report.resume.open()
+        } else {
+            match args.next() {
+                Some(flag) if flag == "--workspace" => {
+                    Project::load(&args.next().unwrap_or_default().to_string_lossy())
+                }
+                Some(path) => Project::open(std::path::Path::new(&path)),
+                None => Project::load(Project::DEFAULT_NAME),
+            }
+        };
         let (project, status) = match project {
             Ok(p) => (p, "Ready".to_string()),
             Err(e) => (
@@ -163,7 +170,15 @@ impl Ide {
                 e.to_string(),
             ),
         };
-        Self::with_project(project, status, w, cx)
+        let mut ide = Self::with_project(project, status, w, cx);
+        if let Some(report) = recovery {
+            ide.error(report.error);
+            if let Some(command) = report.manual {
+                ide.package_command = Some(command.clone());
+                ide.log(format!("Manual installation is available. Review this command before running it.\n{command}"));
+            }
+        }
+        ide
     }
     fn with_project(project: Project, status: String, w: &mut Window, cx: &mut Cx) -> Self {
         let index = Rc::new(RefCell::new(language::Index::default()));
@@ -234,7 +249,6 @@ impl Ide {
             share_status: String::new(),
             chat: chat::Chat::new(w, cx),
             confirm_close: false,
-            updated: false,
             stack_page: None,
             follow_pc: false,
             changed: true,
@@ -844,9 +858,10 @@ fn main() {
         println!("ember-ide {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let recovery = update::handoff::startup();
     gpui_kit::application()
         .with_assets(icons::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             #[cfg(target_os = "linux")]
             cx.set_app_identity("us.clung.ember.ide", "Ember");
             gpui_kit::init(cx);
@@ -881,7 +896,7 @@ fn main() {
                     ..gpui_component::TitleBar::window_options()
                 },
                 cx,
-                |w, cx| cx.new(|cx| Ide::new(w, cx)),
+                move |w, cx| cx.new(|cx| Ide::new(recovery, w, cx)),
             )
             .detach_and_log_err(cx);
             cx.activate(true);

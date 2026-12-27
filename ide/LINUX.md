@@ -40,7 +40,7 @@ bash install-user.sh
 
 Run the installer as your normal desktop user. It installs the executable to `~/.local/bin` and a menu entry and icon under `$XDG_DATA_HOME` (normally `~/.local/share`). You can also leave the extracted folder intact and run `./ember-ide` directly. The launcher accepts a project folder or a workspace ZIP.
 
-Ember checks for stable GitHub releases on startup. To check manually, use **F1 → Check for updates**. Click **Install** to verify the tarball against GitHub's asset digest, check the executable and atomically replace the binary. Save and reopen Ember. The program and its directory must belong to you and be writable only by you. System and source builds are protected. Only the executable is replaced. To refresh the icon, launcher or instructions, rerun the installer from a newer tarball.
+Ember checks for stable GitHub releases on startup. To check manually, use **F1 → Check for updates**. Choose **Update to…** and confirm **Save, update and restart**. Ember verifies the tarball against the GitHub asset digest, checks the executable, replaces it atomically and reopens your workspace. The program and its directory must belong to you and be writable only by you. System and source builds are protected. Only the executable is replaced. To refresh the icon, launcher or instructions, rerun the installer from a newer tarball.
 
 To uninstall the per-user installation, close Ember and remove the three installed files. This preserves your workspaces.
 
@@ -60,7 +60,7 @@ ember-ide --version
 ember-ide
 ```
 
-The package owns `/usr/bin/ember-ide`, the **Ember IDE** menu entry, icon and this guide. For an update, click **Download Arch package** in Ember. It verifies the new package and saves it under the user's cache directory. Click **Copy install command**, review it in a terminal, and run it to install with [pacman](https://man.archlinux.org/man/pacman.8.en). Then reopen Ember. The IDE never runs as root. There is no custom repository or AUR dependency. Ordinary system upgrades alone will not fetch new Ember packages. Use `sudo pacman -R ember-ide` to uninstall.
+The package owns `/usr/bin/ember-ide`, the **Ember IDE** menu entry, icon and this guide. Use the system package update steps below. There is no custom repository or AUR dependency. Ordinary system upgrades alone will not fetch new Ember packages. Use `sudo pacman -R ember-ide` to uninstall.
 
 ## Option 3. Debian, Ubuntu or Fedora
 
@@ -74,7 +74,13 @@ sudo apt install ./ember-ide_0.1.8-1_amd64.deb
 sudo dnf install ./ember-ide-0.1.8-1.x86_64.rpm
 ```
 
-Open Ember IDE from the app menu or run `ember-ide`. When Ember offers an update, download the verified package in the app. Use **Copy install command** and run the command in a terminal after reviewing it. Reopen Ember. These local packages do not add a system repository. Use `sudo apt remove ember-ide` or `sudo dnf remove ember-ide` to uninstall.
+Open Ember IDE from the app menu or run `ember-ide`. Use the system package update steps below. These local packages do not add a system repository. Use `sudo apt remove ember-ide` or `sudo dnf remove ember-ide` to uninstall.
+
+## Update a system package
+
+Starting in 0.1.10, click **Update to…** and confirm **Save, update and restart**. Fork temporary workspaces and end sharing first. Ember verifies the download and checks for new unsaved changes before exiting. Approve the system prompt to install the package. A separate helper runs with administrator permissions, verifies the release and package again and calls your package manager. The editor reopens as your desktop user.
+
+This needs `pkexec` and a working desktop polkit authentication agent. If authorization is canceled or installation fails, Ember reopens with the error in Output. Where available you can use **Copy install command** to review the fallback command in a terminal. Earlier versions need their existing manual installation and restart steps once to get the new updater.
 
 ## Verify the desktop setup
 

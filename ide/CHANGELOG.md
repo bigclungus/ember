@@ -1,5 +1,13 @@
 # Ember IDE changelog
 
+## 0.1.10
+
+- Choose **Update to…** and confirm **Save, update and restart**. Ember verifies the download, exits, installs and reopens your workspace. The new updater handles subsequent upgrades once this version is installed.
+- Linux system packages request administrator approval through polkit. If installation fails, Ember reopens and offers a manual command when possible.
+- Select and copy text in Output. A manual package command also has a copy button in the panel.
+- The compiler now reports independent errors in unused generic functions.
+- A separate GPUI browser preview shares the desktop editor, Explorer and language tools at [ember/next](https://apps.clung.us/ember/next/). The existing browser IDE is still available.
+
 ## 0.1.9
 
 - Local folders now pick up file and directory changes from disk automatically, including edits to clean tabs. Use **Refresh Folder** to rescan manually.

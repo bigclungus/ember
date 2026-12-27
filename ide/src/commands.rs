@@ -460,7 +460,7 @@ impl Ide {
         );
         Ok(path.clone())
     }
-    fn switchable(&self) -> Result<()> {
+    pub(crate) fn switchable(&self) -> Result<()> {
         ensure!(
             !self.project.files.keys().any(|p| self.project.dirty(p)),
             "Save local edits before switching workspaces"
@@ -469,6 +469,14 @@ impl Ide {
             !self.project.guest || (self.project.files.is_empty() && self.project.dirs.is_empty()),
             "Fork the temporary workspace before switching"
         );
+        self.project.autosave()
+    }
+    pub(crate) fn save_all(&mut self) -> Result<()> {
+        for p in self.project.files.keys().cloned().collect::<Vec<_>>() {
+            if self.project.dirty(&p) {
+                self.project.save(&p)?;
+            }
+        }
         self.project.autosave()
     }
     pub fn close_window(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
@@ -682,12 +690,7 @@ impl Ide {
                     return Ok(());
                 }
                 if matches!(a, Action::SaveAll) {
-                    for p in self.project.files.keys().cloned().collect::<Vec<_>>() {
-                        if self.project.dirty(&p) {
-                            self.project.save(&p)?;
-                        }
-                    }
-                    self.project.autosave()?;
+                    self.save_all()?;
                 } else {
                     self.project.save(&file)?;
                 }

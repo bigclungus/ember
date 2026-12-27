@@ -37,11 +37,19 @@ pub const MONO: &str = if cfg!(target_family = "wasm") {
 } else {
     "Menlo"
 };
-fn output_text(id: usize, text: String) -> impl IntoElement {
-    gpui_component::label::Label::new(text)
-        .id(("log", id))
-        .selectable(true)
-        .font_family(MONO)
+fn output_text(id: usize, text: String, focus: &FocusHandle) -> Div {
+    // Labels join window selection but don't take keyboard focus. Move
+    // it off the editor so Copy reaches the window's selected text.
+    let focus = focus.clone();
+    div()
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| focus.focus(w, cx))
+        .child(
+            gpui_component::label::Label::new(text)
+                .id(("log", id))
+                .selectable(true)
+                .font_family(MONO),
+        )
 }
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -687,12 +695,20 @@ impl Ide {
                     .child("Waiting for build output"),
             );
         }
-        body.children(
-            self.logs
-                .iter()
-                .enumerate()
-                .map(|(i, l)| div().pl(px(23.)).child(output_text(i, l.clone()))),
-        )
+        if self.package_command.is_some() {
+            body = body.child(row().pl(px(23.)).child(command(
+                "copy-output-command",
+                "copy",
+                "Copy install command",
+                cx,
+                |s, _, cx| s.copy_install_command(cx),
+            )));
+        }
+        body.children(self.logs.iter().enumerate().map(|(i, l)| {
+            div()
+                .pl(px(23.))
+                .child(output_text(i, l.clone(), &self.focus))
+        }))
     }
     #[cfg(not(target_family = "wasm"))]
     fn bottom(&self, w: &Window, cx: &mut Cx) -> Div {
@@ -903,19 +919,14 @@ impl Render for Ide {
             .when(self.package_command.is_some(), |b| {
                 b.child(
                     button("package-command", "Copy install command", cx, |s, _, cx| {
-                        if let Some(command) = &s.package_command {
-                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                            s.status =
-                                "Copied. Review the command in your terminal before running it."
-                                    .into();
-                        }
+                        s.copy_install_command(cx)
                     })
                     .text_color(rgb(ORANGE)),
                 )
             })
             .when_some(self.update.as_ref(), |b, u| {
                 b.child(
-                    button("install", u.label(), cx, |s, _, cx| s.install_update(cx))
+                    button("install", u.label(), cx, |s, w, cx| s.install_update(w, cx))
                         .text_color(rgb(ORANGE)),
                 )
             })
@@ -1122,22 +1133,27 @@ fn chat_resizes_independently_of_cpu_and_bottom_panel(cx: &mut gpui::TestAppCont
 #[gpui::test]
 fn output_allows_selecting_a_command(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, point};
-    struct Log;
+    struct Log(FocusHandle);
     impl Render for Log {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             col()
+                .track_focus(&self.0)
                 .size_full()
-                .child(div().h(px(32.)).child(output_text(0, "Verified".into())))
                 .child(
                     div()
                         .h(px(32.))
-                        .child(output_text(1, "sudo pacman -U 'a b'".into())),
+                        .child(output_text(0, "Verified".into(), &self.0)),
                 )
+                .child(div().h(px(32.)).child(output_text(
+                    1,
+                    "sudo pacman -U 'a b'".into(),
+                    &self.0,
+                )))
         }
     }
     cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|_| Log);
+        let view = cx.new(|cx| Log(cx.focus_handle()));
         gpui_component::Root::new(view, w, cx)
     });
     cx.run_until_parked();
@@ -1150,5 +1166,15 @@ fn output_allows_selecting_a_command(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         cx.update(|w, cx| gpui_kit::base::TextSelection::selected_text(w, cx)),
         "sudo pacman -U 'a b'"
+    );
+
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("sudo pacman -U 'a b'".to_string())
     );
 }

@@ -279,7 +279,7 @@ impl Ide {
                 );
             }
         } else {
-            body = body.child(output_text(0, self.output.clone()));
+            body = body.child(output_text(0, self.output.clone(), &self.focus));
         }
         col()
             .bg(rgb(SIDE))
