@@ -24,11 +24,13 @@ jobs:
           - { platform: macos-arm64, os: macos-15 }
           - { platform: macos-x64, os: macos-15-intel }
           - { platform: windows-x64, os: windows-latest }
+          - { platform: linux-x64, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +44,15 @@ jobs:
         with:
           node-version: 24
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
+        with:
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Install GPUI and audio build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 fonts-dejavu-core desktop-file-utils zip unzip
       - name: Select stable Rust and validate release version
         shell: bash
         run: |
@@ -57,9 +67,17 @@ jobs:
           fi
           echo "IDE_VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
         with:
-          workspaces: ide
+          workspaces: ide -> target
           key: ${{ matrix.platform }}
+          cache-bin: false
+          cache-targets: true
+          cache-on-failure: true
+      - name: Report restored compiler cache
+        shell: bash
+        run: |
+          echo 'Rust dependencies for ${{ matrix.platform }} • exact cache hit ${{ steps.cargo-cache.outputs.cache-hit }}' >> "$GITHUB_STEP_SUMMARY"
       - name: Locate DirectX shader compiler
         if: runner.os == 'Windows'
         shell: pwsh
@@ -71,8 +89,22 @@ jobs:
       - name: Ensure Metal shader tools are available
         if: runner.os == 'macOS'
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo test --manifest-path ide/Cargo.toml --release --locked --features ui-tests
       - run: cargo build --manifest-path ide/Cargo.toml --release --locked --bin ember-ide
+      # gpui/test-support changes the entire GPUI graph. Exercise that variant
+      # once on Linux. The other runners reuse all production dependencies.
+      - name: Test native IDE
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$RUNNER_OS" == Linux ]]; then flags+=(--features ui-tests); fi
+          cargo test --manifest-path ide/Cargo.toml --release --locked "${flags[@]}"
+      - name: Package portable Linux build and test Arch installation
+        if: runner.os == 'Linux'
+        run: |
+          bash ide/packaging/linux/package.sh ide/target/release/ember-ide out
+          docker run --rm -e IDE_VERSION \
+            -v "$PWD/out:/out" -v "$PWD/ide/packaging/linux:/packaging:ro" \
+            archlinux:base-devel bash /packaging/ci-arch.sh
       - name: Package Windows portable executable
         if: runner.os == 'Windows'
         run: |
@@ -93,6 +125,7 @@ jobs:
           name: Ember-${{ matrix.platform }}
           path: out/*
           if-no-files-found: error
+          compression-level: ${{ runner.os == 'Windows' && 6 || 0 }}
 
   release:
     needs: build
@@ -111,7 +144,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(Ember-macos-arm64.zip Ember-macos-x64.zip Ember-windows-x64.exe)
+          version=${GITHUB_REF_NAME#ide-v}
+          files=(Ember-macos-arm64.zip Ember-macos-x64.zip Ember-windows-x64.exe Ember-linux-x64.zip "ember-ide-$version-1-x86_64.pkg.tar.zst")
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Ember IDE ${GITHUB_REF_NAME#ide-v}" --generate-notes "${files[@]}" SHA256SUMS

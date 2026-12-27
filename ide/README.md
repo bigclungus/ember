@@ -1,8 +1,8 @@
 # Ember desktop
 
-Ember desktop is a Rust and GPUI application for macOS and Windows. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
+Ember desktop is a Rust and GPUI application for macOS, Windows and x86-64 Linux. The compiler, assembler and CPU run in the application. The editor uses GPUI Kit. A project with TypeScript peripherals runs them in a private QuickJS runtime on the simulation thread. A bare CPU program needs no JavaScript runtime. The application needs no webview or Node installation on the user's machine.
 
-See [builds, updates and signing](RELEASE.md) for the distribution process. This branch is in development. Test downloaded builds on a copy of your project.
+For the portable ZIP, Arch package, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. This branch is in development. Test downloaded builds on a copy of your project.
 
 ## Build from source
 
@@ -29,7 +29,7 @@ Open the Starter workspace, choose **Devices**, and press F5. Expect the display
 
 The two GPUI integration tests exercise tab navigation, edits, breakpoints, loading and continuing the Starter program, inspecting populated device, memory and stack views, and stopping.
 
-Use Ctrl on Windows or Command on macOS.
+Use Ctrl on Windows and Linux or Command on macOS.
 
 | Shortcut | Command |
 | --- | --- |
@@ -56,4 +56,4 @@ Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Im
 * **Ask** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
 * **Updates** check stable GitHub releases at launch. Confirm installation and reopen the app when ready. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
 
-Desktop-specific behavior and performance still need testing on both target operating systems. For comparisons, use the same workspace, clock rate, build mode and visible device panel. Measure cold launch, steady idle and sustained simulation separately.
+Desktop-specific behavior and performance still need testing on physical machines, including Wayland desktops. For comparisons, use the same workspace, clock rate, build mode and visible device panel. Measure cold launch, steady idle and sustained simulation separately.

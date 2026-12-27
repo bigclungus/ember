@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ember IDE
+Comment=Develop and debug EmberCPU programs
+Exec=/usr/bin/ember-ide %f
+Icon=us.clung.ember.ide
+StartupWMClass=us.clung.ember.ide
+Terminal=false
+Categories=Development;IDE;
+Keywords=Assembly;EmberCPU;Debugger;

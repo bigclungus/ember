@@ -108,6 +108,7 @@ struct Ide {
     choice: usize,
     update: Option<update::Update>,
     installing: bool,
+    pacman_command: Option<String>,
     images: BTreeMap<usize, Arc<RenderImage>>,
     sound: display::Sound,
     muted: bool,
@@ -196,6 +197,7 @@ impl Ide {
             choice: 0,
             update: None,
             installing: false,
+            pacman_command: None,
             images: BTreeMap::new(),
             sound: Default::default(),
             muted: true,
@@ -728,9 +730,21 @@ fn reveal(editor: &Entity<EditorState>, line: usize, cx: &mut Cx) {
     }
 }
 fn main() {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("--version" | "-V")
+    ) {
+        println!("ember-ide {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
+            #[cfg(target_os = "linux")]
+            cx.set_app_identity("us.clung.ember.ide", "Ember");
             gpui_kit::init(cx);
             menus::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
@@ -743,6 +757,8 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1410.), px(900.)), cx);
             gpui_kit::open_window(
                 WindowOptions {
+                    #[cfg(target_os = "linux")]
+                    app_id: Some("us.clung.ember.ide".into()),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(950.), px(590.))),
                     ..Default::default()

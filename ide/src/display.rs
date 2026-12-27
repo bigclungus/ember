@@ -152,11 +152,7 @@ pub fn view(device: &Value, picture: Option<Arc<RenderImage>>, width: f32) -> Di
                         let _ =
                             window.paint_image(bounds, bounds, Default::default(), image, 0, false);
                     }
-                    let face = font(if cfg!(target_os = "windows") {
-                        "Consolas"
-                    } else {
-                        "Menlo"
-                    });
+                    let face = font(crate::ui::MONO);
                     let pos = |x, y| bounds.origin + point(px(x), px(y));
                     for command in paints {
                         match command {
@@ -202,7 +198,7 @@ pub fn view(device: &Value, picture: Option<Arc<RenderImage>>, width: f32) -> Di
 
 // A tone register update is one atomic store per voice. The realtime callback
 // never touches GPUI, allocates, takes a lock or runs JavaScript.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod audio {
     use super::*;
     use cpal::{
@@ -327,13 +323,13 @@ mod audio {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use audio::Sound;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 #[derive(Default)]
 pub struct Sound;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Sound {
     pub fn update(&mut self, _: &[Value], _: bool) {}
 }

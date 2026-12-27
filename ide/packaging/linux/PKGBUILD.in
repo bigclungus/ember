@@ -1,0 +1,22 @@
+# Generated from the tested Linux release by make-arch.sh.
+pkgname=ember-ide
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Native EmberCPU development environment and hardware simulator"
+arch=('x86_64')
+url='https://github.com/bigclungus/ember'
+depends=('alsa-lib' 'curl' 'fontconfig' 'freetype2' 'glibc' 'libgcc' 'libstdc++'
+         'libx11' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'ttf-dejavu'
+         'vulkan-icd-loader' 'vulkan-driver' 'wayland' 'xdg-desktop-portal' 'xdg-utils')
+optdepends=('xdg-desktop-portal-impl: select a file chooser backend for your desktop')
+options=('!strip' '!debug')
+source=('Ember-linux-x64.zip')
+sha256sums=('@SHA256@')
+
+package() {
+  cd "$srcdir/ember-ide"
+  install -Dm755 ember-ide "$pkgdir/usr/bin/ember-ide"
+  install -Dm644 us.clung.ember.ide.desktop "$pkgdir/usr/share/applications/us.clung.ember.ide.desktop"
+  install -Dm644 us.clung.ember.ide.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/us.clung.ember.ide.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/ember-ide/README.md"
+}

@@ -7,9 +7,36 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
-    path::Path,
     time::Duration,
 };
+
+#[cfg(any(test, not(target_os = "linux")))]
+use std::path::Path;
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[derive(Clone, Copy, Debug)]
+enum Package {
+    App(&'static str),
+    #[cfg(target_os = "linux")]
+    Arch,
+}
+
+impl Package {
+    fn asset(self, _version: &str) -> String {
+        match self {
+            Self::App(name) => name.to_owned(),
+            #[cfg(target_os = "linux")]
+            Self::Arch => format!("ember-ide-{_version}-1-x86_64.pkg.tar.zst"),
+        }
+    }
+}
+
+pub enum Installed {
+    Reopen,
+    #[cfg(target_os = "linux")]
+    Pacman(String),
+}
 
 const REPO: &str = "bigclungus/ember";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -31,6 +58,7 @@ struct Asset {
 
 #[derive(Clone, Debug)]
 pub struct Update {
+    package: Package,
     pub version: String,
     url: String,
     size: u64,
@@ -46,12 +74,13 @@ fn client(seconds: u64) -> ureq::Agent {
         .new_agent()
 }
 
-fn select(releases: &[Release], name: &str, current: &Version) -> Result<Option<Update>> {
+fn select(releases: &[Release], package: Package, current: &Version) -> Result<Option<Update>> {
     let Some((version, asset)) = releases
         .iter()
         .filter(|r| !r.draft && !r.prerelease)
         .filter_map(|r| {
             let v = Version::parse(r.tag_name.strip_prefix("ide-v")?).ok()?;
+            let name = package.asset(&v.to_string());
             let asset = r.assets.iter().find(|a| a.name == name)?;
             Some((v, asset))
         })
@@ -68,7 +97,9 @@ fn select(releases: &[Release], name: &str, current: &Version) -> Result<Option<
         .context("Missing GitHub SHA-256 digest")?;
     let mut hash = [0; 32];
     hex::decode_to_slice(digest, &mut hash).context("Invalid update digest")?;
+    let name = &asset.name;
     Ok(Some(Update {
+        package,
         url: format!("https://github.com/{REPO}/releases/download/ide-v{version}/{name}"),
         version: version.to_string(),
         size: asset.size,
@@ -77,10 +108,12 @@ fn select(releases: &[Release], name: &str, current: &Version) -> Result<Option<
 }
 
 pub fn check() -> Result<Option<Update>, String> {
-    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "Ember-macos-arm64.zip",
-        ("macos", "x86_64") => "Ember-macos-x64.zip",
-        ("windows", "x86_64") => "Ember-windows-x64.exe",
+    let package = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Package::App("Ember-macos-arm64.zip"),
+        ("macos", "x86_64") => Package::App("Ember-macos-x64.zip"),
+        ("windows", "x86_64") => Package::App("Ember-windows-x64.exe"),
+        #[cfg(target_os = "linux")]
+        ("linux", "x86_64") => linux::package().map_err(|e| e.to_string())?,
         _ => return Ok(None),
     };
     let releases: Vec<Release> = client(12)
@@ -98,7 +131,7 @@ pub fn check() -> Result<Option<Update>, String> {
         .map_err(|e| format!("GitHub update check failed: {e}"))?;
     select(
         &releases,
-        name,
+        package,
         &Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
     )
     .map_err(|e| e.to_string())
@@ -125,17 +158,31 @@ impl Update {
         Ok(())
     }
 
-    pub fn install(&self) -> Result<(), String> {
-        let run = || -> Result<()> {
+    pub fn label(&self) -> String {
+        let verb = match self.package {
+            Package::App(_) => "Install",
+            #[cfg(target_os = "linux")]
+            Package::Arch => "Download Arch package",
+        };
+        format!("{verb} {}", self.version)
+    }
+
+    pub fn install(&self) -> Result<Installed, String> {
+        let run = || -> Result<Installed> {
+            let mut response = client(180).get(&self.url).call()?;
+            #[cfg(target_os = "linux")]
+            if matches!(self.package, Package::Arch) {
+                return linux::download(self, response.body_mut().as_reader());
+            }
             let tmp = tempfile::tempdir()?;
             let path = tmp.path().join(if cfg!(windows) {
                 "Ember.exe"
             } else {
                 "Ember.zip"
             });
-            let mut response = client(180).get(&self.url).call()?;
             self.verify(response.body_mut().as_reader(), File::create(&path)?)?;
-            replace(&path, &self.version)
+            replace(&path, &self.version)?;
+            Ok(Installed::Reopen)
         };
         run().map_err(|e| format!("Could not update Ember: {e:#}"))
     }
@@ -171,7 +218,10 @@ fn replace_windows(exe: &Path, install: impl FnOnce() -> std::io::Result<()>) ->
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+use linux::replace;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn replace(_: &Path, _: &str) -> Result<()> {
     anyhow::bail!("Updates require a supported Ember package")
 }
@@ -251,7 +301,7 @@ fn replace(zip: &Path, version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn release(tag: &str, name: &str) -> Release {
+    pub(super) fn release(tag: &str, name: &str) -> Release {
         Release {
             tag_name: tag.into(),
             draft: false,
@@ -274,11 +324,18 @@ mod tests {
             release("ide-v3.0.0", "exe"),
         ];
         items.last_mut().unwrap().draft = true;
-        assert!(select(&items, "exe", &current).unwrap().is_none());
+        assert!(
+            select(&items, Package::App("exe"), &current)
+                .unwrap()
+                .is_none()
+        );
         items.push(release("ide-v0.10.0", "exe"));
         items.push(release("ide-v0.9.0", "exe"));
         assert_eq!(
-            select(&items, "exe", &current).unwrap().unwrap().version,
+            select(&items, Package::App("exe"), &current)
+                .unwrap()
+                .unwrap()
+                .version,
             "0.10.0"
         );
     }
@@ -297,7 +354,7 @@ mod tests {
     #[test]
     fn require_exact_size_and_github_digest() {
         let mut item = release("ide-v1.0.0", "zip");
-        let pick = |r| select(&[r], "zip", &Version::new(0, 0, 0));
+        let pick = |r| select(&[r], Package::App("zip"), &Version::new(0, 0, 0));
         item.assets[0].digest = None;
         assert!(pick(item).is_err());
         let update = pick(release("ide-v1.0.0", "zip")).unwrap().unwrap();

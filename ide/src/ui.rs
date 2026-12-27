@@ -12,6 +12,8 @@ pub const ORANGE: u32 = 0xffaa71;
 pub const RED: u32 = 0xff8482;
 pub const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
+} else if cfg!(target_os = "linux") {
+    "DejaVu Sans Mono"
 } else {
     "Menlo"
 };
@@ -627,15 +629,23 @@ impl Render for Ide {
                     .text_color(rgb(GREEN))
                     .child(self.status.clone()),
             )
+            .when(self.pacman_command.is_some(), |b| {
+                b.child(
+                    button("pacman-command", "Copy pacman command", cx, |s, _, cx| {
+                        if let Some(command) = &s.pacman_command {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                            s.status =
+                                "Copied. Review the command in your terminal before running it."
+                                    .into();
+                        }
+                    })
+                    .text_color(rgb(ORANGE)),
+                )
+            })
             .when_some(self.update.as_ref(), |b, u| {
                 b.child(
-                    button(
-                        "install",
-                        format!("Install {}", u.version),
-                        cx,
-                        |s, _, cx| s.install_update(cx),
-                    )
-                    .text_color(rgb(ORANGE)),
+                    button("install", u.label(), cx, |s, _, cx| s.install_update(cx))
+                        .text_color(rgb(ORANGE)),
                 )
             })
             .child(
