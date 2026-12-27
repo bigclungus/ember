@@ -33,8 +33,8 @@ import { instance } from './toolchain.js';
 import { stepDestination, formatWord, lookupAddress, type StepMode } from './debugger.js';
 import { Libraries, libraryName } from './github.js';
 import { activateBoard, board, boardPath, boardText, legacyBoardPath, parseBoard, type Board } from './board.js';
+import { expandDevices } from './device-files.js';
 import {hardware} from './hardware.js';
-import {silence,mountBoard} from './peripherals.js';
 import { loadImage, instructionStatus } from './runtime.js';
 import { frameInspector } from './ide-frames.js';
 import type { Tree } from './language.js';
@@ -220,7 +220,7 @@ function modelFor(path: string, text: string) {
   paintPoints(path);
   return model;
 }
-function writeBrowserWorkspace(hardware: string | undefined, generated?: { path: string; text: string }) {
+function writeBrowserWorkspace(hardware: string | undefined, generated?: Map<string,string>) {
   if (storageBlocked) throw Error('Browser storage unavailable. Download edits to keep them.');
   const project: Project = {
     version: 2,
@@ -230,7 +230,7 @@ function writeBrowserWorkspace(hardware: string | undefined, generated?: { path:
     tabs: tabs.filter(writable),
     breakpoints: [...bp].filter(([p]) => writable(p)),
   };
-  if (generated) project.files.push([generated.path, generated.text]);
+  if (generated) project.files.push(...generated);
   if (hardware !== undefined) project.files.push([boardPath, hardware]);
   localStorage.setItem(storageKey, JSON.stringify(project));
 }
@@ -534,8 +534,9 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   // Validate before replacing any open documents or the running board.
   const config = projectBoard(project, dir || storageBlocked ? undefined : localStorage);
   invalidate();
+  const created = config.board ? expandDevices(config.board, project.files.map(([path]) => path)) : new Map<string,string>();
   activateBoard(config.board);
-  boardFile = config.text;
+  boardFile = created.size ? boardText(config.board!) : config.text;
   resetBoardTab();
   endEditing();
   endMenu();
@@ -568,6 +569,11 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
     modelFor(path, text);
     if (dir) originals.set(path, text);
   }
+  for (const [path, text] of created) {
+    modelFor(path, text);
+    if (dir) dirty.add(path);
+  }
+  if (dir && created.size) dirty.add(boardPath);
   // Pick the first user file before installing virtual library models.
   const first = files.keys().next().value;
   entry =
@@ -578,8 +584,8 @@ function workspace(project: Project, dir?: FileSystemDirectoryHandle) {
   $('browser').hidden = !dir;
   $('recover').hidden = !!dir || storageBlocked || !playgroundFiles(localStorage).files.size;
   $('rename').hidden = $('delete').hidden = !!dir;
-  if (first) show(files.has(project.active) && writable(project.active) ? project.active : entry || first);
-  else if (boardFile !== undefined) show(boardPath);
+  if (boardFile !== undefined && !entry && ![...files.keys()].some(p => writable(p) && isAsm(p)) && !project.active) show(boardPath);
+  else if (first) show(files.has(project.active) && writable(project.active) ? project.active : entry || first);
   else {
     closeDrawers();
     drawFiles();
@@ -769,7 +775,8 @@ function add(path: string, text: string) {
 }
 on('new', () => {
   const path = newPath('New file', hasProjectFiles() ? 'module.mbr' : 'main.mbr');
-  if (path) add(path, path.endsWith('/ember.toml') ? manifestTemplate : '');
+  if (path) add(path, path.endsWith('/ember.toml') ? manifestTemplate :
+    path.endsWith('/ember.lock') ? writeLock(new Map()) : '');
 });
 on('copyasm', () => {
   const path = newPath('Editable assembly copy', 'program.asm');
@@ -840,7 +847,12 @@ input('upload').onchange = async () => {
           continue;
         }
         const next = parseBoard(text);
+        const sources = expandDevices(next, [...files.keys(), ...imported.map(([p]) => p)]);
         invalidate();
+        for (const [file, code] of sources) {
+          modelFor(file, code);
+          if (folder) dirty.add(file);
+        }
         activateBoard(next);
         boardFile = boardText(next);
         if (folder) dirty.add(boardPath);
@@ -1676,7 +1688,6 @@ function stop() {
   simulation?.close();
   simulation=undefined;
   cpu=localCpu;
-  silence();
   tick++;
   session = undefined;
   running = finished = false;
@@ -1777,7 +1788,9 @@ function start(run: boolean, reset = false) {
     if (range) for (let pc = range.start; pc <= range.end; pc += 4) asmLines.set(pc, line + 1);
   });
   $('devices').classList.toggle('hw-widgets',!!board);
-  refreshDevices = board ? mountBoard($('devices'),cpu,board,refresh,()=>running) : [];
+  $('devices').replaceChildren();
+  if (board && !board.nodes?.length) $('devices').textContent = 'Empty board. Add devices in Hardware.';
+  refreshDevices = simulation ? [() => simulation?.refreshControls(running)] : [];
   updateStops();
   closeDrawers();
   closeChat();
@@ -1798,12 +1811,14 @@ function start(run: boolean, reset = false) {
 }
 async function saveBoard(next: Board, demo: boolean, generated?: { path: string; text: string }) {
   if (saving || savingBoard) throw Error('Wait for the current save to finish.');
+  const created = expandDevices(next, files.keys());
+  if (generated) created.set(generated.path, generated.text);
   const text = boardText(next);
   const dir = folder;
   savingBoard = true;
   try {
     if (!dir) {
-      writeBrowserWorkspace(text, generated);
+      writeBrowserWorkspace(text, created);
       storeFailed = false;
     } else if (demo) {
       // Running an example must never overwrite the user's files.
@@ -1815,7 +1830,8 @@ async function saveBoard(next: Board, demo: boolean, generated?: { path: string;
       if (edits.length && !confirm('Save these peripherals with board.toml?\n\n' + edits.join('\n')))
         throw Error('Save cancelled. Your edits are still open.');
       // Check for a board conflict before writing dependencies. Save the manifest last.
-      if (edits.length || generated) await checkLocal(dir, 'board.toml', originals.get(boardPath));
+      if (edits.length || created.size) await checkLocal(dir, 'board.toml', originals.get(boardPath));
+      for (const path of created.keys()) await checkLocal(dir, path.slice(1), originals.get(path));
       for (const path of edits) {
         const model = files.get(path)!;
         const source = content(model);
@@ -1823,14 +1839,18 @@ async function saveBoard(next: Board, demo: boolean, generated?: { path: string;
         originals.set(path, source);
         if (content(model) === source) dirty.delete(path);
       }
-      if (generated) {
-        await saveLocal(dir, generated.path, originals.get(generated.path), generated.text);
-        originals.set(generated.path, generated.text);
+      for (const [path, code] of created) {
+        await saveLocal(dir, path, originals.get(path), code);
+        originals.set(path, code);
       }
       await saveLocal(dir, boardPath, originals.get(boardPath), text);
       originals.set(boardPath, text);
       legacyDiskBoard = false;
       dirty.delete(boardPath);
+    }
+    for (const [path, code] of created) {
+      modelFor(path, code);
+      if (dir && demo) dirty.add(path);
     }
     activateBoard(next);
     boardFile = text;
@@ -1858,7 +1878,7 @@ const hardwareTab = hardware(
   (path, text, program) => {
     entry = availablePath(files, '/counter.mbr');
     add(entry, program);
-    add(path, text);
+    show(path);
   },
   path => files.get(path)?.getValue(),
   {

@@ -10,5 +10,5 @@
     "rootDir": ".",
     "outDir": "build"
   },
-  "include": ["web/*.ts", "deploy/*.mts"]
+  "include": ["web/*.ts", "web/templates/*.ts", "deploy/*.mts"]
 }

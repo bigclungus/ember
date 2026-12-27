@@ -1,7 +1,7 @@
 import { cpuModule } from './toolchain.js';
 import { cpuExports, type Cpu } from './cpu.js';
 import { loadImage } from './runtime.js';
-import { size, type Board } from './board.js';
+import type { Board } from './board.js';
 import { Machine } from './machine.js';
 import { definitions, driver } from './sdk-loader.js';
 import type { Program } from './assembler.js';
@@ -15,13 +15,14 @@ type Command =
   | Run
   | { type: 'stops'; stops: number[] }
   | { type: 'pause' | 'frame' }
-  | { type: 'input'; index?: number; base: number; value: number };
+  | { type: 'input'; index: number; value: number };
 export type Frame = {
   registers: number[];
   changes: number[];
   cycles: number;
   instructions: number;
   devices: Record<string, number>[];
+  descriptions: string[];
   banks: Uint32Array[];
   reason?: string;
   code?: number;
@@ -50,11 +51,12 @@ function drain() {
 }
 function frame(reason?: string, code?: number) {
   drain();
-  const { board } = config;
-  for (const p of board.parts)
-    for (let a = p.base; a < p.base + size(p); a += 4) changes.set(a, cpu.memory_read(a));
   const devices = sim.devices.map((d) => {
     const regs = d.peek();
+    if (d.buffer && d.spec.buffer) {
+      const start = d.config.base + d.spec.buffer.offset;
+      d.buffer.forEach((word, i) => changes.set(start + 4 * i, word));
+    }
     for (const [key, r] of Object.entries(d.spec.registers)) changes.set(d.config.base + r.offset, regs[key]);
     return regs;
   });
@@ -76,6 +78,7 @@ function frame(reason?: string, code?: number) {
   const result: Frame = {
     registers,
     devices,
+    descriptions: sim.devices.map((d,i) => d.spec.status?.(devices[i]) ?? ''),
     banks,
     reason,
     code,
@@ -102,7 +105,6 @@ function pause(reason: string, code?: number) {
 function batch() {
   if (!run) return;
   try {
-    cpu.board_clock(Math.floor(Date.now() / 1000));
     const end = performance.now() + 8;
     const hz = config.board.hz;
     const target = run.mode
@@ -143,6 +145,7 @@ function batch() {
   }
 }
 async function init(data: Init) {
+  if (data.board.parts.length) throw Error('Convert legacy devices to workspace sources before running.');
   config = data;
   const specs = await definitions(data.board, data.sources);
   cpu = cpuExports(
@@ -154,7 +157,7 @@ async function init(data: Init) {
   );
   loadImage(cpu, data.program, undefined, data.board);
   sim = new Machine(cpu, data.board, specs);
-  const meta = specs.map((d) => ({ name: d.name, canvas: d.canvas, registers: d.registers }));
+  const meta = specs.map((d) => ({ name: d.name, canvas: d.canvas, registers: d.registers, controls: d.controls }));
   self.postMessage({ meta, driver: driver(data.board, specs) });
   if (specs.some((d) => d.render)) {
     renderer = new Worker(new URL('./board-render.js', import.meta.url), { type: 'module' });
@@ -190,8 +193,7 @@ function handle(data: Exclude<Command, Init>) {
   } else if (data.type === 'stops') stops = new Set(data.stops);
   else if (data.type === 'pause' && run) pause('Paused');
   else if (data.type === 'input') {
-    if (data.index !== undefined) sim.input(data.index, data.value);
-    else cpu.board_input(data.base, data.value);
+    sim.input(data.index, data.value);
     if (!run) frame();
   } else if (data.type === 'frame' && run) frame();
 }

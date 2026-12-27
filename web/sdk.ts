@@ -10,6 +10,13 @@ export const rw32 = reg('rw'),
 export const ramPort = (width: 16 | 32 = 32, bytes = 4) => ({ width, bytes });
 export const clock = (hz: number) => ({ hz });
 export const irqLine = () => ({ level: true as const });
+// Numeric parameters from this instance's [nodes.settings] table in board.toml.
+export const settings: Readonly<Record<string, number>> = {};
+export type Controls = {
+  keyboard?: boolean;
+  switches?: { pins: string; direction: string };
+  tone?: { frequency: string; enabled: string; wave: OscillatorType };
+};
 type Registers = Record<string, Register>;
 type Ports = Record<string, ReturnType<typeof ramPort>>;
 type Clocks = Record<string, ReturnType<typeof clock>>;
@@ -26,6 +33,7 @@ export interface Snapshot<S, R, P> {
   readonly regs: Readonly<Values<R>>;
   readonly memory: { readonly [K in keyof P]: Readonly<Uint32Array> };
   readonly cycles: number;
+  readonly buffer?: Readonly<Uint32Array>;
 }
 export interface Peripheral<S extends object, R extends Registers, P extends Ports, C extends Clocks> {
   name: string;
@@ -47,6 +55,10 @@ export interface Peripheral<S extends object, R extends Registers, P extends Por
     write?: { name: keyof R; value: number };
     input?: number;
   }): void;
+  // Optional aligned, CPU-visible word array. Its contents are included in render snapshots.
+  buffer?: { offset: number; words: number };
+  controls?: Controls;
+  status?(regs: Readonly<Values<R>>): string;
   canvas?: { width: number; height: number };
   render?(ctx: OffscreenCanvasRenderingContext2D, snapshot: Snapshot<S, R, P>): void;
 }

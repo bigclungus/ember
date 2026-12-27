@@ -3,7 +3,7 @@ import { location, stopReason, type Build } from './compiler.js';
 import { displayWord, type Ty } from './types.js';
 import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
 import type { Program } from './assembler.js';
-import {board,kinds,checkLayout} from './board.js';
+import {board,checkLayout} from './board.js';
 export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConfig = board) {
   const board = boardConfig;
   const { words } = assembled;
@@ -15,9 +15,6 @@ export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConf
   }
   if(board){
     if(!cpu.board_init(board.base,board.hz,Math.floor(Date.now()/1000)))throw Error('Cannot reserve board I/O.');
-    for(const p of board.parts){
-      if(!cpu.board_attach(kinds.indexOf(p.kind)+1,p.base,p.irq,p.x,p.y))throw Error('Cannot connect '+p.kind);
-    }
   }
   if (build?.analysis) {
     const symbols = new Map(assembled.symbols);

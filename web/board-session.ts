@@ -4,10 +4,11 @@ import type { Frame } from './board-worker.js';
 import type { Cpu } from './cpu.js';
 import type { Program } from './assembler.js';
 import type { Build } from './compiler.js';
-import type { Register } from './sdk.js';
+import { keyboard } from './keyboard.js';
+import type { Controls, Register } from './sdk.js';
 import type { StepMode } from './debugger.js';
 
-type Meta = { name: string; canvas?: { width: number; height: number }; registers: Record<string, Register> };
+type Meta = { name: string; controls?: Controls; canvas?: { width: number; height: number }; registers: Record<string, Register> };
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -41,7 +42,6 @@ export class BoardSession {
   ) {
     const sources = new Map<string, string>();
     for (const node of board.nodes ?? []) {
-      if (node.source === 'Text720') continue;
       const code = source(node.source);
       if (code === undefined) throw Error('Missing peripheral ' + node.source);
       sources.set(node.source, code);
@@ -74,8 +74,6 @@ export class BoardSession {
     const access: Partial<Cpu> = {
       memory_read: (a) => (a % 4 ? 0 : ram[a / 4] | 0),
       memory_byte: (a) => bytes[a] ?? 0,
-      board_input: (base, value) => this.send({ type: 'input', base, value }),
-      board_clock: () => {},
     };
     registers.forEach((key, i) => (access[key] = () => this.latest?.registers[i] ?? base[key]()));
     this.cpu = { ...base, ...access };
@@ -136,7 +134,7 @@ export class BoardSession {
       };
       head.append(download);
     }
-    meta.forEach(({ name, canvas, registers }, index) => {
+    meta.forEach(({ name, canvas, registers, controls }, index) => {
       const node = board.nodes![index],
         card = el('section', '', 'hw-widget');
       const title = el('div', '', 'hw-title');
@@ -145,6 +143,75 @@ export class BoardSession {
         el('span', hex(node.base) + (node.irq < 256 ? ' · IRQ ' + node.irq : '')),
       );
       card.append(title);
+      const send = (value: number) => this.send({ type: 'input', index, value });
+      if (controls?.keyboard) keyboard(card, send);
+      const switches = controls?.switches;
+      if (switches) {
+        let inputs = 0;
+        const grid = el('div', '', 'hw-pins');
+        const pins = Array.from({ length: 32 }, (_, bit) => {
+          const pin = el('button', String(bit));
+          pin.onclick = () => send(inputs ^= 1 << bit);
+          grid.append(pin);
+          return pin;
+        });
+        let last = '';
+        this.viewers.push(f => {
+          const regs = f.devices[index];
+          const value = regs[switches.pins], dir = regs[switches.direction];
+          if (last === value + ':' + dir) return;
+          last = value + ':' + dir;
+          pins.forEach((pin, i) => {
+            pin.disabled = !!(dir & (1 << i));
+            pin.setAttribute('aria-pressed', String(!!(value & (1 << i))));
+            pin.title = 'Pin ' + i + (pin.disabled ? ' · output' : ' · toggle input');
+          });
+        });
+        card.append(grid);
+      }
+      const tone = controls?.tone;
+      if (tone) {
+        let enabled = false;
+        const toggle = el('button', 'Enable audio');
+        let voice: OscillatorNode | undefined;
+        const update = (playing: boolean) => {
+          const regs = this.latest?.devices[index];
+          const hz = regs?.[tone.frequency] ?? 0;
+          if (!this.audio || !playing || !enabled || !regs?.[tone.enabled] || hz < 20 || hz > 20000) {
+            voice?.stop();
+            voice?.disconnect();
+            voice = undefined;
+            return;
+          }
+          if (!voice) {
+            voice = this.audio.createOscillator();
+            voice.type = tone.wave;
+            const gain = this.audio.createGain();
+            gain.gain.value = 0.035;
+            voice.connect(gain).connect(this.audio.destination);
+            voice.start();
+          }
+          voice.frequency.value = hz;
+        };
+        toggle.onclick = async () => {
+          try {
+            this.audio ??= new AudioContext();
+            await this.audio.resume();
+            enabled = !enabled;
+            toggle.textContent = enabled ? 'Mute' : 'Enable audio';
+            update(!!this.timer);
+          } catch { toggle.textContent = 'Audio unavailable'; }
+        };
+        this.outputs.push(update);
+        card.append(toggle);
+      }
+      const description = el('div', '', 'hw-info');
+      this.viewers.push(f => {
+        const text = f.descriptions[index];
+        if (description.textContent !== text) description.textContent = text;
+        description.hidden = !text;
+      });
+      card.append(description);
       if (canvas) {
         const screen = el('div', '', 'hw-screen'),
           view = el('canvas');
@@ -226,6 +293,11 @@ export class BoardSession {
       root.append(viewer);
     });
   }
+  private audio?: AudioContext;
+  private outputs: ((playing: boolean) => void)[] = [];
+  refreshControls(playing: boolean) {
+    for (const update of this.outputs) update(playing);
+  }
   resume(stops: Set<number>, first: boolean, mode?: StepMode | 'instruction') {
     this.send({ type: 'run', stops: [...stops], mode, first });
     clearInterval(this.timer);
@@ -239,6 +311,8 @@ export class BoardSession {
   paused() {
     this.pending = false;
     clearInterval(this.timer);
+    this.timer = 0;
+    this.refreshControls(false);
   }
   pause() {
     this.send({ type: 'pause' });
@@ -248,6 +322,7 @@ export class BoardSession {
   }
   close() {
     this.paused();
+    void this.audio?.close();
     this.overlay?.close();
     this.worker.terminate();
   }

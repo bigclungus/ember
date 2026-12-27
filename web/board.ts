@@ -12,6 +12,8 @@ export interface Part {
 }
 export interface Connection {
   source: string;
+  label?: string;
+  settings?: Record<string,number>;
   base: number;
   bytes: number;
   irq: number;
@@ -151,6 +153,9 @@ export function validate(b: Board) {
       Object.values(n.ports).some((v) => !names.has(v))
     )
       throw Error('Check peripheral paths and connect ports to existing banks.');
+    if (n.label !== undefined && typeof n.label !== 'string') throw Error('Invalid peripheral label.');
+    if (n.settings !== undefined && (!n.settings || Array.isArray(n.settings) || typeof n.settings !== 'object' ||
+      Object.values(n.settings).some(value => !Number.isSafeInteger(value)))) throw Error('Use integer peripheral parameters.');
     if (!between(n.irq, 0, 256) || lines.has(n.irq)) throw Error('Check SDK interrupt wiring.');
     if (n.irq < 256) lines.add(n.irq);
     if (n.source === 'Text720') {

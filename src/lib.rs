@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+#[cfg_attr(target_arch = "wasm32", path = "external_board.rs")]
 mod board;
 pub use board::Board;
 mod instructions;

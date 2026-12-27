@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Bus, Master } from './bus.js';
 import { Machine } from './machine.js';
+import { expandDevices } from './device-files.js';
 import { textBoard, demo720 } from './text720.js';
 import { definitions, driver, counterSource, declaredPorts, counterDemo } from './sdk-loader.js';
 import { assemble, type Program } from './assembler.js';
@@ -35,7 +36,7 @@ test('720p packed cells, flip at blank, IRQ service, acknowledgement and indepen
   const built = compile(demo720());
   selectBoard();
   assert.ok(built.program, built.error?.message);
-  const sim = machine(b, built.program, await definitions(b, new Map()));
+  const sim = machine(b, built.program, await definitions(b, expandDevices(b, [])));
   const d = sim.devices[0];
   advance(sim, 431999);
   assert.equal(d.peek().status, 2);
@@ -57,7 +58,7 @@ test('720p packed cells, flip at blank, IRQ service, acknowledgement and indepen
 
 test('SDK bindings use the existing ABI, honor access permissions and access MMIO', async () => {
   const b = textBoard(),
-    specs = await definitions(b, new Map());
+    specs = await definitions(b, expandDevices(b, []));
   const source = driver(b, specs);
   assert.doesNotMatch(source, /write_status/);
   const build = compile(
@@ -243,4 +244,50 @@ irq:
   assert.equal(sim.devices[0].irq, false);
   assert.equal(sim.cpu.register_a(), 1);
   assert.equal(sim.tick(), 12);
+});
+
+test('workspace devices execute the selected file, independent of its label and filename', async () => {
+  const { starter, boardText, parseBoard } = await import('./board.js');
+  const b = starter();
+  const files = expandDevices(b, ['/Keyboard.ts', '/keyboard-2.ts']);
+  assert.deepEqual(b.parts, []);
+  assert.equal(files.size, 6);
+  assert.equal(b.nodes![0].source, '/keyboard-3.ts');
+  assert.equal(expandDevices(b, files.keys()).size, 0);
+  assert.deepEqual(parseBoard(boardText(b)), b);
+  const gpio = b.nodes!.find(n => n.source === '/gpio.ts')!;
+  const original = files.get(gpio.source)!;
+  files.delete(gpio.source);
+  await assert.rejects(definitions(b, files), /Missing workspace peripheral/);
+  gpio.source = '/edited.ts';
+  gpio.label = 'some other device';
+  files.set(gpio.source, original.replace('rw32(4)', 'rw32(4, 99)'));
+  const specs = await definitions(b, files);
+  const sim = machine(b, assemble('mov a, [0xe2004]'), specs);
+  assert.equal(sim.tick(), 1);
+  assert.equal(sim.cpu.register_a(), 99);
+  assert.equal(specs.length, 6);
+  assert.equal(specs[4].controls?.tone?.frequency, 'frequency');
+  assert.equal(sim.devices[4].peek().frequency, 440);
+  assert.ok(sim.devices[5].peek().low > 0);
+  assert.ok(!('board_attach' in sim.cpu));
+});
+
+test('display buffer bounds, readback and independent render snapshots', async () => {
+  const { starter } = await import('./board.js');
+  const board = starter();
+  const files = expandDevices(board, []);
+  const specs = await definitions(board, files);
+  const sim = machine(board, assemble('mov a, 65\nmov [0xe1010], a\nmov b, [0xe1010]'), specs);
+  advance(sim, 3);
+  assert.equal(sim.cpu.register_b(), 65);
+  const display = sim.devices[1];
+  const snap = display.snapshot(3);
+  assert.equal(snap.buffer?.[0], 65);
+  display.transfer(16, true, 66);
+  assert.equal(snap.buffer?.[0], 65);
+  assert.equal(display.transfer(16, false, 0), 66);
+  assert.equal(display.transfer(display.config.bytes, false, 0), -1);
+  board.nodes![1].bytes -= 4;
+  assert.throws(() => machine(board, assemble('halt'), specs), /buffer exceeds/);
 });

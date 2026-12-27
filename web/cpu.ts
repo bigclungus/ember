@@ -31,15 +31,12 @@ export interface Cpu {
   memory_byte(address: number): number;
   memory_read(address: number): number;
   board_init(start:number,hz:number,epoch:number): number;
-  board_attach(kind:number,base:number,irq:number,x:number,y:number): number;
-  board_input(base:number,value:number): void;
-  board_clock(seconds:number): void;
 }
 
 const arities: { [K in keyof Cpu]: Parameters<Cpu[K]>['length'] } = {
   encode: 4, valid_instruction: 1, reset: 0, configure: 2, enable_stack: 0, append: 1, step: 0, retired:0, parked:0, board_lines:2, dma_write:2, board_share:2, call_depth: 0,
   register_cause: 0, register_s: 0, register_a: 0, register_b: 0, register_c: 0, register_d: 0, register_e: 0, register_f: 0, register_sp: 0, pc: 0,
-  board_init:3, board_attach:5, board_input:2, board_clock:1,
+  board_init:3,
   take_write: 0, memory_byte: 1, memory_read: 1,
 };
 

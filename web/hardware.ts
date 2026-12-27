@@ -21,6 +21,7 @@ import {
 import { registerReference } from './register-reference.js';
 import { textBoard, demo720 } from './text720.js';
 import { availablePath } from './ide-files.js';
+import { templates } from './template-sources.js';
 import { counterSource, counterDemo, declaredPorts } from './sdk-loader.js';
 const count = (b: Board) => b.parts.length + (b.nodes?.length ?? 0);
 const asmExample = `jmp start
@@ -82,7 +83,7 @@ function button(title: string, action: () => void, cls = '') {
 type Device = Part | Connection;
 type Item = Device | Bank;
 type Page = 'overview' | 'settings' | 'add' | 'examples' | 'files' | Item;
-const deviceName = (d: Device) => ('kind' in d ? d.kind : d.source);
+const deviceName = (d: Device) => ('kind' in d ? d.kind : d.label ?? d.source);
 const name = (i: Item) => ('name' in i ? i.name : deviceName(i));
 const icon = (id: string) => el('i', '', 'codicon codicon-' + id);
 const glyph = (i: Item) =>
@@ -209,9 +210,11 @@ export function hardware(
     const apply = button(host?.local() ? 'Save board' : 'Apply', () => commit(), 'accent');
     if (host) apply.title = 'Save board.toml to this workspace (Ctrl+S)';
     let saving = false;
+    // Port discovery revalidates the same draft asynchronously after a save.
+    let saveFailure: { draft: string; reason: string } | undefined;
     function check() {
       status.classList.remove('invalid');
-      status.textContent = '';
+      if (status.textContent !== 'Saved board.toml' || snapshot() !== baseline) status.textContent = '';
       apply.disabled = false;
       host?.changed(snapshot() !== baseline, count(draft));
       try {
@@ -221,6 +224,16 @@ export function hardware(
         }
         validate(draft);
         for (const n of nodes()) {
+          const code = source?.(n.source);
+          const settings = n.settings ?? {};
+          const range = (v: number, max: number) => Number.isInteger(v) && v >= 1 && v <= max;
+          if (code === templates.Display) {
+            const { columns = 40, rows = 12 } = settings;
+            if (!range(columns,160) || !range(rows,80)) throw Error('Use 1–160 columns and 1–80 rows.');
+            if (n.bytes < 16 + columns * rows * 4) throw Error('Increase the register space for the display cells.');
+          }
+          if (code === templates.Keyboard && !range(settings.capacity ?? 32,1024)) throw Error('Use 1–1,024 buffered events.');
+          if (code === templates.Timer && !range(settings.rate ?? 1000,10000000)) throw Error('Use 1–10,000,000 Hz.');
           if (n === pendingCounter && n.bytes < 12)
             throw Error('The counter needs 12 bytes for three registers.');
           if (n === pendingCounter && paths().includes(counter))
@@ -234,17 +247,22 @@ export function hardware(
               );
           }
         }
+        if (saveFailure?.draft === snapshot()) message(saveFailure.reason);
+        else saveFailure = undefined;
       } catch (e) {
         apply.disabled = true;
         message(e);
       }
     }
-    async function commit(demo?: { file: string; code: string }) {
+    async function commit(demo?: { file: string; code: string }, openSource = false) {
       if (saving) return;
+      saveFailure = undefined;
       try {
         check();
         if (apply.disabled) return;
+        const selected = devices().findIndex(d => d === page);
         const next = structuredClone(draft);
+        const converting = host && (draft.parts.length || nodes().some(n => n.source === 'Text720'));
         if (host) {
           saving = dialog.inert = list.inert = true;
           const generated = pendingCounter && nodes().includes(pendingCounter)
@@ -252,21 +270,29 @@ export function hardware(
           await host.save(next, !!demo, generated);
           if (!dialog.isConnected) return;
         } else selectBoard(next);
+        const counterBase = pendingCounter && nodes().includes(pendingCounter) ? pendingCounter.base : undefined;
+        pendingCounter = undefined;
+        if (converting) {
+          draft = structuredClone(next);
+          if (selected >= 0) page = nodes()[selected];
+          render();
+          discover();
+        }
         baseline = snapshot();
         badge();
         host?.changed(false, count(draft));
         if (dialog instanceof HTMLDialogElement) dialog.close();
-        if (pendingCounter && nodes().includes(pendingCounter)) {
-          const base = pendingCounter.base;
-          pendingCounter = undefined;
-          create?.(counter, counterSource, counterDemo(base));
+        if (counterBase !== undefined) {
+          create?.(counter, counterSource, counterDemo(counterBase));
           counter = availablePath(new Set(paths()), '/counter.ts');
           if (host) render();
         }
         onApply(demo?.code, demo?.file);
         if (host && !demo) status.textContent = 'Saved board.toml';
+        if (openSource && selected >= 0) host?.source(nodes()[selected].source);
       } catch (e) {
         message(e);
+        saveFailure = { draft: snapshot(), reason: status.textContent ?? '' };
       } finally {
         saving = dialog.inert = list.inert = false;
       }
@@ -296,6 +322,8 @@ export function hardware(
     };
     function save() {
       attempt(() => {
+        if (host && (draft.parts.length || pendingCounter || nodes().some(n => n.source === 'Text720')))
+          throw Error('Save the board first to create the TypeScript files.');
         const a = el('a');
         a.download = 'board.toml';
         a.href = URL.createObjectURL(
@@ -560,7 +588,8 @@ export function hardware(
       for (const path of paths()) choice(path, 'TypeScript peripheral', 'file-code', () => addNode(path));
       if (!paths().length)
         panel.append(el('p', 'Open a workspace .ts peripheral or create a counter in Examples.'));
-      section('Built in');
+      section('Device templates');
+      panel.append(el('p', 'Saving creates a separate editable .ts file for each new device.'));
       choice(
         'Text720',
         '80 × 45 text. Uses an available mapped bank or adds video RAM.',
@@ -1008,6 +1037,11 @@ export function hardware(
           return;
         }
       }
+      if (host && ('kind' in i || ('source' in i && i.source === 'Text720'))) {
+        const open = button('Save & open TypeScript', () => commit(undefined, true), 'hw-source');
+        open.prepend(icon('go-to-file'));
+        panel.append(open);
+      }
       if (host && 'source' in i && i !== pendingCounter && paths().includes(i.source)) {
         const open = button('Open ' + i.source, () => host.source(i.source), 'hw-source');
         open.prepend(icon('go-to-file'));
@@ -1069,6 +1103,27 @@ export function hardware(
           );
         }
         return;
+      }
+      if (i.settings) {
+        const values = i.settings;
+        const labels: Record<string, [string,string]> = {
+          capacity: ['Input queue', 'Maximum buffered key events.'],
+          columns: ['Columns', 'Characters per row. Each cell takes four bytes.'],
+          rows: ['Rows', 'Number of text rows.'],
+          rate: ['Timer rate', 'Ticks per virtual second, in Hz.'],
+        };
+        section('Parameters');
+        for (const [key, value] of Object.entries(values)) {
+          const [label, help] = Object.hasOwn(labels, key) ? labels[key] : [key, 'Passed to settings.' + key];
+          numeric(label, value, v => {
+            values[key] = v;
+            if (source?.(i.source) === templates.Display && (key === 'columns' || key === 'rows')) {
+              i.bytes = 16 + values.columns * values.rows * 4;
+              const bytes = panel.querySelector<HTMLInputElement>('input[aria-label="Register space"]');
+              if (bytes) bytes.value = String(i.bytes);
+            }
+          }, help);
+        }
       }
       section('Memory ports');
       panel.append(ports);

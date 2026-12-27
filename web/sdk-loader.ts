@@ -1,5 +1,4 @@
 import * as sdk from './sdk.js';
-import { text720 } from './text720.js';
 import type { DeviceSpec } from './sdk.js';
 import type { Board } from './board.js';
 
@@ -10,11 +9,7 @@ async function compiler(): Promise<typeof import('typescript')> {
 }
 export async function definitions(board: Board, sources: Map<string, string>) {
   const specs: DeviceSpec[] = [];
-  for (const { source } of board.nodes ?? []) {
-    if (source === 'Text720') {
-      specs.push(text720 as unknown as DeviceSpec);
-      continue;
-    }
+  for (const { source, settings } of board.nodes ?? []) {
     const code = sources.get(source);
     if (code === undefined) throw Error('Missing workspace peripheral ' + source);
     const ts = await compiler();
@@ -33,7 +28,7 @@ export async function definitions(board: Board, sources: Map<string, string>) {
     const exports: { default?: DeviceSpec } = {};
     new Function('exports', 'require', result.outputText)(exports, (name: string) => {
       if (!/^\.\/sdk(?:\.js)?$/.test(name)) throw Error('Import only from ./sdk');
-      return sdk;
+      return { ...sdk, settings: Object.freeze({ ...settings }) };
     });
     if (!exports.default) throw Error(source + ' needs export default definePeripheral({...})');
     specs.push(exports.default);

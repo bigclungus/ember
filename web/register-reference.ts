@@ -1,4 +1,6 @@
 import { hex, type Part, type Connection, type Bank } from './board.js';
+import { templates } from './template-sources.js';
+import { kinds, part } from './board.js';
 import { text720 } from './text720.js';
 import type { Register } from './sdk.js';
 import { declaredRegisters } from './sdk-loader.js';
@@ -305,7 +307,14 @@ export async function registerReference(
   host.classList.add('hw-reference');
   host.append(el('p', '32-bit words · Byte offsets from ' + address(d.base)));
   if ('kind' in d) return table(host, d.base, partRows(d));
-  if (d.source === 'Text720') {
+  const kind = kinds.find(k => source === templates[k]);
+  if (kind) {
+    const device = part(kind, d.base, d.irq);
+    device.x = d.settings?.capacity ?? d.settings?.columns ?? d.settings?.rate ?? device.x;
+    device.y = d.settings?.rows ?? device.y;
+    return table(host, d.base, partRows(device));
+  }
+  if (d.source === 'Text720' || source === templates.Text720) {
     table(host, d.base, textRows(), true);
     videoLayout(host, bank);
     return;

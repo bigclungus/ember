@@ -39,7 +39,6 @@ impl Session {
         if self.cpu.halted { return 12; }
         if self.cpu.pc & 3 != 0 { return 13; }
         if !self.cpu.parked && self.cpu.pc as usize >= self.length { return 0; }
-        if let Some(board) = &mut self.cpu.memory.board { board.tick(); }
         match self.cpu.service_interrupt_in(self.length as Word) {
             Ok(Some(entry)) => {
                 self.retired = entry.retired_wfi;
@@ -199,18 +198,6 @@ pub extern "C" fn board_init(start:u32,hz:u32,epoch:u32)->u32{
         s.cpu.memory.board=Some(b);
         1
     })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn board_attach(kind:u32,base:u32,irq:u32,x:u32,y:u32)->u32{
-    SESSION.with_borrow_mut(|s|u32::from(s.cpu.memory.board.as_mut().is_some_and(|b|b.attach(kind,base,irq,x,y))))
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn board_input(base:u32,value:u32){
-    SESSION.with_borrow_mut(|s|if let Some(b)=s.cpu.memory.board.as_mut(){b.input(base,value);})
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn board_clock(seconds:u32){
-    SESSION.with_borrow_mut(|s|if let Some(b)=s.cpu.memory.board.as_mut(){b.wall_clock(seconds as u64)})
 }
 #[cfg(test)]
 mod tests {

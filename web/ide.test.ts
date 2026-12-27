@@ -4,10 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { browserProject, storageKey, saveLocal, availablePath, playgroundFiles, readFolder, projectBoard } from './ide-files.js';
 import { compile } from './compiler.js';
 import { assemble } from './assembler.js';
-import { loadImage } from './runtime.js';
-import { cpuExports } from './cpu.js';
+import { starterCpu } from './test-machine.js';
 import { selectBoard, starter, boardPath, boardText, parseBoard, legacyBoardKey } from './board.js';
-import { instance } from './toolchain.js';
 
 function storage() {
   const map = new Map<string, string>();
@@ -19,13 +17,13 @@ function storage() {
   };
 }
 
-test('IDE starter runs factorial, GPIO and display on the starter board', t => {
+test('IDE starter runs factorial, GPIO and display on the starter board', async t => {
   Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{setItem(){}, removeItem(){}}});
   selectBoard(starter());
   t.after(() => { selectBoard(); Reflect.deleteProperty(globalThis, 'localStorage'); });
   const files = new Map(browserProject(storage()).files);
   const build = compile(files.get('/main.mbr')!);
-  const cpu = cpuExports(instance);
+  const cpu = await starterCpu();
   function run() {
     for (let n = 0; n < 5000; n++) {
       const code = cpu.step();
@@ -35,13 +33,13 @@ test('IDE starter runs factorial, GPIO and display on the starter board', t => {
     assert.fail('did not halt');
   }
   assert.ok(build.program, build.error?.message);
-  loadImage(cpu, build.program, build);
+  cpu.load(build.program, build);
   run();
   assert.equal(cpu.memory_read(0xe2008), 1);
   assert.equal(cpu.memory_read(0xe2004), 1);
   const message = 'Hello, Ember!';
   for (let i=0; i<message.length; i++) assert.equal(cpu.memory_read(0xe1010+4*i), message.charCodeAt(i));
-  loadImage(cpu, assemble(files.get('/sum.asm')!));
+  cpu.load(assemble(files.get('/sum.asm')!));
   run();
   assert.equal(cpu.memory_read(100), 15);
 });

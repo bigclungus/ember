@@ -6,6 +6,7 @@ import type { DeviceSpec, Snapshot } from './sdk.js';
 type Access = { name: string; value: number; write: boolean };
 export class PeripheralInstance {
   readonly ports: Record<string, Master> = Object.create(null);
+  readonly buffer?: Uint32Array;
   private readonly offsets = new Map<number, string>();
   private state: Record<string, unknown>;
   private regs: Record<string, number> = Object.create(null);
@@ -19,6 +20,12 @@ export class PeripheralInstance {
     banks: Map<string, Bus>,
   ) {
     this.state = spec.initial();
+    if (spec.buffer) {
+      const { offset, words } = spec.buffer;
+      if (!Number.isInteger(offset) || offset < 0 || offset % 4 || !Number.isInteger(words) ||
+          words <= 0 || offset + 4 * words > config.bytes) throw Error(spec.name + ' buffer exceeds its register space');
+      this.buffer = new Uint32Array(words);
+    }
     for (const [name, { offset, reset, access }] of Object.entries(spec.registers)) {
       if (
         !/^[a-zA-Z]\w*$/.test(name) ||
@@ -27,6 +34,7 @@ export class PeripheralInstance {
         offset < 0 ||
         offset >= config.bytes ||
         this.offsets.has(offset) ||
+        (spec.buffer && offset >= spec.buffer.offset && offset < spec.buffer.offset + 4 * spec.buffer.words) ||
         !['rw', 'ro', 'wo', 'w1c'].includes(access)
       )
         throw Error(spec.name + ' has an invalid or overlapping register ' + name);
@@ -52,6 +60,13 @@ export class PeripheralInstance {
     return { ...this.output };
   }
   transfer(offset: number, write: boolean, value: number) {
+    if (this.buffer && this.spec.buffer) {
+      const index = (offset - this.spec.buffer.offset) / 4;
+      if (Number.isInteger(index) && index >= 0 && index < this.buffer.length) {
+        if (write) this.buffer[index] = value;
+        return write ? 0 : this.buffer[index];
+      }
+    }
     const name = this.offsets.get(offset);
     if (!name) return -1;
     const access = this.spec.registers[name].access;
@@ -94,6 +109,7 @@ export class PeripheralInstance {
     return {
       cycles,
       state: structuredClone(this.state),
+      buffer: this.buffer?.slice(),
       regs: this.peek(),
       memory: Object.fromEntries(Object.entries(this.ports).map(([k, p]) => [k, p.bank.snapshot()])),
     };
