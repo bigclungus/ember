@@ -21,6 +21,9 @@ stage=$(mktemp -d)
 app="$stage/Ember.app"
 zip="out/Ember-$PLATFORM.zip"
 cleanup() {
+  if [[ -s "$stage/keychains" ]]; then
+    security list-keychains -d user -s "${previous[@]}" || true
+  fi
   if [[ -e "$stage/signing.keychain-db" ]]; then
     security delete-keychain "$stage/signing.keychain-db" || true
   fi
@@ -61,16 +64,40 @@ if [[ "$mode" == developer-id ]]; then
   keychain="$stage/signing.keychain-db"
   password=$(openssl rand -hex 32)
   printf '%s' "$APPLE_P12_BASE64" | base64 -D > "$stage/identity.p12"
+  # Keep the login keychain in the search list for the Apple intermediates.
+  previous=()
+  while IFS= read -r path; do
+    previous+=("$path")
+  done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//;s/"$//')
+  echo "Preparing temporary signing keychain"
   security create-keychain -p "$password" "$keychain"
+  if [[ ${#previous[@]} -gt 0 ]]; then
+    printf '%s\n' "${previous[@]}" > "$stage/keychains"
+    security list-keychains -d user -s "$keychain" "${previous[@]}"
+  else
+    security list-keychains -d user -s "$keychain"
+  fi
   security set-keychain-settings -lut 3600 "$keychain"
   security unlock-keychain -p "$password" "$keychain"
+  echo "Importing PKCS#12 signing identity"
   security import "$stage/identity.p12" -P "$APPLE_P12_PASSWORD" -k "$keychain" -T /usr/bin/codesign -f pkcs12 >/dev/null
   rm -f "$stage/identity.p12"
   unset APPLE_P12_BASE64 APPLE_P12_PASSWORD
-  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
   identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2; exit}')
-  : "${identity:?No valid Developer ID Application identity found}"
-  codesign --force --options runtime --timestamp --sign "$identity" --keychain "$keychain" "$app"
+  if [[ -z "$identity" ]]; then
+    if security find-identity -p codesigning "$keychain" | grep 'Developer ID Application:' >/dev/null; then
+      echo '::error::Developer ID identity is invalid. Check expiry and the Apple intermediate certificate.'
+    elif security find-certificate -c 'Developer ID Application:' "$keychain" >/dev/null 2>&1; then
+      echo '::error::Developer ID certificate has no matching private key. Export the identity from My Certificates.'
+    else
+      echo '::error::The archive does not contain a Developer ID Application certificate.'
+    fi
+    exit 1
+  fi
+  echo "Authorizing codesign for the imported private key"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain" >/dev/null
+  echo "Signing and timestamping Ember.app"
+  codesign --force --options runtime --timestamp --sign "$identity" "$app"
 else
   echo '::notice::Ad hoc macOS preview. Developer ID is reserved for trusted pushes.'
   codesign --force --sign - "$app"
