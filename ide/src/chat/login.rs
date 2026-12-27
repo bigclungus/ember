@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const RELAY: &str = "https://apps.clung.us/ember/relay";
 const ORIGIN: &str = "https://apps.clung.us/ember";
 const FINISH: &str = r#"<!doctype html><meta charset="utf-8"><title>Ember desktop</title>
 <p>Completing sign-in…</p>
@@ -69,10 +70,7 @@ impl Login {
                         if job.cancelled.load(Ordering::Relaxed) {
                             return Ok(());
                         }
-                        let relay = Relay::new(
-                            &format!("{ORIGIN}/relay"),
-                            format!("{}.{code}", self.verifier),
-                        )?;
+                        let relay = Relay::new(RELAY, format!("{}.{code}", self.verifier))?;
                         let _ = job
                             .tx
                             .send(Reply::Progress("Loading Pocket ID models…".into()));

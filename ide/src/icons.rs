@@ -34,6 +34,7 @@ icons!(
     "arrow-right",
     "arrow-small-right",
     "arrow-swap",
+    "arrow-up",
     "beaker",
     "book",
     "broadcast",

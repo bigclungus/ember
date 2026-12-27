@@ -148,7 +148,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Peripheral SDK", Open(SDK.into())),
         ("Live devices", Panel(super::Panel::Devices)),
         ("Share workspace", Panel(super::Panel::Share)),
-        ("Ask RelayPool", Chat),
+        ("Toggle chat", Chat),
         ("Toggle Explorer", ToggleExplorer),
         ("Toggle CPU inspector", ToggleInspector),
         ("Manual", Help),
@@ -284,6 +284,13 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
+        self.focus_editor(w, cx);
+    }
+    pub(crate) fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.chat_open = false;
+        self.focus_editor(w, cx);
+    }
+    fn focus_editor(&self, w: &mut Window, cx: &mut Cx) {
         if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx);
         } else {
@@ -698,7 +705,9 @@ impl Ide {
                 self.ask(Prompt::Value, &v, w, cx);
             }
             Action::Debug => {
-                self.inspector = true;
+                if !self.chat_open {
+                    self.inspector = true;
+                }
                 self.invalidate(w, cx);
                 self.build(Some(Step::Pause), cx);
             }
@@ -717,7 +726,9 @@ impl Ide {
                 } else {
                     self.engine.send(Command::Step(mode));
                 }
-                self.inspector = true;
+                if !self.chat_open {
+                    self.inspector = true;
+                }
             }
             Action::Pause => {
                 if self.frame.is_some() {
@@ -792,8 +803,13 @@ impl Ide {
             }
             Action::Panel(p) => self.panel = if self.panel == p { Panel::Hidden } else { p },
             Action::ToggleExplorer => self.explorer = !self.explorer,
+            Action::ToggleInspector if self.chat_open => {
+                self.close_chat(w, cx);
+                self.inspector = true;
+            }
             Action::ToggleInspector => self.inspector = !self.inspector,
             Action::CheckUpdate => self.check_update(true, cx),
+            Action::Chat if self.chat_open => self.close_chat(w, cx),
             Action::Chat => self.start_chat(w, cx),
             Action::Help => self.open(MANUAL, None, w, cx),
             Action::Quit => {

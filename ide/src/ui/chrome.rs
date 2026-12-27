@@ -82,7 +82,7 @@ impl Ide {
             .child(layout(
                 "layout-sidebar-right",
                 "Toggle CPU inspector",
-                self.inspector,
+                self.inspector && !self.chat_open,
                 Action::ToggleInspector,
                 cx,
             ));
@@ -250,13 +250,13 @@ impl Ide {
             (
                 "chat",
                 "comment-discussion",
-                "Chat",
-                self.panel == Panel::Chat,
-                if self.panel == Panel::Chat {
-                    Action::Panel(Panel::Chat)
+                if cfg!(target_os = "macos") {
+                    "Chat  ·  ⌘ I"
                 } else {
-                    Action::Chat
+                    "Chat  ·  Ctrl I"
                 },
+                self.chat_open,
+                Action::Chat,
             ),
             (
                 "help",

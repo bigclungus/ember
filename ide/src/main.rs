@@ -75,7 +75,6 @@ enum Panel {
     Board,
     Build,
     Share,
-    Chat,
     Hidden,
 }
 struct Ide {
@@ -103,6 +102,7 @@ struct Ide {
     hardware_ui: devices::HardwareUi,
     explorer: bool,
     inspector: bool,
+    chat_open: bool,
     expanded: BTreeMap<String, usize>,
     collapsed: BTreeSet<String>,
     call: usize,
@@ -139,6 +139,7 @@ struct Ide {
     dragging: Option<ui::Divider>,
     explorer_width: f32,
     cpu_width: f32,
+    chat_width: f32,
     panel_height: Option<f32>,
 }
 type Cx<'a> = Context<'a, Ide>;
@@ -199,6 +200,7 @@ impl Ide {
             hardware_ui: Default::default(),
             explorer: true,
             inspector: true,
+            chat_open: false,
             expanded: BTreeMap::new(),
             collapsed: BTreeSet::from(["std:/".to_owned()]),
             call: 0,
@@ -235,6 +237,7 @@ impl Ide {
             dragging: None,
             explorer_width: 216.,
             cpu_width: 266.,
+            chat_width: 370.,
             panel_height: None,
         };
         s.initialize(w, cx);
@@ -311,6 +314,7 @@ impl Ide {
         self.peers.clear();
         self.share_status.clear();
         self.chat = chat::Chat::new(w, cx);
+        self.chat_open = false;
         self.logs.clear();
         self.expanded.clear();
         self.file_tree = Default::default();
@@ -672,7 +676,7 @@ impl Ide {
                     if let Some(loc) = &frame.location
                         && self.keyboard.is_none()
                         && self.prompt.is_none()
-                        && self.panel != Panel::Chat
+                        && !self.chat_open
                     {
                         self.open(&loc.path, Some(loc), w, cx);
                     }
@@ -734,7 +738,7 @@ impl Ide {
             }
         }
         self.poll_share(w, cx);
-        if self.chat.poll() {
+        if self.chat.poll(w, cx) {
             cx.notify();
         }
         if let Some(ed) = self.current() {
@@ -942,7 +946,6 @@ fn editing_and_navigation(cx: &mut gpui::TestAppContext) {
     for panel in [
         Panel::Output,
         Panel::Problems,
-        Panel::Chat,
         Panel::Share,
         Panel::Stack,
         Panel::Memory,

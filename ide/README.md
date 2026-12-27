@@ -60,7 +60,7 @@ Use Ctrl on Windows and Linux or Command on macOS.
 | Ctrl+N, Ctrl+O | New file, open folder |
 | Ctrl+S, Ctrl+Shift+S | Save file, save all |
 | F12, Ctrl+click | Go to definition |
-| Ctrl+Shift+B, Ctrl+I | Build, ask about selected code |
+| Ctrl+Shift+B, Ctrl+I | Build, toggle Chat |
 | F5, Shift+F5 | Run, pause or resume, stop |
 | F9, F10, F11, Shift+F11 | Breakpoint, step over, step into, step out |
 
@@ -74,7 +74,9 @@ Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Op
 * **Hardware** edits board.toml and ordinary TypeScript files. Board form changes reserialize TOML, so use the text editor to retain comments. Configure settings and port maps with JSON objects. Oxc parses and transpiles TypeScript. It does not run a TypeScript type checker. Only imports from ./sdk or ./sdk.js resolve. QuickJS has a memory limit and interrupt deadline. Review untrusted code before running it. The VM runs inside Ember's process.
 * **Screens** use GPUI quads, monospace text and full-frame image buffers. The unchanged Text720 template uses a Rust rasterizer. Edits restore the custom QuickJS rendering path. The canvas adapter supports fillRect, clearRect, fillText, createImageData and full-frame putImageData. Other browser and DOM APIs are unavailable. Audio starts muted.
 * **Share** works across desktop and web. After **Start sharing**, wait for **Connected via relay** and select **Copy invite link**. Open it in a browser or paste it into **Join with link** in another desktop app. The connection uses the existing encrypted HTTP relay, Yjs-compatible Yrs updates, participant navigation and local undo. The desktop client has no direct WebRTC transport. Peer positions highlight rows. Shared sessions require explicit builds. Guests can fork before leaving. Links grant edit access to every workspace file.
-* **Chat** accepts a trusted RelayPool API on HTTPS or loopback. Connection details and chat live in memory. Check scope before sending code. Agent changes require diff review. Pocket ID opens a browser tab. Check the eight characters against the IDE before continuing. Sign-in uses the updated `/connected` route in `deploy/server.mts`, which needs to be deployed with the web IDE. Only a temporary loopback callback listens during sign-in. Custom RelayPool connections work independently.
+* **Chat** opens in a resizable sidebar on the right. Close it to restore the CPU inspector. Choose **Sign in with Pocket ID** and compare the eight characters shown in Ember with the browser before continuing. A temporary loopback callback handles sign-in. A custom HTTPS or loopback RelayPool endpoint is available under the settings gear. Connection details and chat stay in memory.
+* **Workspace context** accompanies each message. Check **Preview** before sending. Prompts include recent turns, relevant reference material, build diagnostics and up to 12,000 bytes of code from up to 120 workspace files, starting with the active file. This includes unsaved edits. **Agent** can also read workspace files beyond these excerpts. Review proposed changes before applying them to editor buffers.
+* **Model** and **Reasoning** are next to the composer. Search the model list or add a custom model ID in settings. Use Enter to send and Shift+Enter for a new line.
 * **Updates** check stable GitHub releases at launch. Confirm installation and reopen the app when ready. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
 
 Desktop-specific behavior and performance still need testing on physical machines, including Wayland desktops. For comparisons, use the same workspace, clock rate, build mode and visible device panel. Measure cold launch, steady idle and sustained simulation separately.

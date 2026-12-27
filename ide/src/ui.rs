@@ -20,6 +20,7 @@ const SIDE: u32 = 0x12151d;
 const HOVER: u32 = 0x222936;
 const FAINT: u32 = 0x79869e;
 const RAIL: f32 = 43.;
+const CHAT_MIN: f32 = 310.;
 pub const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
 } else if cfg!(target_os = "linux") {
@@ -231,26 +232,31 @@ impl Ide {
         } else {
             0.
         };
-        let mut cpu = if self.inspector { self.cpu_width } else { 0. };
+        // Chat and the inspector share a column, with independent saved widths.
+        let (mut right, min_right) = if self.chat_open {
+            (self.chat_width, CHAT_MIN)
+        } else if self.inspector {
+            (self.cpu_width, 240.)
+        } else {
+            (0., 0.)
+        };
         let budget = (content_size(w).0 - RAIL - 6. - 410.).max(0.);
-        if files + cpu > budget {
+        if files + right > budget {
             if self.explorer {
-                files = files.min((budget - cpu).max(182.));
+                files = files.min((budget - right).max(182.));
             }
-            if self.inspector {
-                cpu = cpu.min((budget - files).max(240.));
-            }
+            right = right.min((budget - files).max(min_right));
         }
-        (files, cpu)
+        (files, right)
     }
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
-        let (files, cpu) = self.pane_widths(w);
+        let (files, right) = self.pane_widths(w);
         let mut width = content_size(w).0 - RAIL;
         if self.explorer {
             width -= files + 3.;
         }
-        if self.inspector {
-            width -= cpu + 3.;
+        if right > 0. {
+            width -= right + 3.;
         }
         width.max(0.)
     }
@@ -641,7 +647,6 @@ impl Ide {
     }
     fn bottom(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = self.center_width(w);
-        let special = matches!(self.panel, Panel::Chat | Panel::Share);
         let wide = width > 765.;
         let compact = width < 590.;
         let mut tabs = row()
@@ -656,12 +661,7 @@ impl Ide {
             .border_color(rgb(EDGE))
             .when(self.panel == Panel::Hidden, |b| b.border_t_1());
         let n = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
-        if special {
-            let (icon, label) = if self.panel == Panel::Chat {
-                ("comment-discussion", "Chat")
-            } else {
-                ("organization", "Share workspace")
-            };
+        if self.panel == Panel::Share {
             tabs = tabs
                 .child(shortcut(
                     "back-to-output",
@@ -675,8 +675,8 @@ impl Ide {
                     row()
                         .pl_1()
                         .gap_2()
-                        .child(glyph(icon, 15., ORANGE))
-                        .child(label),
+                        .child(glyph("organization", 15., ORANGE))
+                        .child("Share workspace"),
                 );
         } else {
             for (label, icon, p) in [
@@ -760,7 +760,6 @@ impl Ide {
         if self.panel != Panel::Hidden {
             let body = match self.panel {
                 Panel::Share => self.share_panel(cx),
-                Panel::Chat => self.chat_panel(cx),
                 Panel::Devices => self.devices(w, cx),
                 Panel::Board => self.board(w, cx),
                 Panel::Memory | Panel::Stack => self.memory_panel(cx),
@@ -769,7 +768,7 @@ impl Ide {
                 _ => self.output_panel(cx),
             };
             let frac = match self.panel {
-                Panel::Chat | Panel::Devices | Panel::Board => 0.43,
+                Panel::Devices | Panel::Board => 0.43,
                 Panel::Output | Panel::Problems => 0.16,
                 _ => 0.32,
             };
@@ -796,7 +795,7 @@ impl Render for Ide {
         }
         // Preserve the requested split sizes across resizes. Leave enough space
         // for the editor and the compact panel controls at minimum window width.
-        let (explorer_width, cpu_width) = self.pane_widths(w);
+        let (explorer_width, right_width) = self.pane_widths(w);
         let errors = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
         let status_color = if errors > 0 {
             RED
@@ -912,6 +911,10 @@ impl Render for Ide {
                     Some(Divider::Cpu) => {
                         s.cpu_width = (width - x).clamp(240., (width * 0.38).max(240.).min(480.))
                     }
+                    Some(Divider::Chat) => {
+                        s.chat_width =
+                            (width - x).clamp(CHAT_MIN, (width * 0.5).clamp(CHAT_MIN, 720.))
+                    }
                     Some(Divider::Panel) => s.panel_height = Some(height - y - 62.),
                     None => return,
                 }
@@ -948,9 +951,13 @@ impl Render for Ide {
                             .child(self.document(w, cx))
                             .child(self.bottom(w, cx)),
                     )
-                    .when(self.inspector, |b| {
+                    .when(self.chat_open, |b| {
+                        b.child(divider(Divider::Chat, cx))
+                            .child(self.chat_panel(cx).w(px(right_width)).h_full().flex_none())
+                    })
+                    .when(self.inspector && !self.chat_open, |b| {
                         b.child(divider(Divider::Cpu, cx))
-                            .child(self.cpu(cx).w(px(cpu_width)))
+                            .child(self.cpu(cx).w(px(right_width)))
                     }),
             )
             .child(foot)
@@ -962,6 +969,7 @@ impl Render for Ide {
 pub enum Divider {
     Files,
     Cpu,
+    Chat,
     Panel,
 }
 fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
@@ -996,4 +1004,62 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
                 cx.stop_propagation();
             }),
         )
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn chat_resizes_independently_of_cpu_and_bottom_panel(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point};
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let files = Files::from([("main.mbr".into(), "fn main() {}".into())]);
+        let mut p = Project::from_files("Chat", files);
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    let large = size(px(1410.), px(900.));
+    cx.simulate_resize(large);
+    let tabs = cx.read(|cx| ide.read(cx).tab_scroll.clone());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        tabs.bounds()
+    };
+    let cpu = draw(cx);
+    cx.simulate_keystrokes("ctrl-i");
+    let chat = draw(cx);
+    assert!(chat.right() < cpu.right());
+    cx.read(|cx| assert!(ide.read(cx).chat_open && ide.read(cx).panel == Panel::Output));
+
+    // Drag the actual divider to widen chat. The previous CPU width must survive.
+    let from = point(chat.right() + px(1.), chat.center().y);
+    let to = point(from.x - px(50.), from.y);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let wide_chat = draw(cx);
+    assert!(wide_chat.right() < chat.right());
+    cx.simulate_resize(size(px(950.), px(590.)));
+    assert!(draw(cx).size.width > px(360.));
+    cx.simulate_resize(large);
+    assert_eq!(draw(cx), wide_chat);
+    cx.simulate_keystrokes("ctrl-j ctrl-i");
+    assert_eq!(draw(cx), cpu);
+    cx.read(|cx| assert!(!ide.read(cx).chat_open && ide.read(cx).panel == Panel::Hidden));
+
+    // Closing chat with CPU previously hidden leaves the entire editor visible.
+    let toggle_cpu = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|w, cx| ide.update(cx, |s, cx| s.act(Action::ToggleInspector, w, cx)));
+    };
+    toggle_cpu(cx);
+    let full = draw(cx);
+    assert!(full.right() > cpu.right());
+    cx.simulate_keystrokes("ctrl-i ctrl-i");
+    assert_eq!(draw(cx), full);
+    cx.simulate_keystrokes("ctrl-i");
+    assert_eq!(draw(cx), wide_chat);
+    toggle_cpu(cx);
+    assert_eq!(draw(cx), cpu);
 }

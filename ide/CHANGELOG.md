@@ -1,5 +1,23 @@
 # Ember IDE changelog
 
+## 0.1.5
+
+- Moved Chat into a resizable right sidebar. Close it to restore the previous CPU inspector layout.
+- Made Ctrl+I or Command+I toggle Chat without changing the bottom panel.
+- Made Pocket ID sign-in the primary action and moved custom relay setup behind the settings gear.
+- Added a searchable model dropdown next to the composer. Custom model IDs added in settings join the same list.
+- Added a reasoning effort dropdown next to the model.
+- Removed model counts and relay URLs from the conversation.
+- Replaced the context selector with workspace context for every request, including when no editor is open.
+- Included bounded excerpts from multiple files, with priority for the active file, plus build diagnostics.
+- Added a preview of the workspace excerpts that will be sent.
+- Added editable starter questions and separate Ask and Agent controls.
+- Added selectable Markdown and styled conversation turns with copy actions for replies and code.
+- Adapted the proposed-edit review to the sidebar with explicit discard and apply actions.
+- Matched the web client’s JSON content type for relay requests.
+- Clarified how to reconnect when Pocket ID rejects a session.
+- Added tests for resizing Chat, restoring the inspector, model and reasoning choices, workspace excerpts and relay requests.
+
 ## 0.1.4
 
 - Fixed macOS updates rejecting signed apps. If you see “Application signature mismatch”, quit Ember and replace Ember.app once with the [new Mac build](https://github.com/bigclungus/ember/releases/download/ide-v0.1.4/Ember-macos-arm64.zip).
