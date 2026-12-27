@@ -9,6 +9,7 @@ mod devices;
 mod display;
 mod engine;
 mod hardware;
+mod icons;
 mod inspector;
 mod language;
 mod menus;
@@ -754,6 +755,13 @@ fn reveal(editor: &Entity<EditorState>, line: usize, cx: &mut Cx) {
     }
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-icons")
+    {
+        icons::check().expect("Packaged icon check");
+        return;
+    }
     if matches!(
         std::env::args_os()
             .nth(1)
@@ -765,16 +773,11 @@ fn main() {
         return;
     }
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Assets)
         .run(|cx| {
             #[cfg(target_os = "linux")]
             cx.set_app_identity("us.clung.ember.ide", "Ember");
             gpui_kit::init(cx);
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                    "../../node_modules/@vscode/codicons/dist/codicon.ttf"
-                ))])
-                .expect("Embedded icon font");
             menus::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {

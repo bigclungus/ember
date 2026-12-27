@@ -106,6 +106,7 @@ jobs:
       - name: Package portable Linux build and test Arch installation
         if: runner.os == 'Linux'
         run: |
+          ide/target/release/ember-ide --check-icons
           bash ide/packaging/linux/package.sh ide/target/release/ember-ide out
           docker run --rm -e IDE_VERSION \
             -v "$PWD/out:/out" -v "$PWD/ide/packaging/linux:/packaging:ro" \
@@ -115,6 +116,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path out
           Copy-Item ide/target/release/ember-ide.exe out/Ember-windows-x64.exe
+          & ./out/Ember-windows-x64.exe --check-icons | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "Icon verification failed" }
       # Gate the entire step so no other event receives the signing identity.
       - name: Sign macOS application with Developer ID
         id: macos-sign

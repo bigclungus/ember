@@ -5,7 +5,6 @@ mod chrome;
 mod explorer;
 mod palette;
 pub(crate) use explorer::FileTree;
-include!(concat!(env!("OUT_DIR"), "/codicons.rs"));
 
 pub const BG: u32 = 0x13161d;
 pub const BASE: u32 = 0x171b24;
@@ -97,16 +96,12 @@ pub(crate) fn command(
         .child(label.into())
 }
 pub fn glyph(name: &str, size: f32, color: u32) -> Div {
-    row()
-        .flex_none()
-        .size(px(size))
-        .justify_center()
-        .text_size(px(size))
-        .line_height(px(size))
-        .font_family("codicon")
-        .font_weight(FontWeight::NORMAL)
-        .text_color(rgb(color))
-        .child(codepoint(name))
+    row().size(px(size)).flex_none().justify_center().child(
+        gpui::svg()
+            .path(crate::icons::path(name))
+            .size(px(size))
+            .text_color(rgb(color)),
+    )
 }
 fn logo(height: f32) -> gpui::Img {
     static MARK: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {

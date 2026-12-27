@@ -132,12 +132,17 @@ codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" "$zip"
 unzip -tq "$zip"
 
+# Exercise the extracted deliverable, including its Dock icon and the
+# standalone executable's embedded workbench icons.
+ditto -x -k "$zip" "$stage/unpacked"
+unpacked="$stage/unpacked/Ember.app"
+codesign --verify --strict "$unpacked"
+icon=$(plutil -extract CFBundleIconFile raw -o - "$unpacked/Contents/Info.plist")
+iconutil -c iconset "$unpacked/Contents/Resources/$icon" -o "$stage/check.iconset"
+test -s "$stage/check.iconset/icon_512x512@2x.png"
 if [[ "${NOTARIZE:-false}" == true ]]; then
-  # Reopen the actual deliverable to catch lost tickets or bundle metadata.
-  ditto -x -k "$zip" "$stage/unpacked"
-  unpacked="$stage/unpacked/Ember.app"
-  codesign --verify --strict "$unpacked"
   xcrun stapler validate "$unpacked"
   spctl --assess --type execute "$unpacked"
   echo '::notice::Notarization accepted. Verified the stapled ticket and Gatekeeper assessment on the extracted app.'
 fi
+(cd "$stage" && "$unpacked/Contents/MacOS/ember-ide" --check-icons)
