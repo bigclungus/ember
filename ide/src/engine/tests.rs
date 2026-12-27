@@ -416,3 +416,18 @@ fn welcome_program_drives_real_sdk_peripherals() {
         assert_eq!(f.byte(0xe1010 + i as u32 * 4), *ch);
     }
 }
+
+#[test]
+fn inspect_compact_enum_array() {
+    let engine = Engine::new();
+    let src = r#"enum Maybe<T> { None, Some(T) }
+static flags: &2 Maybe<Bool> = [Maybe<Bool>::None, Maybe::Some(true)]
+fn main() { loop {} }"#;
+    let output = build(&engine, &[("main.mbr", src)], Some(Step::Pause));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let frame = paused(&engine);
+    let flags = frame.statics[0].children(&frame, 0);
+    assert_eq!(flags[0].value, "None");
+    assert_eq!(flags[1].value, "Some");
+    assert_eq!(flags[1].children(&frame, 0)[0].value, "true");
+}

@@ -482,6 +482,7 @@ impl Checker<'_> {
             "Construct" | "Tuple" => {
                 // Field and spill offsets are signed 16-bit immediates.
                 !t.is("enum")
+                    && !t.packed
                     && t.bytes <= i16::MAX as u32
                     && t.shapes[0].fields.iter().all(|f| {
                         let field = &self.b.types[&f.ty];
@@ -1366,7 +1367,19 @@ impl Checker<'_> {
                         .err(format!("{op} requires {} construction", shape.form)));
                 }
                 if let Some(tag) = shape.tag {
-                    self.a.tags.insert(id, tag);
+                    // Payloads occupy the entire value. Only empty variants
+                    // need an explicit representation written by the constructor.
+                    let bits = match &t.niche {
+                        None => Some(tag),
+                        Some(niche) => niche
+                            .empty
+                            .iter()
+                            .find(|(_, index)| *index == tag)
+                            .map(|p| p.0),
+                    };
+                    if let Some(bits) = bits {
+                        self.a.tags.insert(id, bits);
+                    }
                 }
                 let mut missing: Map<_, _> = shape
                     .fields
@@ -1413,6 +1426,7 @@ impl Checker<'_> {
                         "Expected an enum, a pointer to an enum, Uint, Int, Word, Byte or Char, got {subject}"
                     )));
                 }
+                let payload_offset = if t.niche.is_some() { 0 } else { 4 };
                 let base = if t.base.is_empty() { &subject } else { &t.base };
                 let mut remaining: Map<_, _> = t
                     .shapes
@@ -1474,7 +1488,7 @@ impl Checker<'_> {
                             self.b.types.0[&name].shapes.push(s);
                             self.b.types.layout(&name, arm.span)?;
                         }
-                        Some((name, self.a.temps[&id] + 4))
+                        Some((name, self.a.temps[&id] + payload_offset))
                     };
                     self.env.push(Map::new());
                     if let Some((ty, offset)) = binding {

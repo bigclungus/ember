@@ -50,10 +50,10 @@ export function describe(state:State, type:Ty, at:number) {
   if (type.bytes && !type.narrow && !type.array && at%4) return {error:'Unaligned address'};
   const word = type.narrow ? cpu.memory_byte(at) : type.bytes>=4 && at%4===0 ? cpu.memory_read(at)>>>0 : 0;
   if (type.record) {
-    const tag = type.kind==='enum' ? word : 0;
+    const tag = type.variantIndex(word);
     const shape = type.shapes[tag];
     if (!shape) return {error:'Invalid tag '+tag};
-    return {shape, text:type.kind==='enum' ? shape.name+' · tag '+tag : shape.fields.length ? '' : 'unit'};
+    return {shape, text:type.kind==='enum' ? type.niche ? shape.name : shape.name+' · tag '+tag : shape.fields.length ? '' : 'unit'};
   }
   if (type.array || type.slice) {
     const base = type.array ? at : word;
@@ -95,7 +95,7 @@ function render(state:State, name:string, type:Ty, at:number, offset:number | nu
   const expand = () => {
     const parents = [...path,key];
     if (info.shape) {
-      if (type.kind==='enum') details.append(el('div','+0 · tag = '+state.cpu.memory_read(at),'value-meta'));
+      if (type.kind==='enum' && !type.niche) details.append(el('div','+0 · tag = '+state.cpu.memory_read(at),'value-meta'));
       for (const field of info.shape.fields) {
         details.append(render(state,field.name,field.type,at+field.offset,field.offset,parents));
       }

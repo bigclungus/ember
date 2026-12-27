@@ -1032,7 +1032,8 @@ impl Generator<'_> {
                 }
                 if let Some(&tag) = self.a.tags.get(&id) {
                     self.local(id, off, "c");
-                    out!(format!("mov a, {tag}"), "mov [c], a")
+                    self.load_word(id, "a", tag);
+                    out!("mov [c], a")
                 }
                 for (i, &init) in n.children.iter().enumerate() {
                     let (f, v) = if n.kind == "Tuple" {
@@ -1056,7 +1057,28 @@ impl Generator<'_> {
                     self.local(id, off, "c");
                     self.store(id, &subject);
                     self.local(id, off, "a");
-                    out!("mov a, [a]");
+                    if subject.packed {
+                        out!("mov a, byte [a]")
+                    } else {
+                        out!("mov a, [a]")
+                    }
+                    if let Some(niche) = &subject.niche {
+                        // Decode once so payload-first and wildcard arms work
+                        // in any order. Leave the snapshot untouched.
+                        let done = self.label();
+                        for &(bits, index) in &niche.empty {
+                            let next = self.label();
+                            self.load_word(id, "b", bits);
+                            out!(
+                                "cmp a, b",
+                                format!("jne {next}"),
+                                format!("mov a, {index}"),
+                                format!("jmp {done}"),
+                                format!("{next}:")
+                            );
+                        }
+                        out!(format!("mov a, {}", niche.payload), format!("{done}:"));
+                    }
                 }
                 let end = self.label();
                 for &aid in &n.children[1..] {

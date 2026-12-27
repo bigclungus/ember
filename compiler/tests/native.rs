@@ -1539,3 +1539,84 @@ fn fieldless_enum_equality_rejects_ordering_mixed_types_and_payloads() {
         assert!(b.error.is_some(), "{expr}");
     }
 }
+
+#[test]
+fn niche_patterns_specialize_and_use_no_extra_tag() {
+    let src = r#"
+@invalid(Self { t: 0 as *T })
+struct NotNullPtr<T> { t: *T }
+enum Maybe<T> { Some(T), None }
+static absent: Maybe<NotNullPtr<Uint>> = Maybe::None
+fn read(p: *Maybe<NotNullPtr<Uint>>): Uint = switch p {
+  Maybe::Some -> p.0.t as Uint,
+  Maybe::None -> 17,
+}
+fn main() {
+  let x = Maybe::Some(NotNullPtr<Uint> { t: 8120 as *Uint })
+  *(4000 as *Uint) = sizeOf<Maybe<NotNullPtr<Uint>>>()
+  *(4004 as *Uint) = sizeOf<Maybe<*Uint>>()
+  *(4008 as *Uint) = sizeOf<Maybe<Maybe<NotNullPtr<Uint>>>>()
+  *(4012 as *Uint) = read(&absent)
+  *(4016 as *Uint) = read(&x)
+  *(4020 as *Uint) = *(&x as *Uint)
+  *(4024 as *Uint) = *(&absent as *Uint)
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    let cpu = execute(b.program.unwrap());
+    for (i, value) in [4, 8, 8, 17, 8120, 8120, 0].into_iter().enumerate() {
+        assert_eq!(cpu.memory.read(4000 + 4 * i as u32).unwrap(), value);
+    }
+}
+
+#[test]
+fn niche_byte_storage_nested_options_and_multiple_patterns() {
+    let src = r#"
+@invalid(Self { value: 0 })
+@invalid(Self { value: 255 })
+struct Code { value: Byte }
+enum Maybe<T> { None, Some(T) }
+enum Status { Closed, Open { code: Code }, Error }
+static flags: &3 Maybe<Bool> = [Maybe<Bool>::Some(false), Maybe<Bool>::None, Maybe<Bool>::Some(true)]
+fn decode(x: Maybe<Bool>): Uint = switch x {
+  Maybe::Some -> x.0 as Uint,
+  Maybe::None -> 8,
+}
+fn main() {
+  let pair = [Status::Closed, Status::Error]
+  pair[0] = Status::Open { code: Code { value: 7 } }
+  let x = pair[0]
+  let n: Maybe<Maybe<Bool>> = Maybe::None
+  *(4000 as *Uint) = sizeOf<Maybe<Maybe<Code>>>()
+  *(4004 as *Uint) = sizeOf<Maybe<Maybe<Bool>>>()
+  *(4008 as *Uint) = sizeOf<Maybe<Byte>>()
+  *(4012 as *Uint) = *(&n as *Byte) as Uint
+  *(4016 as *Uint) = decode(flags[1])
+  *(4020 as *Uint) = decode(flags[2])
+  *(4024 as *Uint) = switch x { Status::Open -> x.code.value as Uint, _ -> 0 }
+  *(4028 as *Uint) = *(pair.ptr as *Byte + 1) as Uint
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    let cpu = execute(b.program.unwrap());
+    for (i, value) in [1, 1, 8, 3, 8, 1, 7, 255].into_iter().enumerate() {
+        assert_eq!(cpu.memory.read(4000 + 4 * i as u32).unwrap(), value, "{i}");
+    }
+}
+
+#[test]
+fn niche_patterns_require_typed_constants() {
+    for bad in [
+        "Self { x: read() }",
+        "Self { y: 1 }",
+        "Self { x: 256 }",
+        "Self { x: true }",
+        "0",
+    ] {
+        let src = format!(
+            "@invalid({bad})\nstruct Code {{ x: Byte }}\nfn read(): Byte = 0\nfn main() {{}}"
+        );
+        let b = compile(&src, |_| None);
+        assert!(b.error.is_some(), "{bad}");
+    }
+}

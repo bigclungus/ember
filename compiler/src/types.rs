@@ -13,7 +13,26 @@ pub struct Shape {
     pub tag: Option<u32>,
 }
 #[derive(Clone, Serialize, Default, Debug)]
+pub struct Niche {
+    pub payload: u32,
+    // Pairs of (reserved representation, logical variant index).
+    pub empty: Vec<(u32, u32)>,
+}
+impl Niche {
+    pub fn decode(&self, bits: u32) -> u32 {
+        self.empty
+            .iter()
+            .find(|(value, _)| *value == bits)
+            .map_or(self.payload, |p| p.1)
+    }
+}
+
+#[derive(Clone, Serialize, Default, Debug)]
 pub struct Ty {
+    #[serde(skip)]
+    pub(crate) invalid: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub niche: Option<Niche>,
     pub name: String,
     pub kind: &'static str,
     pub bytes: u32,
@@ -286,6 +305,55 @@ impl Types {
         }
         Ok(())
     }
+    // Use only explicit promises and canonical Bool encodings. In particular,
+    // zero is a valid raw pointer and padding is never a discriminator.
+    fn compact(&self, t: &mut Ty) {
+        if t.is("struct") && !t.invalid.is_empty() {
+            let inner = &self[&t.shapes[0].fields[0].ty];
+            t.packed = inner.packed;
+            t.bytes = inner.bytes;
+            return;
+        }
+        if !t.is("enum") || t.shapes.len() < 2 {
+            return;
+        }
+        let mut variants = t.shapes.iter().filter(|s| !s.fields.is_empty());
+        let Some(payload) = variants.next() else {
+            return;
+        };
+        if variants.next().is_some() || payload.fields.len() != 1 {
+            return;
+        }
+        let tag = payload.tag.unwrap();
+        let inner = &self[&payload.fields[0].ty];
+        let mut available = if inner.is("bool") {
+            (2..=255).collect()
+        } else {
+            inner.invalid.clone()
+        };
+        let needed = t.shapes.len() - 1;
+        if available.len() < needed {
+            return;
+        }
+        let empty = available
+            .drain(..needed)
+            .zip(
+                t.shapes
+                    .iter()
+                    .filter(|s| s.fields.is_empty())
+                    .map(|s| s.tag.unwrap()),
+            )
+            .collect();
+        t.niche = Some(Niche {
+            payload: tag,
+            empty,
+        });
+        t.invalid = available;
+        t.shapes[tag as usize].fields[0].offset = 0;
+        t.bytes = inner.bytes;
+        t.packed = inner.packed;
+    }
+
     fn size_of(&mut self, name: &str, at: Span, path: &mut Vec<String>) -> Result<u32> {
         if self[name].ready || self[name].symbolic {
             return Ok(self[name].bytes);
@@ -309,6 +377,7 @@ impl Types {
                     .into_iter()
                     .zip(t.args.iter().cloned())
                     .collect();
+                t.invalid = base.invalid;
                 t.shapes = base.shapes;
                 for shape in &mut t.shapes {
                     for f in &mut shape.fields {
@@ -325,6 +394,7 @@ impl Types {
                 }
                 t.bytes = t.bytes.max(bytes);
             }
+            self.compact(&mut t);
         }
         if t.bytes > STACK_TOP {
             return Err(at.err(if t.is("array") {

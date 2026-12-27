@@ -56,8 +56,28 @@ The initializer runs once, before the new locals enter scope. They follow ordina
 - Tuples support one to eight elements. Use `(x,)` for a singleton and `(Uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
 - If every variant has no fields, compare values of the same enum with `==` or `!=`. For example, `if state == State::Running { counter.value = 1 }`. Use `switch` for enums with payloads.
 - Switch on a named enum value or a pointer to one. For example, `switch self` inside an enum method snapshots `*self` once, so a tuple variant can read `self.0` directly. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
-- Fields start on word boundaries and consume whole words, except zero-sized values, which take no space. Arrays still pack narrow elements. Enum storage starts with a four-byte tag numbered from zero in declaration order, then enough space for the largest payload.
+- By default, fields occupy whole words and zero-sized values take no space. Arrays pack narrow elements. An enum normally stores a four-byte tag followed by space for its largest payload. Tags start at zero in declaration order.
 - Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.
+
+### Reserved representations
+
+`@invalid` promises that a bit pattern never occurs in a valid value. Ember can use that pattern to store an empty variant in the space of the payload. This is called a niche.
+
+```ember
+@invalid(Self { t: 0 as *T })
+struct NotNullPtr<T> { t: *T }
+
+enum Maybe<T> { None, Some(T) }
+
+fn main() {
+  assert(sizeOf<Maybe<NotNullPtr<Uint>>>() == 4, "zero encodes None")
+  assert(sizeOf<Maybe<*Uint>>() == 8, "raw pointers allow zero")
+}
+```
+
+Use a single primitive or pointer field. Write a constant of type `Self` using that field's name. The pattern can use literals, casts and fixed sizes known at declaration time. Repeat the attribute for distinct reserved values. An annotated wrapper uses its field’s size, so a wrapped byte occupies one byte. **The programmer maintains this invariant.** Construction and mutation insert no checks. A zero pointer in the example can make `Some` read back as `None`.
+
+Ember chooses each concrete enum layout separately. With one single-field payload variant and enough reserved patterns, the other variants take patterns in declaration order. The payload starts at offset zero. Unused patterns pass to enclosing enums. `Bool` reserves byte values 2 through 255, so `Maybe<Bool>` uses 2 for `None` and `Maybe<Maybe<Bool>>` uses 3 for the outer `None`. Both occupy one byte. If there are too few patterns, Ember keeps a separate tag.
 
 ## Switching on integers and characters
 

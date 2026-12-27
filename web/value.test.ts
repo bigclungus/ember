@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { inspectValue } from './runtime.js';
 import assert from 'node:assert/strict';
 import { evaluate, describe } from './value.js';
 import { cpuExports } from './cpu.js';
@@ -80,4 +81,22 @@ test('inspect raw words as eight hex digits', () => {
 test('a parked value expression reports that no board can wake it', () => {
   const main = 'fn wait(): Uint { asm { enableint }; asm { wfi }; 1 }';
   assert.throws(() => evaluate(main, new Map(), 'wait()'), /WFI cannot wake/);
+});
+
+test('inspect reserved representations and byte-packed enum payloads', () => {
+  const src = `enum Maybe<T> { None, Some(T) }
+@invalid(Self { t: 0 as *T })
+struct NotNullPtr<T> { t: *T }`;
+  const ptr = evaluate(src, new Map(), 'Maybe::Some(NotNullPtr<Uint> { t: 4096 as *Uint })');
+  const payload = describe(ptr, ptr.type, ptr.address);
+  assert.equal(ptr.type.bytes, 4);
+  assert.equal(payload.text, 'Some');
+  assert.equal(payload.shape!.fields[0].offset, 0);
+  const flags = evaluate(src, new Map(), '[Maybe<Bool>::None, Maybe::Some(true), Maybe::Some(false)]');
+  const element = flags.type.element!;
+  assert.equal(flags.type.bytes, 3);
+  assert.equal(inspectValue(flags.cpu, flags.build, element, flags.address + 1), "Some(true)");
+  assert.deepEqual([0, 1, 2].map(i => describe(flags, element, flags.address + i).text),
+    ['None', 'Some', 'Some']);
+  assert.deepEqual([0, 1, 2].map(i => flags.cpu.memory_byte(flags.address+i)), [2, 1, 0]);
 });

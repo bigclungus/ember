@@ -20,7 +20,14 @@ export function displayWord(t: Ty, word: number) {
 }
 // Read-only inspector view. Storage sizes, field offsets and concrete
 // specializations are populated by the Rust compiler.
+interface Niche { payload: number; empty: [number, number][] }
 export class Ty {
+  niche?: Niche;
+  variantIndex(bits: number) {
+    if (this.kind !== 'enum') return 0;
+    if (!this.niche) return bits;
+    return this.niche.empty.find(([pattern]) => bits === pattern)?.[1] ?? this.niche.payload;
+  }
   constructor(readonly name: string, readonly kind: string, readonly bytes: number,
     readonly size: number, readonly length: number, readonly params: string[]) {}
   element?: Ty;
@@ -28,7 +35,7 @@ export class Ty {
   specializations: Ty[] = [];
   toString() { return this.name; }
   get record() { return ['struct','enum','tuple'].includes(this.kind); }
-  get narrow() { return ['byte','bool','char'].includes(this.kind); }
+  get narrow() { return this.bytes === 1; }
   get callable() { return this.kind === 'function'; }
   get array() { return this.kind === 'array'; }
   get slice() { return this.kind === 'slice'; }
@@ -37,6 +44,7 @@ export class Ty {
 }
 
 export interface WireType {
+  niche?: Niche;
   name:string; kind:string; bytes:number; size:number; length:number; params:string[];
   element:string; base:string; ready:boolean;
   shapes:{name:string; form:Shape['form']; tag:number|null; fields:{name:string;ty:string;offset:number}[]}[];
@@ -47,6 +55,7 @@ export function inspectorTypes(data: Record<string, WireType>) {
     types.set(key,new Ty(t.name,t.kind,t.bytes,t.size,t.length,t.params));
   for (const [key,t] of Object.entries(data)) {
     const view = types.get(key)!;
+    view.niche = t.niche;
     view.element = types.get(t.element);
     view.shapes = t.shapes.map(s=>({...s,tag:s.tag ?? undefined,
       fields:s.fields.map(f=>({...f,type:types.get(f.ty)!}))}));

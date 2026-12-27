@@ -72,7 +72,9 @@ export function inspectValue(
 ): string {
   if (level >= 4) return '…';
   if (t.record) {
-    const tag = t.kind === 'enum' ? cpu.memory_read(address) >>> 0 : 0;
+    const tag = t.kind === 'enum'
+      ? t.variantIndex(t.narrow ? cpu.memory_byte(address) : cpu.memory_read(address) >>> 0)
+      : 0;
     const shape = t.shapes[tag];
     if (!shape) return 'invalid tag ' + tag;
     const name = t.kind === 'enum' ? shape.name : t.kind === 'tuple' ? '' : t.name;

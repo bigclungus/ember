@@ -191,21 +191,29 @@ impl Frame {
         if at.checked_add(t.bytes).is_none_or(|end| end > self.top()) {
             return ("Outside memory".into(), 0);
         }
-        if t.bytes != 0 && !t.narrow() && !t.is("array") && at % 4 != 0 {
+        if t.bytes != 0 && !t.packed && at % 4 != 0 {
             return ("Unaligned address".into(), 0);
         }
-        let n = if t.narrow() {
+        let n = if t.packed {
             self.byte(at) as u32
         } else {
             self.word(at)
         };
         if t.record() {
-            let tag = if t.is("enum") { n } else { 0 };
+            let tag = if let Some(niche) = &t.niche {
+                niche.decode(n)
+            } else if t.is("enum") {
+                n
+            } else {
+                0
+            };
             let Some(shape) = t.shapes.get(tag as usize) else {
                 return (format!("Invalid tag {tag}"), 0);
             };
             let count = shape.fields.len();
-            let value = if t.is("enum") {
+            let value = if t.niche.is_some() {
+                shape.name.clone()
+            } else if t.is("enum") {
                 format!("{} · tag {tag}", shape.name)
             } else if count == 0 {
                 "unit".into()
@@ -270,7 +278,14 @@ impl Variable {
         let at = self.address;
         let end = start.saturating_add(32).min(self.count);
         if t.record() {
-            let tag = if t.is("enum") {
+            let tag = if let Some(niche) = &t.niche {
+                let bits = if t.packed {
+                    frame.byte(at) as u32
+                } else {
+                    frame.word(at)
+                };
+                niche.decode(bits) as usize
+            } else if t.is("enum") {
                 frame.word(at) as usize
             } else {
                 0

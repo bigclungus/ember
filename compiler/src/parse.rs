@@ -1,5 +1,6 @@
 use super::*;
 use ember_asm::number;
+mod invalid;
 struct Parser<'a> {
     b: &'a mut Build,
     tokens: Vec<Token>,
@@ -683,6 +684,26 @@ impl Parser<'_> {
             }
             return Ok(());
         }
+        let annotations = self.i;
+        while self.eat("@") {
+            self.need("invalid")?;
+            self.need("(")?;
+            let mut depth = 1;
+            while depth > 0 {
+                if self.peek().kind == "end" {
+                    return Err(self.expected(")"));
+                }
+                match self.next().text.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+        let annotated = self.i != annotations;
+        if annotated && self.text() != "struct" {
+            return Err(self.expected("struct after @invalid"));
+        }
         if self.eat("struct") || self.eat("enum") {
             let name = self.global_name()?;
             let params = self.parameters()?;
@@ -694,6 +715,9 @@ impl Parser<'_> {
                     return Err(self.expected("named fields in braces or a unit struct"));
                 }
                 let fields = self.shape(&name, &name)?;
+                if annotated {
+                    self.invalid_patterns(annotations, &name)?;
+                }
                 self.node(at, "Struct", &name, fields)
             } else {
                 self.need("{")?;
