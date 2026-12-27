@@ -18,6 +18,8 @@ struct Scope {
     dependencies: Map<String, String>,
     // Declarations enter both tables. Imports and re-exports enter just one.
     names: Map<String, String>,
+    explicit: Set<String>,
+    ambiguous: Map<String, String>,
     exports: Map<String, String>,
     body: Vec<Token>,
 }
@@ -54,6 +56,7 @@ fn bind(names: &mut Map<String, String>, name: &str, target: &str, at: Span) -> 
 
 impl Scope {
     fn declare(&mut self, name: &str, target: &str, at: Span) -> Result<()> {
+        self.explicit.insert(name.into());
         bind(&mut self.names, name, target, at)?;
         bind(&mut self.exports, name, target, at)?;
         Ok(())
@@ -182,11 +185,14 @@ pub(crate) fn resolve(
         b.package_aliases = redirects.into_values().collect();
     }
     for (scope, s) in &m.scopes {
-        for (name, target) in s
-            .exports
-            .iter()
-            .chain(s.names.iter().filter(|_| scope.is_empty()))
-        {
+        for (name, reason) in &s.ambiguous {
+            b.ambiguous_globs.insert(join(scope, name), reason.clone());
+        }
+        for (name, target) in s.exports.iter().chain(
+            s.names
+                .iter()
+                .filter(|(name, _)| scope.is_empty() && !s.ambiguous.contains_key(*name)),
+        ) {
             if let Some(&at) = b.definitions.get(target) {
                 b.definitions.entry(join(scope, name)).or_insert(at);
             }
@@ -579,7 +585,7 @@ impl Modules {
             *i += 1;
             let n = ts
                 .get(*i)
-                .filter(|t| t.kind == "identifier")
+                .filter(|t| t.kind == "identifier" || (t.text == "_" && directive.text == "use"))
                 .ok_or_else(|| at.err("Expected an import alias"))?;
             *i += 1;
             Some(n.text.clone())
@@ -603,7 +609,12 @@ impl Modules {
             "" => Ok(Some(s.root.clone())),
             "super" if scope == s.root => Err(at.err("No parent above the root module")),
             "super" => Ok(Some(scope.rsplit_once("::").map_or("", |p| p.0).into())),
-            _ if scope == from => Ok(s.names.get(name).cloned()),
+            _ if scope == from => {
+                if let Some(reason) = s.ambiguous.get(name) {
+                    return Err(at.err(reason.clone()));
+                }
+                Ok(s.names.get(name).cloned())
+            }
             _ => Ok(s.exports.get(name).cloned()),
         }
     }
@@ -630,6 +641,31 @@ impl Modules {
 
     fn imports(&mut self, b: &Build) -> Result<Vec<Diagnostic>> {
         let imports = std::mem::take(&mut self.imports);
+        // Collect exclusions before expanding any wildcard, including grouped
+        // imports. Still resolve the discarded path below to catch typos.
+        let mut exclusions: Map<_, Set<&str>> = Map::new();
+        // Reserve explicit spellings even if their targets are resolved in a
+        // later round. A glob must never temporarily supply a different item.
+        for import in &imports {
+            if import.export || import.path.last().is_some_and(|p| p == "*") {
+                continue;
+            }
+            if import.alias.as_deref() == Some("_") {
+                let (name, path) = import.path.split_last().unwrap();
+                exclusions
+                    .entry((&import.scope, path))
+                    .or_default()
+                    .insert(name);
+                continue;
+            }
+            let name = import
+                .alias
+                .as_ref()
+                .or_else(|| import.path.iter().rev().find(|p| p.as_str() != "self"));
+            if let Some(name) = name {
+                self.scopes[&import.scope].explicit.insert(name.clone());
+            }
+        }
         let mut pending: Vec<_> = imports.iter().collect();
         // Revisit globs until exports stop growing so a later declaration
         // can supply a name to an earlier wildcard, even across modules.
@@ -647,8 +683,29 @@ impl Modules {
                         if import.alias.is_some() {
                             return Err(import.at.err("Cannot rename a wildcard import"));
                         }
+                        let excluded = exclusions.get(&(&import.scope, &import.path[..i]));
                         for (name, target) in self.scopes[&key].exports.clone() {
-                            changed |= self.bind_import(import, &name, &target)?;
+                            if import.export {
+                                changed |= self.bind_import(import, &name, &target)?;
+                                continue;
+                            }
+                            let dest = &mut self.scopes[&import.scope];
+                            if dest.explicit.contains(&name)
+                                || excluded.is_some_and(|set| set.contains(name.as_str()))
+                            {
+                                continue;
+                            }
+                            if let Some(prev) = dest.names.get(&name) {
+                                if prev != &target && !dest.ambiguous.contains_key(&name) {
+                                    dest.ambiguous.insert(name.clone(), format!(
+                                        "Ambiguous name {name} from wildcard imports: {prev} and {target}. Use an explicit import or a qualified path"
+                                    ));
+                                    changed = true;
+                                }
+                            } else {
+                                dest.names.insert(name, target);
+                                changed = true;
+                            }
                         }
                         next.push(import);
                         continue 'item;
@@ -681,6 +738,9 @@ impl Modules {
                         continue 'item;
                     };
                     key = target;
+                }
+                if import.alias.as_deref() == Some("_") {
+                    continue;
                 }
                 let last = import.path.last().unwrap();
                 let name = import.alias.as_deref().unwrap_or_else(|| {
@@ -776,6 +836,9 @@ impl Modules {
             } else if path && t.text != "Self" {
                 self.first(scope, &t.text, t.span)?
                     .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
+            } else if self.scopes[scope].ambiguous.contains_key(&t.text) {
+                // The checker decides whether a local binding wins.
+                join(scope, &t.text)
             } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                 name.clone()
             } else if matches!(

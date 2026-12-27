@@ -828,9 +828,9 @@ impl Checker<'_> {
 
     // A visible item is a fallback for an unqualified value name.
     // Do this after local bindings are known, including inside generic instances.
-    fn resolve_value(&mut self, id: Id) {
+    fn resolve_value(&mut self, id: Id) -> Result<()> {
         if self.b.nodes[id].kind != "Name" {
-            return;
+            return Ok(());
         }
         if let Some(global) = self.b.nodes[id].global.take() {
             let local = &self.b.nodes[id].text;
@@ -839,13 +839,20 @@ impl Checker<'_> {
                 self.b.nodes[id].absolute = true;
             }
         }
+        let n = &self.b.nodes[id];
+        if let Some(reason) = self.b.ambiguous_globs.get(&n.text)
+            && (n.absolute || self.find(&n.text).is_none())
+        {
+            return Err(n.span.err(reason.clone()));
+        }
+        Ok(())
     }
 
     fn inner(&mut self, id: Id, scope: Id, hint: &str) -> Result<String> {
-        self.resolve_value(id);
+        self.resolve_value(id)?;
         self.resolve_associated(id)?;
         if matches!(self.b.nodes[id].kind, "Call" | "Assign" | "Unary") {
-            self.resolve_value(self.b.nodes[id].x());
+            self.resolve_value(self.b.nodes[id].x())?;
             self.resolve_associated(self.b.nodes[id].x())?;
         }
         let n = self.b.nodes[id].clone();

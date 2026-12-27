@@ -381,6 +381,9 @@ impl Parser<'_> {
         if primitive(self.text()) || self.params.iter().any(|p| p == self.text()) {
             return Ok(self.next().text);
         }
+        if let Some(reason) = self.b.ambiguous_globs.get(self.peek().path()) {
+            return Err(at.err(reason.clone()));
+        }
         Err(self.expected("a type"))
     }
     fn sequence_type(&mut self, at: Span) -> Result<String> {

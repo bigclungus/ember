@@ -1620,3 +1620,72 @@ fn niche_patterns_require_typed_constants() {
         assert!(b.error.is_some(), "{bad}");
     }
 }
+
+#[test]
+fn glob_priority_is_independent_of_declaration_order() {
+    let definitions = "mod modA { mod someMod { fn x() = 1 } fn f() = 7; struct Item { a: Uint } }
+      mod modB { fn f() = 8 }
+      mod someMod { fn x() = 2 }
+      struct Item { b: Uint }";
+    for imports in ["use modA::*; use modB::f;", "use modB::f; use modA::*;"] {
+        let src = format!(
+            "{imports} {definitions}
+          fn main() {{
+            let v = Item {{ b: 4 }}
+            *(4000 as *Uint) = someMod::x() + modA::someMod::x() + f() + v.b
+          }}"
+        );
+        let b = compile(&src, |_| None);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+        assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 15);
+    }
+}
+
+#[test]
+fn glob_ambiguity_is_reported_only_on_use() {
+    let src = "mod a { fn f() = 1; mod inner {} struct T }
+               mod b { fn f() = 2; mod inner {} struct T }
+               use a::*; use b::*;";
+    for body in ["", "let f = 4; let n = f", "let x = a::f() + b::f()"] {
+        let b = compile(&format!("{src} fn main() {{ {body} }}"), |_| None);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    }
+    for body in ["f()", "inner::test()", "let n: T = a::T"] {
+        let b = compile(&format!("{src} fn main() {{ {body} }}"), |_| None);
+        assert!(b.error.unwrap().reason.contains("Ambiguous"), "{body}");
+    }
+}
+
+#[test]
+fn glob_discard_filters_only_the_named_source_and_binds_nothing() {
+    let defs = "mod some {
+      mod path { struct Banana { a: Uint } fn apple() = 1 }
+      mod other { mod path { struct Banana { b: Uint } } }
+    }";
+    for imports in [
+        "use ::some::path::*\nuse ::some::path::Banana as _\nuse ::some::other::path::*",
+        "use ::some::other::path::*\nuse ::some::path::{Banana as _, *}",
+        "use ::some::path::{*, Banana as _}\nuse ::some::other::path::*",
+    ] {
+        let src = format!(
+            "{defs}\n{imports}\nfn main() {{
+          let a = ::some::path::Banana {{ a: 2 }}
+          let b = Banana {{ b: 4 }}
+          *(4000 as *Uint) = a.a + b.b + apple()
+        }}"
+        );
+        let b = compile(&src, |_| None);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+        assert!(!b.definitions.contains_key("_"));
+        assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 7);
+    }
+    for line in ["use some::path::missing as _;", "use some::path::* as _;"] {
+        let b = compile(&format!("{defs} {line} fn main() {{}}"), |_| None);
+        assert!(b.error.is_some());
+    }
+    let b = compile(
+        &format!("{defs} use some::path::{{*, apple as _}}; fn main() {{ apple() }}"),
+        |_| None,
+    );
+    assert!(b.error.unwrap().reason.contains("Unknown function apple"));
+}

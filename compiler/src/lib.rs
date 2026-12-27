@@ -166,6 +166,9 @@ pub struct Build {
     pub tokens: Vec<Token>,
     /// Source names and import/export paths, before monomorphization.
     pub definitions: Map<String, Span>,
+    // Bare value names can be shadowed by locals, even in generic bodies.
+    #[serde(skip)]
+    pub(crate) ambiguous_globs: Map<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub package_aliases: Vec<PackageAliases>,
     pub nodes: Vec<Node>,

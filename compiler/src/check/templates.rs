@@ -121,6 +121,12 @@ impl<'a> Template<'a> {
         let signature = self.signatures.get(&id);
         let name = n.global.as_deref().unwrap_or(&n.text);
         let local = self.local(n);
+        if local.is_none()
+            && let Some(reason) = self.b.ambiguous_globs.get(name)
+        {
+            self.error(n, reason);
+            return "";
+        }
         let target = self.a.templates.get(name).copied().or_else(|| {
             self.a
                 .functions

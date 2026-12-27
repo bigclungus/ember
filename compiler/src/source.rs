@@ -249,7 +249,7 @@ impl FileScope {
         }
         self.complete = match self.item {
             Module => token.kind == "identifier",
-            Import => token.kind == "identifier" || matches!(text, "}" | "*"),
+            Import => token.kind == "identifier" || matches!(text, "}" | "*" | "_"),
             Alias => {
                 token.kind == "identifier"
                     || primitive(text)
