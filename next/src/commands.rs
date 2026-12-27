@@ -68,6 +68,7 @@ pub enum Action {
     StepInto,
     StepOut,
     Breakpoint,
+    Chat,
     Inspector,
     Stop,
     Definition,
@@ -102,6 +103,7 @@ impl Action {
             StepOut => "debug-step-out",
             StepInto => "debug-step-into",
             Breakpoint => "debug-breakpoint",
+            Chat => "sparkle",
             Inspector => "layout-sidebar-right",
             Stop => "debug-stop",
             Definition => "go-to-file",
@@ -180,6 +182,7 @@ impl Ide {
                         ("Step out  ·  Shift F11", StepOut),
                         ("Step instruction", Step),
                         ("Toggle breakpoint  ·  F9", Breakpoint),
+                        ("Open assistant  ·  Ctrl I", Chat),
                         ("Toggle CPU inspector", Inspector),
                         ("Set execution speed", Ask(Prompt::Speed)),
                         ("Go to memory address", Ask(Prompt::Address)),
@@ -446,6 +449,11 @@ impl Ide {
                 host("original", "");
             }
             Explorer => self.explorer = !self.explorer,
+            Chat => self.set_chat(!self.chat_open, cx),
+            Inspector if self.chat_open => {
+                self.set_chat(false, cx);
+                self.inspector = true;
+            }
             Inspector => self.inspector = !self.inspector,
             Panel => {
                 self.panel = if self.panel == crate::Panel::Hidden {

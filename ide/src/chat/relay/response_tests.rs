@@ -16,6 +16,7 @@ fn prompt(agent: bool) -> Prompt {
         effort: "high".into(),
         question: "Check this".into(),
         agent,
+        open_tabs: vec!["main.mbr".into()],
         history: vec![],
         entry: "main.mbr".into(),
         diagnostics: "build failed".into(),
@@ -222,7 +223,11 @@ fn bad_request_is_terminal_and_does_not_echo_relay_data() {
     let error = result.unwrap_err().to_string();
     assert!(error.contains("400") && error.contains("tool"), "{error}");
     assert!(!error.contains("private-source") && !error.contains("synthetic-key"));
-    assert!(replies.iter().all(|r| matches!(r, Reply::Progress(_))));
+    assert!(
+        replies
+            .iter()
+            .all(|r| matches!(r, Reply::Progress(_) | Reply::Turn))
+    );
 }
 
 #[test]
@@ -235,7 +240,7 @@ fn interrupted_stream_never_dispatches_unconfirmed_tools() {
     assert!(
         !replies
             .iter()
-            .any(|r| matches!(r, Reply::Review(_) | Reply::Answer(..)))
+            .any(|r| matches!(r, Reply::Write(..) | Reply::Answer(..)))
     );
 }
 
@@ -290,4 +295,88 @@ fn agent_tool_schemas_match_the_web_ide() {
         schemas(requests[0]["tools"].as_array().unwrap()),
         schemas(&browser)
     );
+}
+
+#[test]
+fn agent_runs_past_six_turns_and_compacts_whole_call_batches() {
+    let mut responses = Vec::new();
+    for n in 0..27 {
+        let reasoning = json!({"type":"reasoning","id":format!("rs_{n}"),"summary":[],"encrypted_content":"opaque"});
+        let read = json!({"type":"function_call","name":"read","id":format!("fc_{n}"),
+            "call_id":format!("call_{n}"),"arguments":r#"{"path":"main.mbr","line":"1"}"#});
+        responses.push(sse(&[json!({"type":"response.completed","response":{
+            "status":"completed","id":format!("resp_{n}"),"output":[reasoning,read]}})]));
+    }
+    responses.push(sse(&[json!({"type":"response.completed","response":{
+        "status":"completed","id":"resp_final","output":[message()]}})]));
+    let (result, replies, requests) = run(prompt(true), responses);
+    result.unwrap();
+    assert_eq!(
+        replies.iter().filter(|r| matches!(r, Reply::Turn)).count(),
+        28
+    );
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r,Reply::ToolStart(s) if s=="Read main.mbr"))
+            .count(),
+        27
+    );
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r, Reply::ToolEnd(_, true)))
+            .count(),
+        27
+    );
+    assert!(matches!(replies.last(),Some(Reply::Answer(_,a)) if a=="Checked."));
+    for (n, body) in requests.iter().enumerate() {
+        let input = body["input"].as_array().unwrap();
+        assert!(input.len() <= 80 && serde_json::to_vec(body).unwrap().len() <= 140_000);
+        assert!(body["tools"].as_array().unwrap().len() == 5);
+        let user = input
+            .iter()
+            .position(|item| item["role"] == "user")
+            .unwrap();
+        assert!(input[user].to_string().contains("Check this"));
+        assert!(!input[user].to_string().contains("fn main()"));
+        for group in input[user + 1..].chunks(3) {
+            assert_eq!(group[0]["type"], "reasoning");
+            assert_eq!(group[1]["type"], "function_call");
+            assert_eq!(group[2]["type"], "function_call_output");
+            assert_eq!(group[1]["call_id"], group[2]["call_id"]);
+        }
+        if n > 0 {
+            assert_eq!(
+                input.last().unwrap()["call_id"],
+                json!(format!("call_{}", n - 1))
+            );
+        }
+    }
+}
+
+#[test]
+fn only_public_reasoning_summaries_and_live_text_reach_the_ui() {
+    let reasoning = json!({"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Inspecting files"}],
+        "encrypted_content":"opaque"});
+    let response = sse(&[
+        json!({"type":"response.reasoning_text.delta","delta":"private"}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Inspecting "}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"files"}),
+        json!({"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"Inspecting files"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+        json!({"type":"response.output_text.delta","output_index":1,"delta":"Checked."}),
+        json!({"type":"response.completed","response":{"status":"completed","id":"resp_1","output":[reasoning,message()]}}),
+    ]);
+    let (result, replies, requests) = run(prompt(true), vec![response]);
+    result.unwrap();
+    assert_eq!(requests[0]["reasoning"]["summary"], "auto");
+    let chunks: Vec<&str> = replies
+        .iter()
+        .filter_map(|r| match r {
+            Reply::Summary(s) | Reply::Text(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, ["Inspecting ", "files", "Checked."]);
 }

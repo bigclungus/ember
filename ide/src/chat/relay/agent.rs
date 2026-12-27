@@ -6,14 +6,48 @@ use pi_agent::{AgentContext, AgentLoopConfig, AgentMessage, ToolExecutionMode};
 use pi_core::{
     AiError, Api, AssistantContent, AssistantMessage, AssistantMessageEvent as Event,
     AssistantMessageEventStream as Events, CacheRetention, Context as PiContext, DoneReason,
-    ErrorReason, Message, Model, StopReason, StreamOptions, UserMessage,
+    ErrorReason, Model, StopReason, StreamOptions, UserMessage,
 };
 use pi_provider_openai::{
     openai_responses::build_body_for, openai_responses_shared::ResponsesStreamProcessor,
 };
 use std::collections::{BTreeMap, HashSet};
 
-const MAX_STEPS: usize = 6;
+// The relay bounds each request, not the number of times an agent can
+// call tools. Evict complete exchanges only, never half of a call batch.
+fn fit_request(body: &mut Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec(body)?.len();
+    let input = body["input"]
+        .as_array_mut()
+        .context("Missing relay input")?;
+    while input.len() > 80 || bytes > 140_000 {
+        let mut users = input
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| (item["role"] == "user").then_some(i));
+        let first = users.next().context("Missing user request")?;
+        let range = if let Some(next) = users.next() {
+            first..next
+        } else {
+            // Pi appends the model's reasoning, text and calls followed by
+            // all their results. Retain the user's task and newest exchange.
+            let start = first + 1;
+            let end = input[start..]
+                .windows(2)
+                .position(|pair| {
+                    pair[0]["type"] == "function_call_output"
+                        && pair[1]["type"] != "function_call_output"
+                })
+                .context("Current tool exchange is too large for the relay. Try smaller edits.")?;
+            start..start + end + 1
+        };
+        for item in input.drain(range) {
+            // Each removed item also frees a comma in the nonempty list.
+            bytes -= serde_json::to_vec(&item)?.len() + 1;
+        }
+    }
+    Ok(())
+}
 
 fn payload(model: &Model, mut context: PiContext, effort: &str, tools: bool) -> Result<Value> {
     if !tools {
@@ -31,7 +65,11 @@ fn payload(model: &Model, mut context: PiContext, effort: &str, tools: bool) -> 
     fields.remove("prompt_cache_options");
     fields.remove("reasoning");
     if !effort.is_empty() {
-        fields.insert("reasoning".into(), json!({"effort":effort}));
+        let mut reasoning = json!({"effort":effort});
+        if tools && effort != "none" {
+            reasoning["summary"] = json!("auto");
+        }
+        fields.insert("reasoning".into(), reasoning);
     }
     fields.insert("include".into(), json!(["reasoning.encrypted_content"]));
     let input = fields
@@ -54,17 +92,49 @@ fn payload(model: &Model, mut context: PiContext, effort: &str, tools: bool) -> 
             left = 6500;
         }
     }
-    ensure!(
-        input.len() <= 80 && serde_json::to_vec(&body)?.len() <= 140_000,
-        "Relay request too large. Start a new chat or shorten your prompt."
-    );
+    fit_request(&mut body)?;
     Ok(body)
+}
+
+// Only the provider's public summary is displayable. Never surface
+// reasoning content, encrypted replay data or raw provider events.
+#[derive(Default)]
+struct Summaries {
+    seen: HashSet<(u64, u64)>,
+}
+impl Summaries {
+    fn part(&mut self, index: u64, part: u64, text: &Value, delta: bool, job: &Job) -> Result<()> {
+        if let Some(text) = text.as_str().filter(|s| !s.is_empty()) {
+            let fresh = self.seen.insert((index, part));
+            if fresh || delta {
+                if fresh && self.seen.len() > 1 {
+                    job.emit(Reply::Summary("\n\n".into()))?;
+                }
+                job.emit(Reply::Summary(text.into()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, index: u64, item: &Value, job: &Job) -> Result<()> {
+        if item["type"] == "reasoning"
+            && let Some(parts) = item["summary"].as_array()
+        {
+            for (part, value) in parts.iter().enumerate() {
+                if value["type"] == "summary_text" {
+                    self.part(index, part as u64, &value["text"], false, job)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // Stream text directly to the UI. Only completed output items can drive Pi's
 // tools. Some gateways omit the final output array, others send only that array.
 fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
     let mut sent = false;
+    let mut summaries = Summaries::default();
     let mut completed = BTreeMap::new();
     let mut response = if body.mime_type() == Some("text/event-stream") {
         let reader = BufReader::new(body.with_config().limit(2_000_000).reader());
@@ -83,6 +153,19 @@ fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
             }
             let mut event: Value = serde_json::from_str(data).context("Malformed relay event")?;
             match event["type"].as_str() {
+                Some(
+                    "response.reasoning_summary_text.delta"
+                    | "response.reasoning_summary_text.done",
+                ) => {
+                    let delta = event["type"] == "response.reasoning_summary_text.delta";
+                    summaries.part(
+                        event["output_index"].as_u64().unwrap_or(0),
+                        event["summary_index"].as_u64().unwrap_or(0),
+                        &event[if delta { "delta" } else { "text" }],
+                        delta,
+                        job,
+                    )?;
+                }
                 Some("response.output_text.delta" | "response.refusal.delta") => {
                     if let Some(text) = event["delta"].as_str().filter(|s| !s.is_empty()) {
                         sent = true;
@@ -94,6 +177,7 @@ fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
                         .as_u64()
                         .filter(|&n| n < 32)
                         .context("Invalid output index")?;
+                    summaries.item(index, &event["item"], job)?;
                     ensure!(
                         completed.insert(index, event["item"].take()).is_none(),
                         "Repeated relay output"
@@ -124,6 +208,10 @@ fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
     );
     if response["output"].as_array().is_none_or(Vec::is_empty) {
         response["output"] = Value::Array(completed.into_values().collect());
+    } else if let Some(items) = response["output"].as_array() {
+        for (i, item) in items.iter().enumerate() {
+            summaries.item(i as u64, item, job)?;
+        }
     }
     Ok((response, sent))
 }
@@ -148,7 +236,7 @@ fn to_events(
         match item["type"].as_str() {
             Some("message" | "reasoning") => {}
             Some("function_call") => {
-                ensure!(allow_tools && ids.len() < 8, "Agent tool limit reached");
+                ensure!(allow_tools, "Tools are disabled in Ask mode");
                 let id = item["call_id"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains('|'))
@@ -220,25 +308,22 @@ fn to_events(
 }
 
 impl Prompt {
-    fn step(&self, relay: &Relay, model: Model, context: PiContext, job: &Job) -> Result<Events> {
+    fn step(
+        agent: bool,
+        effort: &str,
+        relay: &Relay,
+        model: Model,
+        context: PiContext,
+        job: &Job,
+    ) -> Result<Events> {
         job.check()?;
-        let turn = context
-            .messages
-            .iter()
-            .filter(|msg| matches!(msg,Message::Assistant(m) if m.tool_calls().next().is_some()))
-            .count()
-            + 1;
-        ensure!(turn <= MAX_STEPS, "Agent step limit reached");
-        job.emit(Reply::Progress(if self.agent {
-            format!("Agent · step {turn} of {MAX_STEPS}")
-        } else {
-            "Waiting for response…".into()
-        }))?;
-        let tools = self.agent && turn < MAX_STEPS;
-        let data = payload(&model, context, &self.effort, tools)?;
+        job.emit(Reply::Turn)?;
+        job.emit(Reply::Progress("Waiting for response…".into()))?;
+        let data = payload(&model, context, effort, agent)?;
+        job.check()?;
         let body = relay.request("responses", Some(data), 180)?;
         let (response, sent) = read_response(body, job)?;
-        to_events(response, sent, model, tools, job.clone())
+        to_events(response, sent, model, agent, job.clone())
     }
     pub(in crate::chat) fn ask(self, relay: Relay, job: &Job) -> Result<()> {
         job.check()?;
@@ -253,14 +338,11 @@ impl Prompt {
         model.max_tokens = 4096;
         let mut config = AgentLoopConfig::new(model);
         config.tool_execution = ToolExecutionMode::Sequential;
-        let prompt = Arc::new(self);
+        let prompt = self;
         let mut context = AgentContext {
             system_prompt: prompt.system(),
             ..AgentContext::default()
         };
-        if prompt.agent {
-            context.tools = tools::registered(prompt.clone(), job.clone());
-        }
         for (question, answer) in &prompt.history {
             context
                 .messages
@@ -275,14 +357,18 @@ impl Prompt {
             context.messages.push(AgentMessage::Assistant(assistant));
         }
         let input = AgentMessage::User(UserMessage::text(prompt.user()));
+        let question = prompt.question.clone();
+        let effort = prompt.effort.clone();
+        let agent = prompt.agent;
+        if agent {
+            context.tools = tools::registered(prompt, job.clone());
+        }
         let stream: pi_core::StreamFn = {
-            let prompt = prompt.clone();
             let job = job.clone();
             Arc::new(move |model, context, _| {
                 // Synchronous, bounded transport runs on Ember's dedicated worker,
                 // so neither a UI thread nor a shared Tokio executor is blocked.
-                let result = prompt
-                    .step(&relay, model, context, &job)
+                let result = Self::step(agent, &effort, &relay, model, context, &job)
                     .map_err(|e| AiError::other(e.to_string()));
                 Box::pin(std::future::ready(result))
             })
@@ -309,6 +395,31 @@ impl Prompt {
                 .as_deref()
                 .unwrap_or("Incomplete relay response")
         );
-        job.emit(Reply::Answer(prompt.question.clone(), final_message.text()))
+        job.emit(Reply::Answer(question, final_message.text()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_limit_keeps_current_request_and_newest_receipts() {
+        let mut input = json!({"input":[
+            {"role":"user","content":"old question"},
+            {"role":"assistant","content":"old answer"},
+            {"role":"user","content":"current question"},
+            {"type":"function_call","call_id":"first"},
+            {"type":"function_call_output","call_id":"first","output":"x".repeat(140_000)},
+            {"type":"reasoning","id":"keep"},
+            {"type":"function_call","call_id":"keep"},
+            {"type":"function_call_output","call_id":"keep","output":"done"}
+        ]});
+        fit_request(&mut input).unwrap();
+        assert_eq!(input["input"].as_array().unwrap().len(), 4);
+        assert_eq!(input["input"][0]["content"], "current question");
+        assert_eq!(input["input"][1]["id"], "keep");
+        input["input"][3]["output"] = json!("z".repeat(140_000));
+        assert!(fit_request(&mut input).is_err());
     }
 }

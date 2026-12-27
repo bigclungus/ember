@@ -1,7 +1,9 @@
+import {createDock} from './chat.js';
 import {createEngine} from './engine.js';
 import {load, save, openFolder, openZip, downloadZip} from './storage.js';
 
 const pending: unknown[] = [];
+const dock=createDock(message=>pending.push(message));
 const engine = createEngine(result => pending.push({result}), event => pending.push(event));
 const loading = document.querySelector<HTMLElement>('#loading')!;
 const status = document.querySelector<HTMLElement>('#status')!;
@@ -45,6 +47,11 @@ async function pick(folder: boolean) {
 function host(command: string, data: string): string {
   try {
     switch (command) {
+      case 'reset-chat':dock.reset();break;
+      case 'chat':dock.toggle(data==='open');break;
+      case 'select':dock.select(JSON.parse(data));break;
+      case 'valid':return dock.valid(Number(data))?'yes':'no';
+      case 'written':dock.result(JSON.parse(data));break;
       case 'references': return JSON.stringify(references);
       case 'theme':
         if (data) localStorage.setItem(themeKey, data);
@@ -52,7 +59,9 @@ function host(command: string, data: string): string {
       case 'load': { const state = load(); return state ? JSON.stringify(state) : ''; }
       case 'save':
         if (readFailure) return saveFailure = readFailure;
-        save(JSON.parse(data));
+        const state=JSON.parse(data);
+        dock.save(state);
+        save(state);
         saveFailure = '';
         break;
       case 'next': return pending.length ? JSON.stringify(pending.shift()) : '';

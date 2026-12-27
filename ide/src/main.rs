@@ -768,7 +768,7 @@ impl Ide {
             }
         }
         self.poll_share(w, cx);
-        if self.chat.poll(w, cx) {
+        if self.poll_chat(w, cx) {
             cx.notify();
         }
         if let Some(ed) = self.current() {

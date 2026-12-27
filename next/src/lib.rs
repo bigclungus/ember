@@ -1,5 +1,6 @@
 //! The browser runs the same GPUI document, Explorer and language services
 //! as native Ember. A worker owns the compiler and CPU, the tab owns storage.
+mod chat;
 mod commands;
 mod frame;
 #[path = "../../ide/src/inspector.rs"]
@@ -93,6 +94,9 @@ enum Message {
     Result(Reply),
     Progress(Reply),
     Page(frame::Page),
+    Chat(bool),
+    Edit(chat::Edit),
+    Reveal(String),
     Import(Project),
     Error(String),
 }
@@ -120,6 +124,8 @@ struct Ide {
     panel_height: f32,
     dragging: Option<Divider>,
     inspector: bool,
+    chat_open: bool,
+    selection: Option<(String, std::ops::Range<usize>)>,
     cpu_width: f32,
     speed: u32,
     expanded: BTreeMap<String, usize>,
@@ -187,6 +193,8 @@ impl Ide {
             panel_height: 165.,
             dragging: None,
             inspector: true,
+            chat_open: false,
+            selection: None,
             cpu_width: 266.,
             speed: 0,
             expanded: Default::default(),
@@ -255,6 +263,9 @@ impl Ide {
 
     fn replace(&mut self, mut p: Project, w: &mut Window, cx: &mut Cx) {
         self.stop(cx);
+        host("reset-chat", "");
+        self.chat_open = false;
+        self.selection = None;
         self.editors.clear();
         self.errors.clear();
         self.output.clear();
@@ -281,6 +292,7 @@ impl Ide {
     fn edited(&mut self, cx: &mut Cx) {
         self.stop(cx);
         self.save();
+        self.selection = None;
         self.frame = None;
         self.status = "Saved in this browser".into();
         self.pending = Some(Instant::now() + Duration::from_millis(380));
@@ -460,6 +472,7 @@ impl Ide {
         } else if !r.ok && matches!(job, Some("check" | "build")) {
             self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
         }
+        self.selection = None;
         self.errors = r
             .diagnostics
             .into_iter()
@@ -516,6 +529,7 @@ impl Ide {
         if !self.project.breaks.remove(&point) {
             self.project.breaks.insert(point);
         }
+        self.save();
         self.marks(cx);
         cx.notify();
     }
@@ -564,6 +578,7 @@ impl Ide {
                 cx.notify();
             }
         }
+        self.sync_selection(cx);
         let msg = host("next", "");
         if msg.is_empty() {
             return;
@@ -578,6 +593,9 @@ impl Ide {
                     }
                 }
             }
+            Ok(Message::Chat(show)) => self.set_chat(show, cx),
+            Ok(Message::Reveal(path)) => self.open(path.trim_start_matches('/'), None, w, cx),
+            Ok(Message::Edit(edit)) => self.agent_edit(edit, w, cx),
             Ok(Message::Page(page)) => {
                 if let Some(frame) = &mut self.frame {
                     frame.accept(page)

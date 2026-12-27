@@ -33,7 +33,7 @@ test('the native preview and original IDE coexist under the same app prefix', as
   const preview = (await get('/next/')).body.toString();
   assert.match(preview,/app\.js\?v=[\da-f]{16}/);
   assert.doesNotMatch(preview,/monaco|ide\.js/);
-  for (const file of ['app.js','worker.js','ember_next.js','ember.png','font-license.txt']) {
+  for (const file of ['app.js','worker.js','chat.html','chat.js','ember_next.js','ember.png','font-license.txt']) {
     assert.equal((await get('/next/'+file)).status,200,file);
   }
   assert.equal((await get('/next/Cargo.toml')).status,404);

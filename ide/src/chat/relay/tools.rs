@@ -5,17 +5,18 @@ use pi_agent::{AgentTool, AgentToolRef, ToolContext, ToolExecutionMode, ToolResu
 use pi_core::AbortSignal;
 use pi_tools::ToolError;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 struct EmberTool {
     name: &'static str,
     description: &'static str,
     args: &'static [&'static str],
-    prompt: Arc<Prompt>,
+    prompt: Arc<Mutex<Prompt>>,
     job: Job,
 }
 
-pub(super) fn registered(prompt: Arc<Prompt>, job: Job) -> Vec<AgentToolRef> {
+pub(super) fn registered(prompt: Prompt, job: Job) -> Vec<AgentToolRef> {
+    let prompt = Arc::new(Mutex::new(prompt));
     let tool = |name: &'static str,
                 description: &'static str,
                 args: &'static [&'static str]|
@@ -36,18 +37,18 @@ pub(super) fn registered(prompt: Arc<Prompt>, job: Job) -> Vec<AgentToolRef> {
         ),
         tool(
             "read",
-            "Read numbered lines of an attached file, starting at line.",
+            "Read an attached file from line, or list workspace paths from line when path is empty.",
             &["path", "line"],
         ),
         tool("search", "Find literal text in the workspace.", &["query"]),
         tool(
             "check",
-            "Check an entire Ember or assembly program in isolation. No execution.",
+            "For workspace builds or isolated CPU runs, use language 'build' or 'run' and source equal to the entry path (empty for current). For scratch checks use language 'ember' or 'asm' and literal source. No peripheral execution.",
             &["language", "source"],
         ),
         tool(
             "propose",
-            "Offer a single exact, unique snippet replacement for user review.",
+            "Write one exact, unique snippet replacement immediately. For a new or empty file use empty before and full contents in after.",
             &["path", "before", "after"],
         ),
     ]
@@ -58,6 +59,68 @@ fn bounded(text: &str) -> &str {
         "No results"
     } else {
         clip(text, 5000)
+    }
+}
+
+impl EmberTool {
+    fn label(&self, args: &Value, prompt: &Prompt) -> String {
+        // Display only a name from the attached workspace, never arbitrary
+        // model arguments, proposed snippets or the contents of a file.
+        let filename = || {
+            prompt
+                .files
+                .iter()
+                .find(|f| Some(f.path.as_str()) == args["path"].as_str())
+                .and_then(|f| f.path.rsplit('/').next())
+                .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                .map_or("file", |name| clip(name, 80))
+        };
+        match self.name {
+            "read" if args["path"] == "" => "List workspace files".into(),
+            "read" => format!("Read {}", filename()),
+            "propose" => format!("Write {}", filename()),
+            "check" if args["language"] == "build" => "Build workspace".into(),
+            "check" if args["language"] == "run" => "Run on isolated CPU".into(),
+            "check" => "Check program".into(),
+            "reference" => "Search Ember reference".into(),
+            _ => "Search workspace".into(),
+        }
+    }
+
+    fn outcome(&self, result: &anyhow::Result<String>) -> Reply {
+        let Ok(text) = result else {
+            return Reply::ToolEnd("Failed".into(), false);
+        };
+        let (label, ok) = match self.name {
+            "read" | "search" if text == "No matching code in the workspace" => {
+                ("No matches".into(), true)
+            }
+            "read" | "search" => {
+                let n = text.lines().count();
+                (
+                    format!("{n} {}", if n == 1 { "line" } else { "lines" }),
+                    true,
+                )
+            }
+            "check"
+                if [
+                    "Compiled\n",
+                    "Assembled ",
+                    "Checked library ",
+                    "Built ",
+                    "Finished ",
+                ]
+                .iter()
+                .any(|s| text.starts_with(*s)) =>
+            {
+                ("Passed".into(), true)
+            }
+            "check" => ("Check failed".into(), false),
+            "propose" => ("Applied".into(), true),
+            _ if text.is_empty() => ("No matches".into(), true),
+            _ => ("Found references".into(), true),
+        };
+        Reply::ToolEnd(label, ok)
     }
 }
 
@@ -83,7 +146,7 @@ impl AgentTool for EmberTool {
     }
 
     fn execution_mode(&self) -> Option<ToolExecutionMode> {
-        // Preserve the order of proposals in the review queue.
+        // A write must be acknowledged before the next tool takes its snapshot.
         Some(ToolExecutionMode::Sequential)
     }
 
@@ -98,13 +161,17 @@ impl AgentTool for EmberTool {
         if cancelled() {
             return Err(ToolError::Aborted);
         }
+        let mut prompt = self.prompt.lock().map_err(|_| ToolError::Aborted)?;
         self.job
-            .emit(Reply::Progress(format!("Agent · {}", self.name)))
+            .emit(Reply::ToolStart(self.label(&args, &prompt)))
             .map_err(|_| ToolError::Aborted)?;
-        let result = self.prompt.tool(self.name, &args, &self.job);
+        let result = prompt.tool(self.name, &args, &self.job);
         if cancelled() {
             return Err(ToolError::Aborted);
         }
+        self.job
+            .emit(self.outcome(&result))
+            .map_err(|_| ToolError::Aborted)?;
         match result {
             Ok(output) => Ok(ToolResult::text(bounded(&output))),
             Err(error) => Err(ToolError::failed(bounded(&error.to_string()))),
@@ -128,16 +195,17 @@ mod tests {
             tx,
             cancelled: cancelled.clone(),
         };
-        let prompt = Arc::new(Prompt {
+        let prompt = Prompt {
             model: "auto".into(),
             effort: String::new(),
             question: "Inspect".into(),
             history: vec![],
             agent: true,
+            open_tabs: vec![],
             files: vec![],
             entry: String::new(),
             diagnostics: String::new(),
-        });
+        };
         let tools = registered(prompt, job);
         assert_eq!(
             tools.iter().map(|tool| tool.name()).collect::<Vec<_>>(),
@@ -148,11 +216,13 @@ mod tests {
         let args = json!({"path":"Cargo.toml","line":"1"});
         let output = read.execute(args.clone(), &ctx, None).await.unwrap();
         assert!(output.text_output().contains("No matching code"));
-        assert!(matches!(rx.try_recv(), Ok(Reply::Progress(_))));
+        assert!(matches!(rx.try_recv(), Ok(Reply::ToolStart(s)) if s == "Read file"));
+        assert!(matches!(rx.try_recv(), Ok(Reply::ToolEnd(s, true)) if s == "No matches"));
         let patch = json!({"path":"Cargo.toml","before":"one","after":"two"});
         let error = tools[4].execute(patch, &ctx, None).await.unwrap_err();
         assert_eq!(error.message(), "Outside the workspace");
-        assert!(matches!(rx.try_recv(), Ok(Reply::Progress(_))));
+        assert!(matches!(rx.try_recv(), Ok(Reply::ToolStart(_))));
+        assert!(matches!(rx.try_recv(), Ok(Reply::ToolEnd(_, false))));
         let (handle, signal) = pi_core::AbortHandle::new();
         handle.abort();
         assert_eq!(

@@ -6,6 +6,8 @@ const files: Record<string, [string, string]> = {
   '/next/': ['next/index.html', 'text/html; charset=utf-8'],
   '/next/ember.png': ['next/ember.png', 'image/png'],
   '/next/font-license.txt': ['next/font-license.txt', 'text/plain; charset=utf-8'],
+  '/next/chat.js': ['next/chat.js', 'text/javascript; charset=utf-8'],
+  '/next/chat.html': ['next/chat.html', 'text/html; charset=utf-8'],
   '/next/app.js': ['next/app.js', 'text/javascript; charset=utf-8'],
   '/next/worker.js': ['next/worker.js', 'text/javascript; charset=utf-8'],
   '/next/ember_next.js': ['next/ember_next.js', 'text/javascript; charset=utf-8'],

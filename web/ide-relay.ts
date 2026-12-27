@@ -69,7 +69,11 @@ export async function relay(cfg: Relay, signal: AbortSignal, body?: object) {
     );
   return res;
 }
-export async function completion(res: Response, emit: (text: string) => void): Promise<Message> {
+export async function completion(
+  res: Response,
+  emit: (text: string) => void,
+  summary?: (text: string) => void,
+): Promise<Message> {
   const calls: Call[] = [];
   let text = '',
     ended = false,
@@ -82,6 +86,16 @@ export async function completion(res: Response, emit: (text: string) => void): P
     if (choice.finish_reason) {
       ended = true;
       finish = choice.finish_reason;
+    }
+    // Only display fields explicitly marked as provider summaries. Do not
+    // render or replay raw reasoning, reasoning_content or encrypted items.
+    if (typeof msg?.reasoning_summary === 'string') summary?.(msg.reasoning_summary);
+    else if (Array.isArray(msg?.reasoning_summary)) {
+      for (const part of msg.reasoning_summary)
+        if (part?.type === 'summary_text' && typeof part.text === 'string') summary?.(part.text);
+    } else if (Array.isArray(msg?.reasoning_details)) {
+      for (const part of msg.reasoning_details)
+        if (part?.type === 'reasoning.summary' && typeof part.summary === 'string') summary?.(part.summary);
     }
     if (typeof msg?.content === 'string') {
       text += msg.content;
@@ -129,6 +143,71 @@ export async function completion(res: Response, emit: (text: string) => void): P
   if (!text && !calls.length) throw Error('Empty response from RelayPool.');
   if (Array.from(calls).some((c) => !c?.id || !c.function?.name)) throw Error('Incomplete tool call.');
   return { role: 'assistant', content: text, ...(calls.length ? { tool_calls: calls } : {}) };
+}
+
+interface ChatEvents {
+  start(): void;
+  text(chunk: string): void;
+  summary(chunk: string): void;
+  message(completed: Message): void;
+  tool(call: Call): Promise<string>;
+}
+
+// Keep the initial instructions and current request. Remove entire old
+// exchanges to fit the hosted relay, never individual tool receipts.
+function fitRequest(body: { messages: Message[] }) {
+  const messages = body.messages;
+  const encoder = new TextEncoder();
+  while (messages.length > 80 || encoder.encode(JSON.stringify(body)).length > 140_000) {
+    const user = messages.map(m => m.role).lastIndexOf('user');
+    if (user > 1) {
+      messages.splice(1, 2); // earlier user and assistant
+      continue;
+    }
+    const next = messages.findIndex((m, i) => i > user + 1 && m.role === 'assistant');
+    if (next < 0) throw Error('The current request is too large. Share less context or shorten your prompt.');
+    messages.splice(user + 1, next - user - 1);
+  }
+}
+
+export async function runChat(
+  cfg: Relay, signal: AbortSignal, messages: Message[], agent: boolean, events: ChatEvents, send = relay,
+) {
+  const body = {
+    model: cfg.model,
+    messages,
+    stream: true,
+    max_tokens: 4096,
+    ...(cfg.effort ? { reasoning_effort: cfg.effort } : {}),
+    ...(agent ? { tools } : {}),
+  };
+  for (;;) {
+    signal.throwIfAborted();
+    fitRequest(body);
+    events.start();
+    // Each request gets its own network deadline. Stop cancels the entire run.
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
+    const res = await send(cfg, attempt, body);
+    const msg = await completion(
+      res,
+      chunk => { attempt.throwIfAborted(); events.text(chunk); },
+      chunk => { attempt.throwIfAborted(); events.summary(chunk); },
+    );
+    attempt.throwIfAborted();
+    events.message(msg);
+    if (!msg.tool_calls) return msg.content;
+    if (!agent) throw Error('The model requested tools in Ask mode.');
+    messages.push(msg);
+    let remaining = 6500;
+    for (const call of msg.tool_calls) {
+      signal.throwIfAborted();
+      const result = await events.tool(call);
+      signal.throwIfAborted();
+      const content = result.slice(0, remaining);
+      remaining -= content.length;
+      messages.push({ role: 'tool', content: content || 'Tool output limit', tool_call_id: call.id });
+    }
+  }
 }
 export function searchDocs(parts: string[], query: string, budget: number) {
   const terms = [...new Set(query.toLowerCase().match(/[a-z_@][a-z0-9_:]*/g) ?? [])]
@@ -181,20 +260,20 @@ export const tools = [
   tool('reference', 'Search current Ember and EmberASM docs, syntax, examples or instructions.', {
     query: 'short terms',
   }),
-  tool('read', 'Read numbered lines within the attached scope.', {
-    path: 'exact path',
-    line: 'first line number',
+  tool('read', 'Read numbered lines in the shared scope, or list available files.', {
+    path: 'exact path, or empty string to list files',
+    line: 'first line or file number, starting at 1',
   }),
   tool('search', 'Find literal text across attached code.', { query: 'symbol or text' }),
   tool(
     'check',
-    'Compile a complete Ember program or assemble a complete EmberASM program in isolation. Returns diagnostics and generated assembly. No execution.',
-    { language: 'ember or asm', source: 'entire program' },
+    'Compile a scratch program. In workspace scope, build or run a shared entry in an isolated CPU simulator without hardware, network or disk access.',
+    { language: 'ember or asm for scratch code, build or run for workspace', source: 'scratch code, or workspace entry path (empty string uses current entry)' },
   ),
   tool(
     'propose',
-    'Propose an exact, unique text replacement in an attached editable file. User reviews the diff. No change until accepted.',
-    { path: 'exact path', before: 'nonempty exact code, no line numbers', after: 'replacement code' },
+    'Apply one exact, unique replacement in shared editable code immediately. In workspace mode, use empty before to create a new file.',
+    { path: 'exact path', before: 'exact code without line numbers, or empty for new or empty file', after: 'replacement code' },
   ),
 ];
 export interface Attachment {
@@ -203,8 +282,20 @@ export interface Attachment {
   code: string;
   editable: boolean;
 }
+export function workspaceContext(files: Attachment[], entry: string, tabs: string[], active?: string) {
+  const paths = new Set(files.map(f => f.path));
+  // File contents stay local until the agent explicitly asks for them.
+  const listing = [...paths].slice(0, 30);
+  return {
+    scope: 'workspace', active: active && paths.has(active) ? active : undefined,
+    entry, openTabs: tabs.filter(path => paths.has(path)).slice(0, 30),
+    files: listing, totalFiles: paths.size,
+    ...(listing.length < paths.size ? { nextFile: listing.length + 1 } : {}),
+  };
+}
 export function replacement(a: Attachment, before: string, after: string) {
   if (!a.editable) throw Error('Read-only file.');
+  if (!a.code && !before && after) return { offset: 0, before, after };
   const offset = a.code.indexOf(before);
   if (!before || offset < 0 || a.code.lastIndexOf(before) !== offset || before === after)
     throw Error('Choose one unique, exact snippet to replace.');
@@ -213,6 +304,19 @@ export function replacement(a: Attachment, before: string, after: string) {
 export function readScope(files: Attachment[], name: string, args: Record<string, string>) {
   const hits: string[] = [];
   let left = 5000;
+  if (name === 'read' && !args.path) {
+    const start = Math.max(0, (parseInt(args.line) || 1) - 1);
+    for (let i = start; i < files.length; i++) {
+      const hit = (i + 1) + ' ' + files[i].path;
+      if (hit.length > left || hits.length >= 80) {
+        hits.push('Next file number ' + (i + 1));
+        break;
+      }
+      hits.push(hit);
+      left -= hit.length + 1;
+    }
+    return hits.join('\n') || 'No more files.';
+  }
   for (const f of files) {
     if (name === 'read' && args.path !== f.path) continue;
     const start = name === 'read' ? Math.max(0, (parseInt(args.line) || 1) - f.line) : 0;

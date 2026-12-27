@@ -6,6 +6,7 @@ export type Workspace = {
   entry: string;
   dirs: string[];
   tabs: string[];
+  breaks?: [string,number][];
 };
 
 // Nothing in this module reads the original IDE's workspace or stores disk handles.
@@ -81,7 +82,9 @@ class Snapshot {
       previous.active : entry || paths[0] || '';
     const tabs = new Set(previous?.tabs.filter(p => Object.hasOwn(files, p)));
     if (active) tabs.add(active);
-    return { files, entry, active, dirs: [...this.dirs].sort(), tabs: [...tabs] };
+    const breaks = previous?.breaks?.filter(([path,line])=>
+      (Object.hasOwn(files,path)||path==='<assembly>') && Number.isSafeInteger(line) && line>0);
+    return { files, entry, active, dirs: [...this.dirs].sort(), tabs: [...tabs], ...(breaks?{breaks}:{}) };
   }
 }
 

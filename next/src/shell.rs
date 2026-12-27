@@ -19,6 +19,7 @@ impl Ide {
         } else {
             use Action::*;
             let a = match key.key.as_str() {
+                "i" if cmd => Chat,
                 "f1" => Ask(Prompt::Commands),
                 "f5" if shift => Stop,
                 "f5" => Run,
@@ -55,14 +56,24 @@ impl Ide {
         cx.notify();
     }
     fn cpu_space(&self, w: &Window) -> f32 {
+        if self.chat_open {
+            return 0.;
+        }
         if self.inspector && content_size(w).0 > 640. {
             self.cpu_width.min((content_size(w).0 * 0.38).max(252.))
         } else {
             0.
         }
     }
+    fn right_space(&self, w: &Window) -> f32 {
+        if self.chat_open {
+            if content_size(w).0 < 730. { 0. } else { 415. }
+        } else {
+            self.cpu_space(w)
+        }
+    }
     fn available_files(&self, w: &Window) -> f32 {
-        let budget = content_size(w).0 - self.cpu_space(w) - RAIL - 386.;
+        let budget = content_size(w).0 - self.right_space(w) - RAIL - 386.;
         if self.explorer && budget >= 182. {
             self.explorer_width.min(budget)
         } else {
@@ -70,7 +81,7 @@ impl Ide {
         }
     }
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
-        (content_size(w).0 - self.available_files(w) - self.cpu_space(w) - RAIL - 6.).max(0.)
+        (content_size(w).0 - self.available_files(w) - self.right_space(w) - RAIL - 6.).max(0.)
     }
     fn header(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = content_size(w).0;
@@ -242,6 +253,7 @@ impl Ide {
             .border_color(rgb(EDGE));
         for (id, tip_text, action) in [
             ("files", "Explorer", Action::Explorer),
+            ("sparkle", "Ember assistant  ·  Ctrl I", Action::Chat),
             ("search", "Search workspace", Action::Ask(Prompt::Search)),
             (
                 "symbol-method",
@@ -257,7 +269,9 @@ impl Ide {
             if id == "link" {
                 rail = rail.child(div().flex_1());
             }
-            let on = (id == "files" && self.explorer) || (id == "split-horizontal" && self.live);
+            let on = (id == "sparkle" && self.chat_open)
+                || (id == "files" && self.explorer)
+                || (id == "split-horizontal" && self.live);
             rail = rail.child(
                 hit(id, cx, move |s, w, cx| s.act(action.clone(), w, cx))
                     .w_full()
@@ -488,6 +502,9 @@ impl Render for Ide {
                                     .child(self.output_panel(cx))
                             }),
                     )
+                    .when(self.chat_open, |b| {
+                        b.child(div().w(px(self.right_space(w))).h_full().flex_none())
+                    })
                     .when(cpu > 0., |b| {
                         b.child(divider(Divider::Cpu, cx))
                             .child(self.cpu(cx).w(px(cpu)))

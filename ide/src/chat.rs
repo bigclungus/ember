@@ -1,4 +1,4 @@
-//! RelayPool chat. Credentials, drafts, history and proposals belong only to
+//! RelayPool chat. Credentials, drafts, history and tool requests belong only to
 //! this window. Switching workspaces drops the session and cancels its job.
 mod login;
 mod relay;
@@ -102,6 +102,106 @@ impl Connection {
 
 type Field = Entity<InputState>;
 
+// Activity is for display only. The next prompt and Copy response use
+// just the final answer, never summaries, tool receipts or partial text.
+struct Exchange {
+    question: String,
+    answer: String,
+    activity: Activity,
+    collapsed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Message(String),
+    Summary(String),
+    Tool {
+        label: String,
+        result: Option<(String, bool)>,
+    },
+}
+
+#[derive(Default)]
+struct Activity {
+    entries: Vec<Entry>,
+    turn_start: usize,
+    omitted: bool,
+}
+
+impl Activity {
+    // Limit the visible backlog independently of the agent's run length.
+    fn bound(&mut self) {
+        let mut left = 64 * 1024;
+        let mut keep = 0;
+        for entry in self.entries.iter().rev().take(96) {
+            let bytes = match entry {
+                Entry::Message(s) | Entry::Summary(s) => s.len(),
+                Entry::Tool { label, result } => {
+                    label.len() + result.as_ref().map_or(0, |(s, _)| s.len())
+                }
+            };
+            if bytes > left {
+                break;
+            }
+            left -= bytes;
+            keep += 1;
+        }
+        let remove = self.entries.len() - keep;
+        if remove > 0 {
+            self.entries.drain(..remove);
+            self.turn_start = self.turn_start.saturating_sub(remove);
+            self.omitted = true;
+        }
+    }
+
+    fn turn(&mut self) {
+        self.turn_start = self.entries.len();
+    }
+
+    fn append(&mut self, chunk: String, summary: bool) {
+        if chunk.is_empty() {
+            return;
+        }
+        match (self.entries[self.turn_start..].last_mut(), summary) {
+            (Some(Entry::Message(text)), false) | (Some(Entry::Summary(text)), true) => {
+                text.push_str(&chunk);
+            }
+            (_, true) => self.entries.push(Entry::Summary(chunk)),
+            (_, false) => self.entries.push(Entry::Message(chunk)),
+        }
+        self.bound();
+    }
+
+    fn start_tool(&mut self, label: String) {
+        self.entries.push(Entry::Tool {
+            label,
+            result: None,
+        });
+        self.bound();
+    }
+
+    fn end_tool(&mut self, detail: String, success: bool) {
+        if let Some(Entry::Tool { result, .. }) = self.entries.last_mut() {
+            *result = Some((detail, success));
+            self.bound();
+        }
+    }
+
+    fn finish(&mut self) -> Self {
+        // The last model turn has now arrived as a complete answer, even
+        // if its streaming text was split by one or more summary items.
+        let mut completed = std::mem::take(self);
+        let mut index = 0;
+        let start = completed.turn_start;
+        completed.entries.retain(|entry| {
+            let keep = index < start || !matches!(entry, Entry::Message(_));
+            index += 1;
+            keep
+        });
+        completed
+    }
+}
+
 pub(crate) struct Chat {
     base: Field,
     key: Field,
@@ -113,12 +213,11 @@ pub(crate) struct Chat {
     running: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     status: String,
     failure: Option<String>,
-    history: Vec<(String, String)>,
+    history: Vec<Exchange>,
     prompt: String,
-    answer: String,
+    activity: Activity,
     last: String,
-    review: Vec<Patch>,
-    diff: Option<String>,
+    write: Option<(Patch, mpsc::Sender<Result<(), String>>)>,
     preview: Option<serde_json::Value>,
     scroll: ScrollHandle,
 }
@@ -155,16 +254,16 @@ impl Chat {
             failure: None,
             history: vec![],
             prompt: String::new(),
-            answer: String::new(),
+            activity: Activity::default(),
             last: String::new(),
-            review: vec![],
-            diff: None,
+            write: None,
             preview: None,
             scroll: ScrollHandle::new(),
         }
     }
 
     fn cancel(&mut self) {
+        self.write = None;
         if let Some((_, cancel)) = self.running.take() {
             cancel.store(true, Ordering::Relaxed);
             self.status = "Stopped".into();
@@ -176,8 +275,6 @@ impl Chat {
         self.clear_turn();
         self.history.clear();
         self.last.clear();
-        self.review.clear();
-        self.diff = None;
         self.preview = None;
         self.status.clear();
     }
@@ -185,7 +282,7 @@ impl Chat {
     fn clear_turn(&mut self) {
         self.failure = None;
         self.prompt.clear();
-        self.answer.clear();
+        self.activity = Activity::default();
     }
 
     fn spawn(&mut self, task: impl FnOnce(&Job) -> Result<()> + Send + 'static) {
@@ -255,7 +352,10 @@ impl Chat {
 
     pub(crate) fn poll(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         let mut changed = false;
-        while let Some((rx, _)) = &self.running {
+        // Yield to input and painting even when the relay is continuously
+        // streaming. Stop stays responsive on long runs.
+        for _ in 0..512 {
+            let Some((rx, _)) = &self.running else { break };
             let msg = match rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -272,25 +372,48 @@ impl Chat {
                     self.running = None;
                 }
                 Reply::Progress(s) => self.status = s,
+                Reply::Turn => self.activity.turn(),
                 Reply::Text(chunk) => {
-                    self.answer.push_str(&chunk);
+                    self.status = "Responding…".into();
+                    self.activity.append(chunk, false);
                     self.scroll.scroll_to_bottom();
                 }
-                Reply::Review(p) => self.review.push(p),
+                Reply::Summary(chunk) => {
+                    self.status = "Thinking…".into();
+                    self.activity.append(chunk, true);
+                    self.scroll.scroll_to_bottom();
+                }
+                Reply::ToolStart(label) => {
+                    self.status = "Using workspace tools…".into();
+                    self.activity.start_tool(label);
+                    self.scroll.scroll_to_bottom();
+                }
+                Reply::ToolEnd(detail, success) => {
+                    self.activity.end_tool(detail, success);
+                    self.scroll.scroll_to_bottom();
+                }
+                Reply::Write(patch, ack) => {
+                    self.write = Some((patch, ack));
+                    break;
+                }
                 Reply::Answer(q, a) => {
-                    self.history.push((q, a));
+                    self.history.push(Exchange {
+                        question: q,
+                        answer: a,
+                        activity: self.activity.finish(),
+                        collapsed: true,
+                    });
                     while self.history.len() > 5
                         || self.history.len() > 1
                             && self
                                 .history
                                 .iter()
-                                .map(|(q, a)| q.len() + a.len())
+                                .map(|item| item.question.len() + item.answer.len())
                                 .sum::<usize>()
                                 > 12000
                     {
                         self.history.remove(0);
                     }
-                    self.answer.clear();
                     self.prompt.clear();
                     self.running = None;
                     self.status.clear();
@@ -308,7 +431,7 @@ impl Chat {
                         if self.question.read(cx).value().is_empty() {
                             self.question
                                 .update(cx, |ed, cx| ed.set_value(self.prompt.clone(), w, cx));
-                            if self.answer.is_empty() {
+                            if self.activity.entries.is_empty() {
                                 self.prompt.clear();
                             }
                         }
@@ -346,18 +469,23 @@ mod panel;
 impl Ide {
     pub(crate) fn start_chat(&mut self, w: &mut Window, cx: &mut Cx) {
         self.chat_open = true;
-        if self.chat.connection.is_some()
-            && !self.chat.config
-            && self.chat.preview.is_none()
-            && self.chat.diff.is_none()
-        {
+        if self.chat.connection.is_some() && !self.chat.config && self.chat.preview.is_none() {
             self.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
         }
         cx.notify();
     }
 
-    // Workspace context never depends on the current keyboard focus, editor
-    // selection, or whether the user has any tabs open.
+    // Keep generated assembly, SDK docs and read-only reference tabs out of
+    // both the workspace snapshot and the open file list.
+    fn chat_tabs(&self) -> Vec<String> {
+        self.project
+            .tabs
+            .iter()
+            .filter(|path| self.project.files.contains_key(*path))
+            .cloned()
+            .collect()
+    }
+
     fn attachments(&self) -> Vec<Attachment> {
         let p = &self.project;
         let first = if p.files.contains_key(&p.active) {
@@ -410,8 +538,14 @@ impl Ide {
             model,
             effort,
             question: question.clone(),
-            history: self.chat.history.clone(),
+            history: self
+                .chat
+                .history
+                .iter()
+                .map(|item| (item.question.clone(), item.answer.clone()))
+                .collect(),
             agent: self.chat.agent,
+            open_tabs: self.chat_tabs(),
             files: self.attachments(),
             entry: self.project.entry.clone(),
             diagnostics: self.chat_diagnostics(),
@@ -420,7 +554,7 @@ impl Ide {
         self.chat.prompt = question.clone();
         self.chat.last = question;
         self.chat.preview = None;
-        self.chat.status = "Preparing reference excerpts…".into();
+        self.chat.status = "Preparing workspace context…".into();
         self.chat
             .question
             .update(cx, |ed, cx| ed.set_value("", w, cx));
@@ -429,31 +563,104 @@ impl Ide {
         cx.notify();
     }
 
-    fn review_chat(&mut self, accept: bool, w: &mut Window, cx: &mut Cx) {
-        if self.chat.review.is_empty() {
-            return;
+    // Serialize changes on the UI thread, acknowledging only a committed
+    // edit. The relay worker cannot race ahead with a stale file snapshot.
+    pub(crate) fn poll_chat(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
+        let changed = self.chat.poll(w, cx);
+        if let Some((patch, ack)) = self.chat.write.take() {
+            let result = self.write_chat(patch, w, cx);
+            if let Err(e) = &result {
+                self.error(format!("Agent edit failed. {e}"));
+            }
+            let _ = ack.send(result.map_err(|_| {
+                "Write failed. The file may have changed or could not be saved.".to_string()
+            }));
         }
-        let patch = self.chat.review.remove(0);
-        self.chat.diff = None;
-        if accept {
-            let current = self.project.files.get(&patch.path);
-            if !current.is_some_and(|text| patch.valid(text)) {
-                self.chat.status = "File changed or too large. Request a fresh diff.".into();
-                cx.notify();
-                return;
-            }
-            self.open(&patch.path, None, w, cx);
-            if let Some(ed) = self.current() {
-                ed.update(cx, |ed, cx| {
-                    ed.set_selected_range(patch.start..patch.start + patch.before.len(), cx);
-                    ed.replace(patch.after, w, cx);
-                });
-            }
-            self.chat.status = "Applied to the editor. Local folders still require Save.".into();
+        changed
+    }
+
+    fn write_chat(&mut self, patch: Patch, w: &mut Window, cx: &mut Cx) -> Result<()> {
+        let path = &patch.path;
+        anyhow::ensure!(
+            self.chat.agent && crate::project::valid(path),
+            "Read-only request or invalid path"
+        );
+        let old = if patch.create {
+            self.project.validate_new_file(path)?;
+            anyhow::ensure!(
+                patch.start == 0 && patch.before.is_empty() && patch.after.len() <= 1_000_000,
+                "Invalid new file"
+            );
+            String::new()
         } else {
-            self.chat.status = "Discarded proposal".into();
+            let current = self
+                .project
+                .files
+                .get(path)
+                .ok_or_else(|| anyhow::anyhow!("File removed"))?;
+            anyhow::ensure!(
+                patch.valid(current),
+                "The file changed while the agent was working."
+            );
+            current.clone()
+        };
+        if let Some(editor) = self.editors.get(path) {
+            anyhow::ensure!(
+                editor.read(cx).value().to_string() == old,
+                "The editor has newer changes."
+            );
         }
-        cx.notify();
+        let range = patch.start..patch.start + patch.before.len();
+        let mut next = old.clone();
+        next.replace_range(range.clone(), &patch.after);
+
+        // Use the same checked, atomic save and no-clobber create paths as
+        // the editor. A disk conflict must leave the open buffer untouched.
+        if patch.create && self.project.root.is_some() {
+            self.project.create_local(path, &next)?;
+        } else {
+            self.project.files.insert(path.clone(), next.clone());
+            let result = if self.project.root.is_some() {
+                self.project.save(path)
+            } else {
+                self.project.autosave()
+            };
+            if patch.create {
+                self.project.files.remove(path);
+            } else {
+                self.project.files.insert(path.clone(), old.clone());
+            }
+            result?;
+        }
+        if self.project.root.is_some() {
+            self.folders.cancel_scan();
+        }
+        if patch.create {
+            self.project.files.insert(path.clone(), old);
+        }
+        let focus = w.focused(cx);
+        if !self.editors.contains_key(path) {
+            self.open(path, None, w, cx);
+        }
+        self.editors[path].update(cx, |ed, cx| {
+            ed.set_selected_range(range, cx);
+            ed.replace(patch.after, w, cx);
+        });
+        if let Some(handle) = focus {
+            handle.focus(w, cx);
+        }
+        self.project.files.insert(path.clone(), next);
+        if patch.create {
+            if path == crate::project::WORKSPACE {
+                self.project.entry = crate::project::primary(&self.project.files);
+            }
+            self.project.normalize();
+        }
+        self.pending_symbols.insert(path.clone());
+        self.modified(w, cx);
+        self.breakpoints(cx);
+        self.status = format!("Agent wrote {path}");
+        Ok(())
     }
 }
 
@@ -491,7 +698,11 @@ fn failed_turn_restores_the_prompt_and_preserves_a_new_draft(cx: &mut gpui::Test
                 assert!(!c.poll(w, cx));
                 assert!(c.running.is_none() && c.status.is_empty() && c.history.is_empty());
                 assert_eq!(c.failure.as_deref(), Some("HTTP 400"));
-                assert_eq!(c.answer, partial);
+                if partial.is_empty() {
+                    assert!(c.activity.entries.is_empty());
+                } else {
+                    assert_eq!(c.activity.entries, [Entry::Message(partial.to_owned())]);
+                }
                 let expected = if draft.is_empty() {
                     "Original question"
                 } else {
@@ -508,7 +719,7 @@ fn failed_turn_restores_the_prompt_and_preserves_a_new_draft(cx: &mut gpui::Test
     cx.update(|_, cx| {
         ide.update(cx, |s, _| {
             s.chat.clear();
-            assert!(s.chat.failure.is_none() && s.chat.answer.is_empty());
+            assert!(s.chat.failure.is_none() && s.chat.activity.entries.is_empty());
         });
     });
 }
@@ -562,13 +773,152 @@ fn chat_choices_and_workspace_follow_the_current_view(cx: &mut gpui::TestAppCont
             assert_eq!(files.len(), 2);
             assert_eq!(files[0].path, "main.mbr");
             assert_eq!(files[1].path, "a.asm");
-            s.chat.history.push((
-                "Explain my project".into(),
-                "**Example**\n\n```asm\nhalt\n```".into(),
-            ));
+            s.chat.history.push(Exchange {
+                question: "Explain my project".into(),
+                answer: "**Example**\n\n```asm\nhalt\n```".into(),
+                activity: Activity::default(),
+                collapsed: false,
+            });
             cx.notify();
         });
         w.refresh();
         w.draw(cx).clear(cx);
+    });
+}
+
+#[test]
+fn activity_keeps_intermediate_messages_and_replaces_only_final_stream() {
+    let mut log = Activity::default();
+    for _ in 0..9 {
+        log.turn();
+        log.append("Inspect ".into(), true);
+        log.append("the entry".into(), true);
+        log.append("Looking at ".into(), false);
+        log.append("main.mbr".into(), false);
+        log.start_tool("Read main.mbr".into());
+        log.end_tool("4 lines".into(), true);
+    }
+    log.turn();
+    log.append("Checking the result".into(), true);
+    log.append("Final".into(), false);
+    log.append(" answer".into(), false);
+    assert_eq!(
+        log.entries.last(),
+        Some(&Entry::Message("Final answer".into()))
+    );
+    let completed = log.finish();
+    assert!(log.entries.is_empty());
+    assert_eq!(completed.entries.len(), 28);
+    assert_eq!(
+        completed.entries[0],
+        Entry::Summary("Inspect the entry".into())
+    );
+    assert_eq!(
+        completed.entries[1],
+        Entry::Message("Looking at main.mbr".into())
+    );
+    assert_eq!(
+        completed.entries[2],
+        Entry::Tool {
+            label: "Read main.mbr".into(),
+            result: Some(("4 lines".into(), true))
+        }
+    );
+    assert_eq!(
+        completed.entries.last(),
+        Some(&Entry::Summary("Checking the result".into()))
+    );
+}
+
+#[test]
+fn long_activity_evicts_old_rows_without_losing_the_current_turn() {
+    let mut log = Activity::default();
+    for i in 0..300 {
+        log.turn();
+        log.append(format!("Reading {i}"), false);
+        log.start_tool("Read".into());
+        log.end_tool("No match".into(), true);
+    }
+    log.turn();
+    log.append("Done".into(), false);
+    let completed = log.finish();
+    assert!(completed.omitted);
+    assert!(completed.entries.len() < 96);
+    assert!(
+        completed
+            .entries
+            .contains(&Entry::Message("Reading 299".into()))
+    );
+    assert!(!completed.entries.contains(&Entry::Message("Done".into())));
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn agent_writes_acknowledge_editor_and_disk_or_reject_conflicts(cx: &mut gpui::TestAppContext) {
+    use std::fs;
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.mbr");
+    fs::write(&path, "// one").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        Ide::with_project(
+            crate::Project::open(dir.path()).unwrap(),
+            "Ready".into(),
+            w,
+            cx,
+        )
+    });
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            let edit = |before: &str, after: &str| Patch {
+                path: "main.mbr".into(),
+                create: false,
+                start: 0,
+                before: before.into(),
+                after: after.into(),
+                version: Sha256::digest(before.as_bytes()).into(),
+            };
+            assert!(s.write_chat(edit("// one", "// two"), w, cx).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "// one");
+            s.chat.agent = true;
+            let (tx, rx) = mpsc::channel();
+            s.chat.running = Some((rx, Arc::new(AtomicBool::new(false))));
+            let (ack, done) = mpsc::channel();
+            assert!(tx.send(Reply::Write(edit("// one", "// two"), ack)).is_ok());
+            assert!(s.poll_chat(w, cx));
+            assert!(done.try_recv().unwrap().is_ok());
+            assert_eq!(s.project.files["main.mbr"], "// two");
+            assert_eq!(s.editors["main.mbr"].read(cx).value().to_string(), "// two");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "// two");
+            assert!(!s.project.dirty("main.mbr"));
+            assert!(s.write_chat(edit("// one", "// stale"), w, cx).is_err());
+
+            fs::write(&path, "// changed outside").unwrap();
+            assert!(s.write_chat(edit("// two", "// conflict"), w, cx).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "// changed outside");
+            assert_eq!(s.project.files["main.mbr"], "// two");
+            assert_eq!(s.editors["main.mbr"].read(cx).value().to_string(), "// two");
+
+            let new = |path: &str| Patch {
+                path: path.into(),
+                create: true,
+                start: 0,
+                before: String::new(),
+                after: "// new".into(),
+                version: [0; 32],
+            };
+            assert!(s.write_chat(new("../outside.mbr"), w, cx).is_err());
+            s.write_chat(new("src/new.mbr"), w, cx).unwrap();
+            assert!(s.write_chat(new("src/new.mbr"), w, cx).is_err());
+            assert_eq!(
+                fs::read_to_string(dir.path().join("src/new.mbr")).unwrap(),
+                "// new"
+            );
+            assert_eq!(
+                s.editors["src/new.mbr"].read(cx).value().to_string(),
+                "// new"
+            );
+            s.chat.cancel();
+        });
     });
 }

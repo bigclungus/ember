@@ -1,5 +1,12 @@
 # Ember IDE changelog
 
+## 0.1.11
+
+- Agent mode uses tools until the task finishes or you press Stop. The activity feed shows interim replies, tool activity and public reasoning summaries when provided.
+- Workspace context includes open tabs and a compact file listing. The agent reads files and searches on demand and can build or run the selected project on an isolated CPU.
+- Agent edits apply immediately. Local folders use the same conflict checks as Save. Use Undo in the affected file to revert a change. Ask mode has no write tools.
+- The GPUI browser preview now shares the CPU inspector, with registers, stack frames, variables, memory pages and breakpoint navigation.
+
 ## 0.1.10
 
 - Choose **Update to…** and confirm **Save, update and restart**. Ember verifies the download, exits, installs and reopens your workspace. The new updater handles subsequent upgrades once this version is installed.

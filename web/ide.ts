@@ -426,6 +426,24 @@ function closeChat() {
 }
 const chat = createChat(m, {
   files: () => [...files].map(([p, model]) => ({ path: p, model, editable: writable(p) })),
+  tabs: () => tabs,
+  applyEdit({ path, original, start, end, after }, signal) {
+    signal.throwIfAborted();
+    let model = files.get(path);
+    if (original === null) {
+      if (model || !writable(path) || !validPath(path) || !supported(path))
+        throw Error('Choose an unused workspace source path.');
+      model = modelFor(path, '');
+      if (!entry || path === workspaceManifest || /^\/main\.(mbr|ember)$/.test(path)) entry = primary();
+    } else if (!model || !writable(path) || model.getValue() !== original) {
+      throw Error('File changed. Ask again against the current version.');
+    }
+    const range = m.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end));
+    model.pushStackElement();
+    model.pushEditOperations([], [{ range, text: after }], () => null);
+    model.pushStackElement();
+    if (!active) show(path);
+  },
   entry: () => entry,
   editor: () => (side?.hasTextFocus() ? side : editor),
   diagnostics: () => [...$('problems').children].map((x) => x.textContent).join('\n'),

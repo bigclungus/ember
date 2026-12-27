@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chatDefaults, endpoint, completion, readScope, searchDocs, replacement } from './ide-relay.js';
+import { chatDefaults, endpoint, completion, readScope, searchDocs, replacement, workspaceContext, runChat, type Message } from './ide-relay.js';
 import { compile, sourceSpan } from './compiler.js';
 import { metadata } from './toolchain.js';
+import { check } from "./ide-check.js";
 
 test('RelayPool allows secure endpoints and local loopback only, with no URL credentials', () => {
   assert.equal(endpoint('https://relay.example/'), 'https://relay.example/v1');
@@ -72,4 +73,74 @@ test('chat prefers the advertised Sol 6.2 ID with medium effort, else auto witho
   for (const ids of [[], ['other'], ['sol-6.20', 'sol-6.2-mini', 'not-sol-6.2']]) {
     assert.deepEqual(chatDefaults(ids), { model: 'auto', effort: '' });
   }
+});
+
+const cfg = { model: 'auto', token: '', effort: '', base: 'https://example.test' };
+const toolCall = (id: string) => ({ id, type: 'function' as const, function: { name: 'read', arguments: '{}' } });
+test('agent streams interim messages and public summaries through long runs, keeping complete tool batches', async () => {
+  const events: string[] = [];
+  const input: Message[] = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'request' }];
+  let n = 0;
+  const output = await runChat(cfg, new AbortController().signal, input, true, {
+    start() {},
+    text: text => events.push(text),
+    message() {},
+    summary: text => events.push(text),
+    async tool(call) { events.push(call.id); return '𝜋'.repeat(4000); },
+  }, async (_cfg, _signal, body) => {
+    const { messages, tools } = body as { messages: Message[]; tools: object[] };
+    assert.ok(tools.length);
+    assert.equal(messages[1].content, 'request');
+    assert.ok(messages.length <= 80 && Buffer.byteLength(JSON.stringify(body)) <= 140000);
+    for (let i = 2; i < messages.length; i += 2)
+      assert.equal(messages[i].tool_calls![0].id, messages[i + 1].tool_call_id);
+    if (n) assert.equal(messages.at(-1)?.tool_call_id, String(n));
+    const delta = n++ < 45 ? {
+      content: 'checking', reasoning_summary: 'plan', reasoning_content: 'hidden', reasoning: 'hidden',
+      reasoning_details: [{ type: 'reasoning.encrypted', data: 'hidden' }], tool_calls: [toolCall(String(n))],
+    } : { content: 'finished' };
+    return new Response('data: ' + JSON.stringify({ choices: [{delta}] }) + '\n\ndata: [DONE]',
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  assert.equal(output, 'finished');
+  assert.equal(n, 46);
+  assert.deepEqual(events.slice(0, 3), ['plan', 'checking', '1']);
+  assert.equal(events.at(-1), 'finished');
+  assert.ok(!events.includes('hidden'));
+});
+
+test('Stop interrupts a tool batch and Ask never invokes tools', async () => {
+  for (const agent of [true, false]) {
+    const ctrl = new AbortController();
+    let calls = 0;
+    await assert.rejects(runChat(cfg, ctrl.signal, [{ role: 'user', content: 'test' }], agent, {
+      start() {}, text() {}, summary() {}, message() {},
+      async tool() { calls++; ctrl.abort(); return 'stop'; },
+    }, async () => Response.json({choices:[{message:{tool_calls:[toolCall('one'),toolCall('two')]}}]})),
+    agent ? /abort/i : /Ask mode/);
+    assert.equal(calls, Number(agent));
+  }
+});
+
+test('workspace agent initially sees names, and can discover and read later files without exposing outside tabs', () => {
+  const files = Array.from({length:125}, (_, i) => ({path:'/'+i+'.mbr', line:1, code:'source '+i, editable:true}));
+  const data = workspaceContext(files, '/0.mbr', ['/1.mbr','outside'], '/1.mbr');
+  assert.deepEqual(data.openTabs, ['/1.mbr']);
+  assert.ok(data.nextFile);
+  assert.doesNotMatch(JSON.stringify(data), /source|outside/);
+  assert.match(readScope(files, 'read', {path:'',line:'125'}), /125 \/124.mbr/);
+  assert.match(readScope(files, 'read', {path:'/124.mbr',line:'1'}), /source 124/);
+});
+
+test('check builds and runs scoped code in a fresh simulator, ignoring hardware scripts', () => {
+  const files: [string,string][] = [['/main.mbr','mod math\nfn main(){assert(math::value() == 5, "wrong")}'],
+    ['/math.mbr','fn value() = 5'], ['/board.toml','invalid board'], ['/dev.ts','throw Error()'],
+    ['/program.s','mov a, 42\nhalt']];
+  const run = (entry:string, language = 'run') => check({entry,language,files,source:''});
+  assert.match(run('/main.mbr','build'), /Compiled/);
+  assert.match(run('/main.mbr'), /Program halted|Program finished/);
+  assert.match(run('/program.s'), /A=42/);
+  assert.match(run('/outside.mbr'), /shared/);
+  files[1][1] = 'fn value() = 6';
+  assert.match(run('/main.mbr'), /wrong/);
 });

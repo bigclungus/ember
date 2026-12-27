@@ -102,13 +102,11 @@ fn chat_title(label: &'static str) -> Div {
 impl Ide {
     fn chat_header(&self, cx: &mut Cx) -> Div {
         let c = &self.chat;
-        let detail = c.config || c.preview.is_some() || c.diff.is_some();
+        let detail = c.config || c.preview.is_some();
         let title = if c.config {
             "Chat settings"
         } else if c.preview.is_some() {
             "Workspace preview"
-        } else if c.diff.is_some() {
-            "Review changes"
         } else {
             "Chat"
         };
@@ -133,7 +131,6 @@ impl Ide {
                         s.chat.status.clear();
                     }
                     s.chat.config = false;
-                    s.chat.diff = None;
                     s.chat.preview = None;
                     if s.chat.connection.is_some() {
                         s.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
@@ -230,7 +227,7 @@ impl Ide {
         } else {
             body=body
               .child(div().text_center().text_size(px(13.)).line_height(px(20.)).text_color(rgb(MUTED))
-                .child("Ask about your project, explain a build error or review a suggested edit."))
+                .child("Ask about your project, explain a build error or work with an agent."))
               .child(primary("pocket-id","Sign in with Pocket ID","sign-in",cx,|s,w,cx| s.chat.sign_in(w,cx)))
               .child(div().text_center().line_height(px(18.)).text_color(rgb(MUTED))
                   .child("Opens your browser. Workspace context is included when you send a message."));
@@ -332,6 +329,8 @@ impl Ide {
             &self.attachments(),
             &self.project.entry,
             &self.chat_diagnostics(),
+            &self.chat_tabs(),
+            self.chat.agent,
         ));
     }
 
@@ -340,10 +339,36 @@ impl Ide {
             .p_3().gap_3()
             .child(div().flex_none().line_height(px(18.)).text_color(rgb(MUTED))
                 .child(if self.chat.agent {
-                    "Agent can read all workspace files. The first request includes the excerpts below, recent messages and reference material."
+                    "Agent sees open tabs and the workspace file list. It can read source, run programs and edit files directly. Local folder changes are saved to disk."
                 } else {
-                    "Your message includes the excerpts below, recent messages and reference material."
+                    "Ask includes the excerpts below and recent messages. No tools run."
                 }));
+        if let Some(entry) = context["entry"].as_str().filter(|s| !s.is_empty()) {
+            body = body
+                .child(caption("ENTRY"))
+                .child(div().flex_none().font_family(MONO).child(entry.to_owned()));
+        }
+        for (key, heading) in [("open_tabs", "OPEN FILES"), ("tools", "AVAILABLE TOOLS")] {
+            if let Some(items) = context[key].as_array().filter(|a| !a.is_empty()) {
+                let labels = items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .collect::<Vec<_>>();
+                body = body.child(caption(heading)).child(
+                    div()
+                        .flex_none()
+                        .font_family(MONO)
+                        .child(labels.join(if key == "tools" { ", " } else { "\n" })),
+                );
+            }
+        }
+        if let Some(n) = context["omitted_tabs"].as_u64().filter(|n| *n > 0) {
+            body = body.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{n} other tabs omitted.")),
+            );
+        }
         if let Some(d) = context["diagnostics"].as_str().filter(|s| !s.is_empty()) {
             body = body.child(caption("BUILD DIAGNOSTICS")).child(
                 div()
@@ -356,9 +381,29 @@ impl Ide {
         if let Some(files) = context["files"].as_array() {
             if files.is_empty() {
                 body = body.child(caption("NO WORKSPACE FILES"));
+            } else {
+                body = body.child(caption("WORKSPACE FILES"));
             }
             for file in files {
                 let path = file["path"].as_str().unwrap_or_default();
+                if file["elided"] == true || file["code"].is_null() {
+                    let bytes = file["bytes"].as_u64().unwrap_or(0);
+                    body = body.child(
+                        row()
+                            .flex_none()
+                            .gap_2()
+                            .child(glyph("file-code", 14., MUTED))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(MONO)
+                                    .child(path.to_owned()),
+                            )
+                            .child(div().text_color(rgb(MUTED)).child(format!("{bytes} B"))),
+                    );
+                    continue;
+                }
                 let code = file["code"].as_str().unwrap_or_default();
                 let mut heading = row()
                     .gap_2()
@@ -452,7 +497,7 @@ impl Ide {
                     .mb_2()
                     .text_color(rgb(MUTED))
                     .child(if self.chat.agent {
-                        "Agent can read your files, check examples and propose edits for review."
+                        "Agent can read, create and edit workspace files directly. Use Ask for read-only help."
                     } else {
                         "Ask a question or choose a starting point."
                     }),
@@ -490,22 +535,6 @@ impl Ide {
         let c = &self.chat;
         let busy = c.running.is_some();
         let mut box_area = col().w_full().flex_none().gap_2().px_3().pb_3().pt_2();
-        if !c.review.is_empty() {
-            box_area = box_area.child(
-                command(
-                    "relay-review",
-                    "diff",
-                    format!("Review changes ({})", c.review.len()),
-                    cx,
-                    |s, _, _| {
-                        s.chat.diff = s.chat.review.first().map(Patch::diff);
-                    },
-                )
-                .text_color(rgb(ORANGE))
-                .h(px(30.))
-                .justify_center(),
-            );
-        }
         if !c.status.is_empty() {
             box_area = box_area.child(status(c));
         }
@@ -532,12 +561,14 @@ impl Ide {
                 ))
                 .child(label)
                 .tooltip(tip(if agent {
-                    "Check code and propose edits for review"
+                    "Read, run and write workspace files directly"
                 } else {
-                    "Ask without tools"
+                    "Read-only help without tools"
                 }))
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.chat.agent = agent;
+                    if s.chat.running.is_none() {
+                        s.chat.agent = agent;
+                    }
                     cx.notify();
                 }))
         };
@@ -661,7 +692,7 @@ impl Ide {
                     .hover(|r| r.text_color(rgb(TEXT)))
                     .child(glyph("files", 13., MUTED))
                     .child(div().min_w_0().flex_1().truncate().child(if c.agent {
-                        "Agent can read workspace files"
+                        "Agent writes directly to files"
                     } else {
                         "Workspace included"
                     }))
@@ -693,55 +724,6 @@ impl Ide {
         let Some(conn) = &c.connection else {
             return pane.child(self.chat_sign_in(cx));
         };
-        if let Some(diff) = &c.diff {
-            let path = c.review.first().map(|p| p.path.clone()).unwrap_or_default();
-            return pane
-                .child(div().p_3().truncate().font_family(MONO).child(path))
-                .child(
-                    col()
-                        .id("chat-diff")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_scroll()
-                        .px_3()
-                        .font_family(MONO)
-                        .children(diff.lines().map(|line| {
-                            let color = if line.starts_with('+') {
-                                GREEN
-                            } else if line.starts_with('-') {
-                                RED
-                            } else if line.starts_with("@@") {
-                                MUTED
-                            } else {
-                                TEXT
-                            };
-                            div()
-                                .whitespace_nowrap()
-                                .flex_none()
-                                .text_color(rgb(color))
-                                .child(line.to_owned())
-                        })),
-                )
-                .child(
-                    row()
-                        .flex_none()
-                        .p_3()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            command("chat-reject", "discard", "Discard", cx, |s, w, cx| {
-                                s.review_chat(false, w, cx)
-                            })
-                            .text_color(rgb(RED)),
-                        )
-                        .child(
-                            command("chat-apply", "check", "Apply to buffer", cx, |s, w, cx| {
-                                s.review_chat(true, w, cx)
-                            })
-                            .text_color(rgb(GREEN)),
-                        ),
-                );
-        }
         if let Some(preview) = &c.preview {
             return pane.child(self.workspace_preview(preview));
         }
@@ -769,8 +751,8 @@ impl Ide {
                 .line_height(px(19.))
                 .child(q.to_owned())
         };
-        for (i, (q, a)) in c.history.iter().enumerate() {
-            body = body.child(question(q)).child(
+        for (i, exchange) in c.history.iter().enumerate() {
+            body = body.child(question(&exchange.question)).child(
                 row()
                     .gap_2()
                     .flex_none()
@@ -783,72 +765,187 @@ impl Ide {
                         "Copy response",
                         cx,
                         move |s, _, cx| {
-                            if let Some((_, text)) = s.chat.history.get(i) {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            if let Some(item) = s.chat.history.get(i) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    item.answer.clone(),
+                                ));
                             }
                         },
                     )),
             );
-            for (k, (code, text)) in relay::blocks(a).into_iter().enumerate() {
-                if !code {
-                    // Keep remote images and links inert, including local file URLs.
-                    body = body.child(
-                        div().text_size(px(13.)).flex_none().w_full().child(
-                            TextView::markdown(
-                                gpui::SharedString::from(format!("chat-markdown-{i}-{k}")),
-                                text.to_owned(),
-                            )
-                            .selectable(true)
-                            .scrollable(false)
-                            .link(|_, _| None)
-                            .image_source(|_| crate::icons::path("file").into()),
-                        ),
-                    );
-                    continue;
-                }
-                let snippet = text.to_string();
+            if !exchange.activity.entries.is_empty() || exchange.activity.omitted {
+                let count = exchange
+                    .activity
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Tool { .. }))
+                    .count();
+                let label = match count {
+                    0 => "Activity".to_string(),
+                    1 => "Activity · 1 tool call".to_string(),
+                    _ => format!("Activity · {count} tool calls"),
+                };
                 body = body.child(
-                    col()
+                    row()
+                        .id(("chat-activity", i))
                         .flex_none()
-                        .bg(rgb(BASE))
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .rounded(px(4.))
-                        .px_2()
-                        .pb_2()
-                        .child(
-                            row()
-                                .flex_none()
-                                .gap_1()
-                                .child(glyph("file-code", 14., MUTED))
-                                .child(caption("CODE"))
-                                .child(div().flex_1())
-                                .child(tool(
-                                    format!("relay-snippet-{i}-{k}"),
-                                    "copy",
-                                    "Copy code",
-                                    cx,
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            snippet.clone(),
-                                        ))
-                                    },
-                                )),
-                        )
-                        .child(div().font_family(MONO).child(text.to_string())),
+                        .gap_1()
+                        .h(px(24.))
+                        .text_color(rgb(MUTED))
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(rgb(TEXT)))
+                        .child(glyph(
+                            if exchange.collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            },
+                            14.,
+                            MUTED,
+                        ))
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(item) = s.chat.history.get_mut(i) {
+                                item.collapsed = !item.collapsed;
+                            }
+                            cx.notify();
+                        })),
                 );
+                if !exchange.collapsed {
+                    body = body.child(activity(
+                        &exchange.activity,
+                        &format!("past-{i}"),
+                        false,
+                        cx,
+                    ));
+                }
             }
+            body = body.child(answer(&exchange.answer, &format!("final-{i}"), cx));
         }
 
         if !c.prompt.is_empty() {
             body = body.child(question(&c.prompt));
-            if !c.answer.is_empty() {
+            if !c.activity.entries.is_empty() || c.activity.omitted {
                 if c.failure.is_some() {
                     body = body.child(caption("INCOMPLETE RESPONSE"));
                 }
-                body = body.child(div().text_size(px(13.)).flex_none().child(c.answer.clone()));
+                body = body.child(activity(&c.activity, "live", c.running.is_some(), cx));
             }
         }
         pane.child(body).child(self.composer(conn, cx))
     }
+}
+
+fn answer(a: &str, i: &str, cx: &mut Cx) -> Div {
+    let mut body = col().w_full().flex_none().gap_2();
+    for (k, (code, text)) in relay::blocks(a).into_iter().enumerate() {
+        if !code {
+            // Keep remote images and links inert, including local file URLs.
+            body = body.child(
+                div().text_size(px(13.)).flex_none().w_full().child(
+                    TextView::markdown(
+                        gpui::SharedString::from(format!("chat-markdown-{i}-{k}")),
+                        text.to_owned(),
+                    )
+                    .selectable(true)
+                    .scrollable(false)
+                    .link(|_, _| None)
+                    .image_source(|_| crate::icons::path("file").into()),
+                ),
+            );
+            continue;
+        }
+        let snippet = text.to_string();
+        body = body.child(
+            col()
+                .flex_none()
+                .bg(rgb(BASE))
+                .border_1()
+                .border_color(rgb(EDGE))
+                .rounded(px(4.))
+                .px_2()
+                .pb_2()
+                .child(
+                    row()
+                        .flex_none()
+                        .gap_1()
+                        .child(glyph("file-code", 14., MUTED))
+                        .child(caption("CODE"))
+                        .child(div().flex_1())
+                        .child(tool(
+                            format!("relay-snippet-{i}-{k}"),
+                            "copy",
+                            "Copy code",
+                            cx,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(snippet.clone()))
+                            },
+                        )),
+                )
+                .child(div().font_family(MONO).child(text.to_string())),
+        );
+    }
+    body
+}
+
+fn activity(log: &Activity, id: &str, live: bool, cx: &mut Cx) -> Div {
+    let mut body = col().w_full().flex_none().gap_2();
+    if log.omitted {
+        body = body.child(
+            div()
+                .text_color(rgb(MUTED))
+                .child("Earlier activity omitted"),
+        );
+    }
+    for (i, entry) in log.entries.iter().enumerate() {
+        let key = format!("activity-{id}-{i}");
+        let item = match entry {
+            Entry::Message(text) => answer(text, &key, cx),
+            Entry::Summary(text) => col()
+                .flex_none()
+                .w_full()
+                .border_l_2()
+                .border_color(rgb(EDGE))
+                .pl_2()
+                .gap_1()
+                .text_color(rgb(MUTED))
+                .child(caption("REASONING SUMMARY"))
+                .child(answer(text, &key, cx)),
+            Entry::Tool { label, result } => {
+                let (icon, color, detail) = match result {
+                    None if live => ("clock", ORANGE, "Running"),
+                    None => ("debug-stop", MUTED, "Stopped"),
+                    Some((text, true)) => ("check", GREEN, text.as_str()),
+                    Some((text, false)) => ("error", RED, text.as_str()),
+                };
+                col()
+                    .w_full()
+                    .flex_none()
+                    .child(
+                        row()
+                            .flex_none()
+                            .gap_2()
+                            .child(glyph(icon, 14., color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(label.clone()),
+                            ),
+                    )
+                    .when(!detail.is_empty(), |b| {
+                        b.child(
+                            div()
+                                .pl(px(22.))
+                                .text_size(px(11.))
+                                .text_color(rgb(if color == RED { RED } else { MUTED }))
+                                .child(detail.to_owned()),
+                        )
+                    })
+            }
+        };
+        body = body.child(item);
+    }
+    body
 }
