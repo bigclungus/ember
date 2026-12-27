@@ -1,0 +1,98 @@
+import {createEngine} from './engine.js';
+import {load, save, openFolder, openZip, downloadZip} from './storage.js';
+
+const pending: unknown[] = [];
+const engine = createEngine(result => pending.push({result}));
+const loading = document.querySelector<HTMLElement>('#loading')!;
+const status = document.querySelector<HTMLElement>('#status')!;
+const version = new URL(import.meta.url).search;
+const themeKey = 'ember.ide.next.theme';
+let references: Record<string, string> = {};
+let ready = false;
+let saveFailure = '';
+let readFailure = '';
+const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+function failure(reason: string) {
+  if (!loading.isConnected) document.body.append(loading);
+  loading.classList.add('failed');
+  status.textContent = reason;
+}
+window.addEventListener('error', e => {
+  if (!ready || e.error instanceof WebAssembly.RuntimeError) failure('The preview stopped. Reload to retry or open the original IDE.');
+});
+window.addEventListener('unhandledrejection', e => {
+  if (!ready || e.reason instanceof WebAssembly.RuntimeError) failure('Could not start the graphics backend. Check WebGPU or WebGL2 availability.');
+});
+window.addEventListener('beforeunload', e => {
+  if (saveFailure) { e.preventDefault(); e.returnValue = true; }
+});
+
+async function pick(folder: boolean) {
+  try {
+    const state = await (folder ? openFolder() : openZip());
+    if (!state) return;
+    const info = folder ? 'This is a snapshot. Edits stay in this browser and do not write back to your folder.' : 'Edits stay in this browser.';
+    if (confirm(`Import ${Object.keys(state.files).length} files and replace the preview workspace? ${info} Download a ZIP first to keep a copy.`))
+      pending.push({import: state});
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'AbortError')) pending.push({error: message(e)});
+  }
+}
+
+// The single-threaded GPUI event loop drains messages on the UI thread.
+// Never re-enter Rust synchronously from a storage or worker callback.
+function host(command: string, data: string): string {
+  try {
+    switch (command) {
+      case 'references': return JSON.stringify(references);
+      case 'theme':
+        if (data) localStorage.setItem(themeKey, data);
+        return localStorage.getItem(themeKey) ?? '';
+      case 'load': { const state = load(); return state ? JSON.stringify(state) : ''; }
+      case 'save':
+        if (readFailure) return saveFailure = readFailure;
+        save(JSON.parse(data));
+        saveFailure = '';
+        break;
+      case 'next': return pending.length ? JSON.stringify(pending.shift()) : '';
+      case 'send': engine.send(JSON.parse(data)); break;
+      case 'stop': engine.stop(); break;
+      case 'folder': case 'zip': void pick(command === 'folder'); break;
+      case 'download': downloadZip(JSON.parse(data)); break;
+      case 'confirm': return confirm(data) ? 'yes' : 'no';
+      case 'original': window.open('../', '_blank', 'noopener,noreferrer'); break;
+      case 'ready':
+        ready = true;
+        requestAnimationFrame(() => { if (!loading.classList.contains('failed')) loading.remove(); });
+        break;
+    }
+  } catch (e) {
+    if (command === 'load') {
+      readFailure = 'Cannot open browser storage. Export a ZIP to keep edits. ' + message(e);
+      pending.push({error: readFailure});
+      return '';
+    }
+    if (command === 'save') return saveFailure = 'Not saved. Download a ZIP to keep edits. ' + message(e);
+    if (command === 'theme') return '';
+    return message(e);
+  }
+  return '';
+}
+Object.assign(globalThis,{EmberNext:{host}});
+
+async function boot() {
+  const std = fetch('../ide-stdlib.json'+version).then(r => r.json()).then(lib => {
+    for (const file of lib.files) references['std://'+file.path] = file.source;
+  }).catch(() => pending.push({error: 'The standard library reference could not be loaded.'}));
+  const moduleURL = new URL('./ember_next.js'+version,import.meta.url);
+  const binary = fetch('./ember_next_bg.wasm'+version);
+  const [{default: init},res] = await Promise.all([import(moduleURL.href),binary,std]);
+  if (!res.ok) throw Error('Could not download Ember. HTTP '+res.status);
+  status.textContent = 'Starting GPUI…';
+  await init({module_or_path:res});
+  setTimeout(() => {
+    if (!ready) failure('Graphics startup timed out. Check that your browser supports WebGPU or WebGL2.');
+  },30000);
+}
+boot().catch(e => {console.error(e); failure('The preview could not start. '+message(e))});

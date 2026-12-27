@@ -6,6 +6,32 @@ use gpui::{AssetSource, SharedString};
 use std::{borrow::Cow, sync::Arc};
 
 pub(crate) struct Assets;
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::assets::Assets as KitAssets;
+// Embed the browser editor and find panel icons so the preview needs no external CDN.
+#[cfg(target_family = "wasm")]
+gpui_kit::assets::icon_assets!(
+    KitAssets,
+    [
+        Asterisk,
+        CaseSensitive,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        Close,
+        Copy,
+        Eye,
+        EyeOff,
+        File,
+        Minus,
+        Plus,
+        Replace,
+        WholeWord,
+        Search,
+        Check,
+        ChevronUp
+    ]
+);
 
 macro_rules! icons {
     ($($icon:literal),+ $(,)?) => {
@@ -153,13 +179,13 @@ impl AssetSource for Assets {
         if let Some(data) = bytes(path) {
             return Ok(Some(Cow::Borrowed(data)));
         }
-        gpui_kit::assets::Assets.load(path)
+        KitAssets.load(path)
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         if path.trim_end_matches('/') == "codicons" {
             return Ok(NAMES.iter().map(|n| self::path(n).into()).collect());
         }
-        gpui_kit::assets::Assets.list(path)
+        KitAssets.list(path)
     }
 }
 

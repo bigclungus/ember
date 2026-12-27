@@ -1,11 +1,12 @@
+mod model;
+pub use model::*;
 mod local;
 mod refresh;
 pub(super) mod watch;
 
 use anyhow::{Result, anyhow, ensure};
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -14,55 +15,6 @@ use tempfile::NamedTempFile;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 include!(concat!(env!("OUT_DIR"), "/refs.rs"));
-pub type Files = BTreeMap<String, String>;
-pub const WORKSPACE: &str = "ember.workspace.toml";
-const ENTRIES: [&str; 4] = ["main.mbr", "main.ember", "lib.mbr", "lib.ember"];
-
-pub fn asm(p: &str) -> bool {
-    matches!(ext(p).as_str(), "asm" | "emberasm" | "s")
-}
-pub fn ember(p: &str) -> bool {
-    matches!(ext(p).as_str(), "mbr" | "ember")
-}
-fn ext(p: &str) -> String {
-    p.rsplit_once('.')
-        .map(|(_, x)| x.to_ascii_lowercase())
-        .unwrap_or_default()
-}
-pub fn supported(p: &str) -> bool {
-    ember(p)
-        || asm(p)
-        || ext(p) == "ts"
-        || matches!(
-            p.rsplit('/').next(),
-            Some("board.toml" | "ember.toml" | "ember.lock" | WORKSPACE | "board.json")
-        )
-}
-pub fn valid(p: &str) -> bool {
-    supported(p) && valid_path(p)
-}
-fn excluded(part: &str) -> bool {
-    part.starts_with('.') || matches!(part, "target" | "node_modules" | "dist" | "build")
-}
-fn valid_path(p: &str) -> bool {
-    p.len() <= 1024
-        && p.split('/').all(|part| {
-            let name = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-            !part.is_empty()
-                && !part.starts_with('.')
-                && !part.ends_with([' ', '.'])
-                && !part.contains(['\\', ':', '?', '*', '"', '|', '<', '>'])
-                && !part.chars().any(char::is_control)
-                && !matches!(name.as_str(), "NUL" | "PRN" | "AUX" | "CON")
-                && !(name.len() == 4
-                    && (name.starts_with("COM") || name.starts_with("LPT"))
-                    && name.as_bytes()[3].is_ascii_digit())
-        })
-}
-fn parents(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').map(|(i, _)| &path[..i])
-}
-
 // Recheck the root and every component at write time. create_dir_all would
 // follow a symlink substituted for a folder since the last disk scan.
 fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
@@ -93,100 +45,6 @@ fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf>
         );
     }
     Ok(root.join(path))
-}
-pub fn workspace(files: &Files) -> ember_compiler::Result<Option<ember_compiler::Workspace>> {
-    files
-        .get(WORKSPACE)
-        .map(|text| ember_compiler::Workspace::parse(text))
-        .transpose()
-}
-
-pub fn member_entries(files: &Files) -> Vec<String> {
-    let mut paths = Vec::new();
-    if let Ok(Some(ws)) = workspace(files) {
-        for member in ws.members {
-            for name in ENTRIES {
-                let path = format!("{member}/{name}");
-                if files.contains_key(&path) {
-                    paths.push(path);
-                }
-            }
-        }
-    }
-    paths
-}
-
-pub fn member_dir(path: &str) -> Option<&str> {
-    let (dir, name) = path.rsplit_once('/')?;
-    (ENTRIES.contains(&name) && ember_compiler::valid_path(&format!("/{dir}"))).then_some(dir)
-}
-
-pub fn workspace_template(files: &Files) -> String {
-    let mut dirs: BTreeSet<_> = files.keys().filter_map(|p| member_dir(p)).collect();
-    if dirs.is_empty() {
-        dirs.extend(["app", "std"]);
-    }
-    let mut dirs: Vec<_> = dirs.into_iter().collect();
-    dirs.sort_by_key(|dir| {
-        !ENTRIES[..2]
-            .iter()
-            .any(|name| files.contains_key(&format!("{dir}/{name}")))
-    });
-    let members = dirs
-        .into_iter()
-        .map(|d| format!("\"{d}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        r#"[workspace]
-members = [{members}]
-
-# Redirect Git dependencies to an editable member. Omit rev to match every revision.
-# [[dependency-overrides]]
-# git = "https://github.com/Centronias/ember-std"
-# rev = "master"
-# path = "./std"
-"#
-    )
-}
-
-pub fn primary(files: &Files) -> String {
-    if let Some(entry) = member_entries(files).into_iter().next() {
-        return entry;
-    }
-    files
-        .keys()
-        .filter(|p| ember(p))
-        .min_by_key(|p| {
-            let name = p.rsplit('/').next().unwrap();
-            ENTRIES
-                .iter()
-                .position(|x| *x == name)
-                .map(|r| p.matches('/').count() * ENTRIES.len() + r)
-                .unwrap_or(usize::MAX)
-        })
-        .or_else(|| files.keys().find(|s| asm(s)))
-        .cloned()
-        .unwrap_or_default()
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Project {
-    pub name: String,
-    pub entry: String,
-    pub active: String,
-    pub tabs: Vec<String>,
-    pub breaks: BTreeSet<(String, usize)>,
-    pub files: Files,
-    /// Workspace-relative folders, including empty ones, without a trailing slash.
-    pub dirs: BTreeSet<String>,
-    #[serde(skip)]
-    pub root: Option<PathBuf>,
-    #[serde(skip)]
-    pub guest: bool,
-    #[serde(skip)]
-    pub(crate) disk: Files,
 }
 fn home() -> Result<PathBuf> {
     let path = directories::ProjectDirs::from("us", "Clungus", "Ember")
@@ -252,42 +110,6 @@ fn atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>, new: boo
 impl Project {
     pub const DEFAULT_NAME: &'static str = "Workspace";
 
-    // Check the entire namespace independently of archive order. A folder
-    // may be implied only by a descendant, and file and folder names must
-    // remain distinct on case-insensitive filesystems.
-    fn checked_dirs(&self, file: Option<&str>, folder: Option<&str>) -> Result<BTreeSet<String>> {
-        let mut dirs = BTreeSet::new();
-        let mut used = BTreeSet::new();
-        for p in self.files.keys().map(String::as_str).chain(file) {
-            ensure!(
-                valid(p) && used.insert(p.to_ascii_lowercase()),
-                "Invalid or duplicate file {p}"
-            );
-            dirs.extend(parents(p).map(str::to_owned));
-        }
-        for p in &self.dirs {
-            ensure!(valid_path(p), "Invalid folder {p}");
-            dirs.insert(p.clone());
-            dirs.extend(parents(p).map(str::to_owned));
-            ensure!(dirs.len() <= 5000, "Too many folders");
-        }
-        if let Some(p) = folder {
-            ensure!(
-                valid_path(p),
-                "Use a relative folder path inside the workspace"
-            );
-            ensure!(dirs.insert(p.to_owned()), "Folder already exists");
-            dirs.extend(parents(p).map(str::to_owned));
-        }
-        ensure!(used.len() + dirs.len() <= 5000, "Select a smaller project");
-        for dir in &dirs {
-            ensure!(
-                used.insert(dir.to_ascii_lowercase()),
-                "File or folder name conflict at {dir}"
-            );
-        }
-        Ok(dirs)
-    }
     pub fn validate_new_file(&self, path: &str) -> Result<()> {
         self.checked_dirs(Some(path), None)?;
         if let Some(root) = &self.root {
@@ -328,31 +150,6 @@ impl Project {
         p.name = name.into();
         p.normalize();
         Ok(p)
-    }
-    pub fn from_files(name: &str, files: Files) -> Self {
-        let mut p = Self {
-            name: name.into(),
-            files,
-            ..Self::default()
-        };
-        p.normalize();
-        p
-    }
-    pub fn normalize(&mut self) {
-        if !self.files.contains_key(&self.entry) {
-            self.entry = primary(&self.files);
-        }
-        if !self.files.contains_key(&self.active) {
-            self.active = if self.entry.is_empty() {
-                self.files.keys().next().cloned().unwrap_or_default()
-            } else {
-                self.entry.clone()
-            };
-        }
-        self.tabs.retain(|s| self.files.contains_key(s));
-        if !self.active.is_empty() && !self.tabs.contains(&self.active) {
-            self.tabs.push(self.active.clone());
-        }
     }
     pub fn autosave(&self) -> Result<()> {
         if self.root.is_none() && !self.guest {
@@ -443,9 +240,6 @@ impl Project {
         p.root = Some(root);
         p.disk = p.files.clone();
         Ok(p)
-    }
-    pub fn dirty(&self, p: &str) -> bool {
-        self.root.is_some() && self.files.get(p) != self.disk.get(p)
     }
     pub fn save(&mut self, p: &str) -> Result<()> {
         ensure!(

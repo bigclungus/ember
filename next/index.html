@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#13161d">
+<link rel="icon" href="./ember.png">
+<title>Ember IDE · Preview</title>
+<style>
+:root { font: 14px/1.55 system-ui, sans-serif; color-scheme:dark; background:#13161d; color:#dce2ee }
+body,html { margin:0; height:100%; overflow:hidden }
+main { position:fixed;z-index:5; inset:0;display:grid;place-items:center;background:#13161d }
+section { width:min(360px,85vw) } header { display:flex;align-items:center;gap:11px;font-weight:650;font-size:24px }
+small { font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#ff9366 }
+p { color:#aab6ca } a { color:#ffac88;text-underline-offset:4px }
+hr { border:0; margin:22px 0 18px; background:#293041;height:3px;overflow:hidden }
+hr:after { display:block;content:"";width:44%;height:100%;background:#ff9366;animation:progress 1.3s infinite alternate ease-in-out }
+@keyframes progress { from{transform:translateX(-45%)} to{transform:translateX(160%)} }
+@media(prefers-reduced-motion:reduce){ hr:after{animation:none} }
+.failed hr:after { animation:none;width:100%;background:#ff8088 }
+</style>
+</head>
+<body>
+<main id="loading"><section>
+<header><img alt="" width="30" src="./ember.png">Ember IDE <small>Preview</small></header>
+<hr>
+<p role="status" id="status">Loading the desktop editor…</p>
+<p>This preview saves a separate workspace in this browser. Your original IDE files stay where they are.</p>
+<a href="../">Open the original IDE</a>
+<noscript>JavaScript is required to run the editor.</noscript>
+</section></main>
+<script type="module" src="./app.js?v=BUILD_ID"></script>
+</body>
+</html>

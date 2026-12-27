@@ -16,7 +16,9 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "language/config.rs"]
 mod config;
+#[path = "language/syntax.rs"]
 mod syntax;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

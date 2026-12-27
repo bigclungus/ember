@@ -1,0 +1,547 @@
+//! The browser runs the same GPUI document, Explorer and language services
+//! as native Ember. A worker owns the compiler and CPU, the tab owns storage.
+mod commands;
+#[path = "../../ide/src/icons.rs"]
+#[allow(dead_code)]
+mod icons;
+mod language;
+#[path = "../../ide/src/preferences.rs"]
+mod preferences;
+#[path = "../../ide/src/project/model.rs"]
+mod project;
+#[path = "../../ide/src/ui.rs"]
+mod ui;
+
+use commands::{Action, Prompt};
+use gpui::{
+    App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, SharedString, Stateful, Window, WindowOptions, div, prelude::*, px, rgb, rgba,
+};
+use gpui_component::{
+    Theme, ThemeMode,
+    input::{EditorState, InputEvent, InputState, LineDecoration, RopeExt},
+};
+use language::{Location, engine};
+use project::{Files, Project, asm, ember};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+use wasm_bindgen::prelude::*;
+use web_time::Instant;
+
+const LISTING: &str = "<assembly>";
+type Cx<'a> = Context<'a, Ide>;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = EmberNext)]
+    fn host(command: &str, data: &str) -> String;
+}
+
+#[derive(Deserialize)]
+struct Diagnostic {
+    #[serde(flatten)]
+    at: Location,
+    message: String,
+}
+#[derive(Deserialize)]
+struct Reply {
+    id: u32,
+    ok: bool,
+    output: String,
+    assembly: Option<String>,
+    #[serde(default)]
+    diagnostics: Vec<Diagnostic>,
+    #[serde(flatten)]
+    symbols: language::Resolution,
+    #[serde(default)]
+    registers: BTreeMap<String, u32>,
+    #[serde(default)]
+    paused: bool,
+    location: Option<Location>,
+    asm_line: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Message {
+    Result(Reply),
+    Import(Project),
+    Error(String),
+}
+
+#[derive(Default)]
+struct BrowserFolders {
+    // Folder imports are snapshots. Only the native host watches disk changes.
+    conflicts: BTreeSet<String>,
+}
+
+struct Ide {
+    project: Project,
+    folders: BrowserFolders,
+    references: Files,
+    editors: BTreeMap<String, Entity<EditorState>>,
+    index: language::Shared,
+    pending_symbols: BTreeSet<String>,
+    resolved: Option<Arc<engine::Output>>,
+    listing: Entity<EditorState>,
+    live: bool,
+    source_line: usize,
+    source_col: usize,
+    explorer: bool,
+    explorer_width: f32,
+    panel_height: f32,
+    dragging: Option<bool>,
+    collapsed: BTreeSet<String>,
+    file_tree: ui::FileTree,
+    tab_scroll: gpui::ScrollHandle,
+    focus: FocusHandle,
+    prompt: Option<Prompt>,
+    query: Entity<InputState>,
+    choice: usize,
+    generation: u32,
+    session_entry: String,
+    job: Option<&'static str>,
+    pending: Option<Instant>,
+    paused: bool,
+    pc: Option<Location>,
+    asm_line: Option<usize>,
+    registers: BTreeMap<String, u32>,
+    output: String,
+    errors: Vec<(Location, String)>,
+    panel: bool,
+    problems: bool,
+    status: String,
+    storage_error: String,
+}
+
+impl Ide {
+    fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        let index = language::Shared::default();
+        let listing = cx.new(|cx| language::editor(LISTING, "", &index, w, cx));
+        let query = cx.new(|cx| InputState::new(w, cx));
+        cx.subscribe_in(&query, w, |s, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.choice = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut references: Files =
+            serde_json::from_str(&host("references", "")).unwrap_or_default();
+        references.insert(
+            "docs://sdk.ts".into(),
+            include_str!("../../web/sdk.ts").into(),
+        );
+        let mut s = Self {
+            project: Project::default(),
+            folders: Default::default(),
+            references,
+            editors: Default::default(),
+            index,
+            pending_symbols: Default::default(),
+            resolved: None,
+            listing,
+            live: false,
+            source_line: 1,
+            source_col: 1,
+            explorer: true,
+            explorer_width: 224.,
+            panel_height: 165.,
+            dragging: None,
+            collapsed: Default::default(),
+            file_tree: Default::default(),
+            tab_scroll: Default::default(),
+            focus: cx.focus_handle(),
+            prompt: None,
+            query,
+            choice: 0,
+            generation: 0,
+            session_entry: String::new(),
+            job: None,
+            pending: None,
+            paused: false,
+            pc: None,
+            asm_line: None,
+            registers: Default::default(),
+            output: String::new(),
+            errors: vec![],
+            panel: true,
+            problems: false,
+            status: String::new(),
+            storage_error: String::new(),
+        };
+        let restored = host("load", "");
+        let p = if restored.is_empty() {
+            Self::example()
+        } else {
+            serde_json::from_str(&restored).unwrap_or_default()
+        };
+        s.replace(p, w, cx);
+        cx.spawn_in(w, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                if !matches!(
+                    cx.update(|w, cx| this.update(cx, |s, cx| s.poll(w, cx))),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        host("ready", "");
+        s
+    }
+
+    fn example() -> Project {
+        Project::from_files(
+            "Browser",
+            Files::from([
+                ("main.mbr".into(), include_str!("../example.mbr").into()),
+                ("sum.asm".into(), include_str!("../sum.asm").into()),
+            ]),
+        )
+    }
+
+    fn replace(&mut self, mut p: Project, w: &mut Window, cx: &mut Cx) {
+        self.stop(cx);
+        self.editors.clear();
+        self.errors.clear();
+        self.output.clear();
+        self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
+        self.live = false;
+        self.file_tree = Default::default();
+        self.collapsed = BTreeSet::from(["std:/".into()]);
+        self.index = Default::default();
+        self.pending_symbols.clear();
+        self.resolved = None;
+        p.name = "Browser".into();
+        p.normalize();
+        self.project = p;
+        for (path, text) in self.references.iter().chain(&self.project.files) {
+            self.index.borrow_mut().add(path, text);
+        }
+        self.open(&self.project.active.clone(), None, w, cx);
+        self.edited(cx);
+    }
+
+    fn save(&mut self) {
+        self.storage_error = host("save", &serde_json::to_string(&self.project).unwrap());
+    }
+    fn edited(&mut self, cx: &mut Cx) {
+        self.stop(cx);
+        self.save();
+        self.registers.clear();
+        self.status = "Saved in this browser".into();
+        self.pending = Some(Instant::now() + Duration::from_millis(380));
+        cx.notify();
+    }
+    fn current(&self) -> Option<&Entity<EditorState>> {
+        self.editors.get(&self.project.active)
+    }
+    fn open(&mut self, path: &str, at: Option<&Location>, w: &mut Window, cx: &mut Cx) {
+        if path.is_empty() {
+            self.focus.focus(w, cx);
+            return;
+        }
+        let ed = if path == LISTING {
+            self.live = true;
+            self.listing.clone()
+        } else {
+            let Some(text) = self
+                .project
+                .files
+                .get(path)
+                .or_else(|| self.references.get(path))
+            else {
+                self.status = format!("Source unavailable for {path}");
+                return;
+            };
+            if !self.editors.contains_key(path) {
+                let ed = cx.new(|cx| language::editor(path, text, &self.index, w, cx));
+                ed.update(cx, |ed, _| {
+                    language::set_diagnostics(ed, path, &self.errors)
+                });
+                let p = path.to_owned();
+                cx.subscribe_in(&ed, w, move |s, e, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && s.editors.get(&p) == Some(e)
+                        && s.project.files.contains_key(&p)
+                    {
+                        let text = e.read(cx).value().to_string();
+                        if s.project.files[&p] != text {
+                            s.pending_symbols.insert(p.clone());
+                            s.project.files.insert(p.clone(), text);
+                            s.edited(cx);
+                        }
+                    }
+                })
+                .detach();
+                self.editors.insert(path.into(), ed);
+            }
+            if self.project.active != path
+                && (asm(path) || asm(&self.project.active))
+                && !self.paused
+                && self.job.is_none_or(|job| job == "check")
+            {
+                self.pending = Some(Instant::now() + Duration::from_millis(150));
+            }
+            self.project.active = path.to_owned();
+            if !self.project.tabs.contains(&self.project.active) {
+                self.project.tabs.push(path.into())
+            }
+            if let Some(i) = self.project.tabs.iter().position(|p| p == path) {
+                self.tab_scroll.scroll_to_item(i)
+            }
+            self.file_tree.reveal(path, &mut self.collapsed);
+            self.editors[path].clone()
+        };
+        ed.update(cx, |ed, cx| {
+            if let Some(at) = at {
+                ed.set_cursor_position(language::position(at), w, cx)
+            }
+            ed.focus(w, cx);
+        });
+        self.save();
+        cx.notify();
+    }
+    fn close_tab(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
+        self.project.tabs.retain(|p| p != path);
+        self.editors.remove(path);
+        if self.project.active == path {
+            self.project.active.clear();
+            self.open(
+                &self.project.tabs.last().cloned().unwrap_or_default(),
+                None,
+                w,
+                cx,
+            );
+        }
+        self.save();
+        cx.notify();
+    }
+    fn stop(&mut self, cx: &mut Cx) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
+        if self.job.take().is_some() || self.paused {
+            host("stop", "");
+            self.status = "Stopped".into();
+        }
+        self.paused = false;
+        self.pc = None;
+        self.asm_line = None;
+        self.marks(cx);
+    }
+    fn refresh_symbols(&mut self) {
+        for p in std::mem::take(&mut self.pending_symbols) {
+            if let Some(text) = self.project.files.get(&p) {
+                self.index.borrow_mut().add(&p, text);
+            }
+        }
+    }
+    fn send(&mut self, action: &'static str, cx: &mut Cx) {
+        if matches!(self.job, Some("run" | "debug" | "step" | "continue")) {
+            return;
+        }
+        self.refresh_symbols();
+        self.pending = None;
+        if action != "check" {
+            self.panel = true;
+            self.problems = false
+        }
+        let entry = if matches!(action, "continue" | "step") && self.paused {
+            &self.session_entry
+        } else if asm(&self.project.active) {
+            &self.project.active
+        } else {
+            &self.project.entry
+        };
+        if entry.is_empty() {
+            self.status = "Select an entry file".into();
+            self.output = self.status.clone();
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let breakpoints: Vec<_> = self
+            .project
+            .breaks
+            .iter()
+            .map(|(path, line)| json!({"path":path,"line":line}))
+            .collect();
+        let req = json!({"id":self.generation,"action":action,"entry":entry,"files":self.project.files,"breakpoints":breakpoints});
+        if matches!(action, "run" | "debug") {
+            self.session_entry = entry.clone();
+        }
+        self.job = Some(action);
+        self.status = match action {
+            "run" | "continue" => "Running…",
+            "test" => "Running tests…",
+            "step" | "debug" => "Debugging…",
+            _ => "Building…",
+        }
+        .into();
+        host("send", &req.to_string());
+        cx.notify();
+    }
+    fn receive(&mut self, r: Reply, w: &mut Window, cx: &mut Cx) {
+        if r.id != self.generation {
+            return;
+        }
+        let job = self.job.take();
+        if let Some(asm) = r.assembly {
+            self.listing.update(cx, |ed, cx| ed.set_value(asm, w, cx));
+        } else if !r.ok && matches!(job, Some("check" | "build")) {
+            self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
+        }
+        self.errors = r
+            .diagnostics
+            .into_iter()
+            .map(|d| (d.at, d.message))
+            .collect();
+        if !matches!(job, Some("step" | "continue" | "test")) {
+            self.resolved = Some(r.symbols.install(&self.index));
+        }
+        for (p, e) in &self.editors {
+            e.update(cx, |ed, cx| {
+                language::set_diagnostics(ed, p, &self.errors);
+                cx.notify()
+            });
+        }
+        if matches!(job, Some("run" | "debug" | "step" | "continue")) {
+            self.paused = r.paused;
+            self.pc = r.location;
+            self.asm_line = r.asm_line;
+            self.registers = r.registers;
+        }
+        self.output = r.output;
+        self.status = self
+            .output
+            .lines()
+            .next()
+            .unwrap_or("Ready")
+            .chars()
+            .take(130)
+            .collect();
+        self.problems = !self.errors.is_empty();
+        if r.paused
+            && let Some(at) = self.pc.clone()
+        {
+            self.open(&at.path, Some(&at), w, cx)
+        }
+        self.marks(cx);
+        cx.notify();
+    }
+    fn toggle(&mut self, path: String, line: usize, cx: &mut Cx) {
+        let point = (path, line);
+        if !self.project.breaks.remove(&point) {
+            self.project.breaks.insert(point);
+        }
+        self.marks(cx);
+        cx.notify();
+    }
+    fn marks(&self, cx: &mut Cx) {
+        let mut index = self.index.borrow_mut();
+        index.marks.clear();
+        for (p, l) in &self.project.breaks {
+            let row = l.saturating_sub(1);
+            index.marks.entry(p.clone()).or_default().insert(
+                row,
+                LineDecoration::new(row)
+                    .with_gutter_icon(icons::path("circle-filled"), rgb(ui::RED).into()),
+            );
+        }
+        if self.paused {
+            for (p, l) in self
+                .pc
+                .iter()
+                .map(|at| (&*at.path, at.line))
+                .chain(self.asm_line.map(|l| (LISTING, l)))
+            {
+                let row = l.saturating_sub(1);
+                let d = index
+                    .marks
+                    .entry(p.into())
+                    .or_default()
+                    .entry(row)
+                    .or_insert_with(|| LineDecoration::new(row));
+                *d = d.clone().with_background(rgb(0x4e4228).into());
+            }
+        }
+        drop(index);
+        for e in self.editors.values().chain([&self.listing]) {
+            e.update(cx, |_, cx| cx.notify());
+        }
+    }
+    fn poll(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.pending.is_some_and(|at| Instant::now() >= at) {
+            self.send("check", cx);
+        }
+        if let Some(ed) = self.current() {
+            let pos = ed.read(cx).cursor_position();
+            let next = (pos.line as usize + 1, pos.character as usize + 1);
+            if next != (self.source_line, self.source_col) {
+                (self.source_line, self.source_col) = next;
+                cx.notify();
+            }
+        }
+        let msg = host("next", "");
+        if msg.is_empty() {
+            return;
+        }
+        match serde_json::from_str(&msg) {
+            Ok(Message::Result(r)) => self.receive(r, w, cx),
+            Ok(Message::Import(mut p)) => {
+                p.entry = project::primary(&p.files);
+                if !p.entry.is_empty() {
+                    p.active = p.entry.clone()
+                }
+                self.replace(p, w, cx)
+            }
+            Ok(Message::Error(e)) => self.error(e),
+            Err(e) => self.error(format!("Invalid browser response. {e}")),
+        }
+        cx.notify();
+    }
+    fn error(&mut self, message: String) {
+        self.status = message.clone();
+        self.output = message;
+        self.panel = true;
+        self.problems = false
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    gpui_platform::web_init();
+    gpui_platform::single_threaded_web()
+        .with_assets(icons::Assets)
+        .run(|cx| {
+            cx.text_system()
+                .add_fonts(vec![
+                    Cow::Borrowed(include_bytes!("../fonts/DejaVuSans.ttf")),
+                    Cow::Borrowed(include_bytes!("../fonts/DejaVuSans-Bold.ttf")),
+                    Cow::Borrowed(include_bytes!("../fonts/DejaVuSansMono.ttf")),
+                ])
+                .expect("bundled fonts");
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                theme.font_family = "DejaVu Sans".into();
+                theme.mono_font_family = ui::MONO.into();
+            });
+            preferences::apply(&host("theme", ""), cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| Ide::new(w, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}

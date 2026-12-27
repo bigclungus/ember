@@ -1,7 +1,13 @@
 //! Editor colors are separate from project data, including shared workspaces.
+#[cfg(not(target_family = "wasm"))]
 use super::*;
-use crate::ui::{ACTIVE, BASE, BG, EDGE, MONO, MUTED, ORANGE, RED, TEXT, col, glyph, row, tool};
-use gpui_component::highlighter::ThemeStyle;
+#[cfg(not(target_family = "wasm"))]
+use crate::ui::{ACTIVE, BASE, MONO, MUTED, ORANGE, RED, TEXT, col, glyph, row, tool};
+use crate::ui::{BG, EDGE};
+use gpui::{App, rgb};
+use gpui_component::{Theme, highlighter::ThemeStyle};
+use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
 use std::{
     fs,
     io::Write,
@@ -168,6 +174,7 @@ impl Scheme {
         });
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn sample(&self) -> Div {
         let line = |n, words: &[(&'static str, u32)]| {
             row()
@@ -246,6 +253,7 @@ impl Scheme {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn config_path() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("us", "Clungus", "Ember")
         .ok_or_else(|| anyhow!("No preferences directory"))?;
@@ -257,10 +265,23 @@ fn index(name: &str) -> usize {
         .position(|s| s.name == name)
         .unwrap_or_default()
 }
+
+#[cfg(target_family = "wasm")]
+pub fn names() -> impl ExactSizeIterator<Item = &'static str> {
+    SCHEMES.iter().map(|s| s.name)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn apply(name: &str, cx: &mut App) {
+    SCHEMES[index(name)].apply(cx);
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn read(path: &Path) -> Option<usize> {
     let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     Some(index(value.get("color_scheme")?.as_str()?))
 }
+#[cfg(not(target_family = "wasm"))]
 fn write(path: &Path, selected: usize) -> Result<()> {
     let parent = path
         .parent()
@@ -272,6 +293,7 @@ fn write(path: &Path, selected: usize) -> Result<()> {
     file.persist(path)?;
     Ok(())
 }
+#[cfg(not(target_family = "wasm"))]
 pub fn initialize(cx: &mut App) {
     let saved = config_path()
         .ok()
@@ -280,6 +302,7 @@ pub fn initialize(cx: &mut App) {
     SCHEMES[saved].apply(cx);
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 pub struct Preferences {
     pub visible: bool,
@@ -288,6 +311,7 @@ pub struct Preferences {
     focus: Option<FocusHandle>,
     error: bool,
 }
+#[cfg(not(target_family = "wasm"))]
 impl Ide {
     pub(crate) fn open_preferences(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.prefs.visible {
@@ -479,7 +503,7 @@ impl Ide {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     #[test]

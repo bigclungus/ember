@@ -1,0 +1,429 @@
+//! Browser window chrome for the shared GPUI workbench.
+use super::*;
+
+impl Ide {
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let key = &event.keystroke;
+        let cmd = key.modifiers.control || key.modifiers.platform;
+        let shift = key.modifiers.shift;
+        if self.prompt.is_some() {
+            match key.key.as_str() {
+                "escape" => self.dismiss(w, cx),
+                "up" => self.choice = self.choice.saturating_sub(1),
+                "down" => {
+                    self.choice = (self.choice + 1).min(self.choices(cx).len().saturating_sub(1))
+                }
+                "enter" => self.submit(w, cx),
+                _ => return,
+            }
+        } else {
+            use Action::*;
+            let a = match key.key.as_str() {
+                "f1" => Ask(Prompt::Commands),
+                "f5" if shift => Stop,
+                "f5" => Run,
+                "f9" => {
+                    if !self.project.active.is_empty() {
+                        self.toggle(self.project.active.clone(), self.source_line, cx)
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                "f10" => Step,
+                "f12" => Definition,
+                "p" if cmd && shift => Ask(Prompt::Commands),
+                "p" if cmd => Ask(Prompt::Open),
+                "n" if cmd && shift => Ask(Prompt::NewFolder),
+                "n" if cmd => Ask(Prompt::New),
+                "o" if cmd => Folder,
+                "g" if cmd => Ask(Prompt::Line),
+                "s" if cmd => Save,
+                "j" if cmd => Panel,
+                "b" if cmd && shift => Build,
+                "b" if cmd => Explorer,
+                "f" if cmd && shift => Ask(Prompt::Search),
+                "," if cmd => Ask(Prompt::Theme),
+                _ => return,
+            };
+            self.act(a, w, cx);
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn available_files(&self, w: &Window) -> f32 {
+        if self.explorer {
+            self.explorer_width
+                .min((content_size(w).0 - 425.).max(182.))
+        } else {
+            0.
+        }
+    }
+    pub(crate) fn center_width(&self, w: &Window) -> f32 {
+        content_size(w).0 - self.available_files(w) - RAIL
+    }
+    fn header(&self, w: &Window, cx: &mut Cx) -> Div {
+        let width = content_size(w).0;
+        let bar = row()
+            .h(px(46.))
+            .w_full()
+            .flex_none()
+            .bg(rgb(BAR))
+            .px_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .child(logo(26.))
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Ember"),
+            )
+            .when(width > 750., |b| {
+                b.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(ORANGE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(rgb(0x372721))
+                        .px(px(6.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .child("PREVIEW"),
+                )
+            })
+            .child(rule())
+            .child(shortcut(
+                "more",
+                "list-selection",
+                "Command palette  ·  F1",
+                Action::Ask(Prompt::Commands),
+                cx,
+            ))
+            .child(shortcut(
+                "toggle-panel",
+                "layout-panel",
+                "Toggle panel",
+                Action::Panel,
+                cx,
+            ))
+            .child(div().flex_1())
+            .when(width > 890., |b| {
+                b.child(
+                    hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
+                        .h(px(28.))
+                        .w(px((width * 0.29).min(440.)))
+                        .gap_2()
+                        .px_2()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(0x353d51))
+                        .bg(rgb(BASE))
+                        .text_color(rgb(MUTED))
+                        .hover(|b| b.border_color(rgb(FAINT)))
+                        .child(glyph("search", 14., MUTED))
+                        .child(div().flex_1().child("Go to file"))
+                        .child(keycap("Ctrl P")),
+                )
+            })
+            .child(div().flex_1());
+        let mut tools = row().flex_none().gap_1();
+        for (id, label, key, a) in [
+            ("build", "Build", "Build  ·  Ctrl Shift B", Action::Build),
+            ("test", "Test", "Run tests", Action::Tests),
+            ("debug", "Debug", "Debug from entry", Action::Debug),
+            ("step", "Step", "Step instruction  ·  F10", Action::Step),
+        ] {
+            let icon = a.icon();
+            tools = tools.child(
+                hit(id, cx, move |s, w, cx| s.act(a.clone(), w, cx))
+                    .gap(px(6.))
+                    .h(px(28.))
+                    .px_2()
+                    .rounded(px(4.))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .tooltip(tip(key))
+                    .child(glyph(icon, 15., 0xb9c6dc))
+                    .when(width > 1050. || (width > 750. && id == "build"), |b| {
+                        b.child(label)
+                    }),
+            );
+        }
+        bar.child(tools)
+            .child(rule())
+            .when(self.paused || self.job.is_some(), |b| {
+                b.child(shortcut(
+                    "stop",
+                    "debug-stop",
+                    "Stop  ·  Shift F5",
+                    Action::Stop,
+                    cx,
+                ))
+            })
+            .child(
+                hit("run", cx, |s, w, cx| s.act(Action::Run, w, cx))
+                    .h(px(29.))
+                    .rounded(px(5.))
+                    .px_3()
+                    .gap(px(6.))
+                    .bg(rgb(0x20433d))
+                    .text_color(rgb(GREEN))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|b| b.bg(rgb(0x28564c)))
+                    .tooltip(tip("Run or continue  ·  F5"))
+                    .child(glyph("play", 14., GREEN))
+                    .child(if self.paused { "Continue" } else { "Run" }),
+            )
+    }
+    fn rail(&self, cx: &mut Cx) -> Div {
+        let mut rail = col()
+            .items_center()
+            .w(px(RAIL))
+            .flex_none()
+            .h_full()
+            .bg(rgb(BAR))
+            .py_1()
+            .border_r_1()
+            .border_color(rgb(EDGE));
+        for (id, tip_text, action) in [
+            ("files", "Explorer", Action::Explorer),
+            ("search", "Search workspace", Action::Ask(Prompt::Search)),
+            (
+                "symbol-method",
+                "Go to symbol",
+                Action::Ask(Prompt::Symbols),
+            ),
+            ("beaker", "Run tests", Action::Tests),
+            ("split-horizontal", "Live assembly", Action::Split),
+            ("file-zip", "Download workspace ZIP", Action::Zip),
+            ("link", "Open original IDE in a new tab", Action::Original),
+            ("settings-gear", "Editor colors", Action::Ask(Prompt::Theme)),
+        ] {
+            if id == "link" {
+                rail = rail.child(div().flex_1());
+            }
+            let on = (id == "files" && self.explorer) || (id == "split-horizontal" && self.live);
+            rail = rail.child(
+                hit(id, cx, move |s, w, cx| s.act(action.clone(), w, cx))
+                    .w_full()
+                    .h(px(41.))
+                    .justify_center()
+                    .border_l_2()
+                    .border_color(rgb(if on { ORANGE } else { BAR }))
+                    .tooltip(tip(tip_text))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .child(glyph(id, 19., if on { TEXT } else { MUTED })),
+            );
+        }
+        rail
+    }
+    fn output_panel(&self, cx: &mut Cx) -> Div {
+        let mut head = row().h(px(34.)).px_2().flex_none().gap_2();
+        for (id, label, problems) in [
+            ("output", "Output".into(), false),
+            ("problems", format!("Problems  {}", self.errors.len()), true),
+        ] {
+            head = head.child(
+                hit(id, cx, move |s, _, _| s.problems = problems)
+                    .text_size(px(12.))
+                    .h_full()
+                    .px_2()
+                    .text_color(rgb(if self.problems == problems {
+                        TEXT
+                    } else {
+                        MUTED
+                    }))
+                    .when(self.problems == problems, |b| {
+                        b.border_b_2().border_color(rgb(ORANGE))
+                    })
+                    .child(label),
+            );
+        }
+        head = head.child(div().flex_1()).child(shortcut(
+            "hide-output",
+            "close",
+            "Hide panel",
+            Action::Panel,
+            cx,
+        ));
+        let mut body = col()
+            .id("results")
+            .px_3()
+            .py_2()
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .text_size(px(13.))
+            .font_family(MONO);
+        if self.problems {
+            if self.errors.is_empty() {
+                body = body.child("No problems reported")
+            }
+            for (i, (at, msg)) in self.errors.iter().enumerate() {
+                let at = at.clone();
+                let label = format!("{}:{}:{}", at.path, at.line, at.col);
+                body = body.child(
+                    hit(format!("problem-{i}"), cx, move |s, w, cx| {
+                        s.open(&at.path, Some(&at), w, cx)
+                    })
+                    .gap_2()
+                    .min_h(px(24.))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .tooltip(tip(msg.clone()))
+                    .child(glyph("error", 14., RED))
+                    .child(div().text_color(rgb(MUTED)).child(label))
+                    .child(div().flex_1().truncate().child(msg.clone())),
+                );
+            }
+        } else {
+            body = body.child(output_text(0, self.output.clone()));
+        }
+        col()
+            .bg(rgb(SIDE))
+            .h(px(self.panel_height))
+            .max_h(gpui::relative(0.55))
+            .min_h_0()
+            .flex_none()
+            .child(head)
+            .child(body)
+    }
+    fn footer(&self, cx: &mut Cx) -> Div {
+        let storage_ok = self.storage_error.is_empty();
+        row()
+            .h(px(26.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(BASE))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(
+                hit("issues", cx, |s, _, _| {
+                    s.panel = true;
+                    s.problems = true
+                })
+                .gap_1()
+                .child(glyph(
+                    "error",
+                    14.,
+                    if self.errors.is_empty() { MUTED } else { RED },
+                ))
+                .child(self.errors.len().to_string()),
+            )
+            .child(rule())
+            .child(div().size(px(6.)).rounded_full().bg(rgb(if !storage_ok {
+                RED
+            } else if self.job.is_some() {
+                ORANGE
+            } else {
+                GREEN
+            })))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(if storage_ok { TEXT } else { RED }))
+                    .child(if storage_ok {
+                        self.status.clone()
+                    } else {
+                        self.storage_error.clone()
+                    }),
+            )
+            .child(
+                button("original", "Original IDE ↗", cx, |s, w, cx| {
+                    s.act(Action::Original, w, cx)
+                })
+                .text_color(rgb(ORANGE)),
+            )
+            .child(rule())
+            .child(button(
+                "cursor",
+                format!("Ln {}, Col {}", self.source_line, self.source_col),
+                cx,
+                |s, w, cx| s.ask(Prompt::Line, "", w, cx),
+            ))
+            .child(rule())
+            .child(glyph("save", 13., if storage_ok { GREEN } else { RED }))
+            .child(if storage_ok { "Browser" } else { "Unsaved" })
+    }
+}
+fn divider(vertical: bool, cx: &mut Cx) -> Stateful<Div> {
+    div()
+        .id(("resize", usize::from(vertical)))
+        .flex_none()
+        .bg(rgb(EDGE))
+        .hover(|b| b.bg(rgb(ORANGE)))
+        .when(vertical, |b| {
+            b.w(px(3.))
+                .h_full()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+        })
+        .when(!vertical, |b| {
+            b.h(px(3.)).w_full().cursor(gpui::CursorStyle::ResizeUpDown)
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _, w, cx| {
+                s.dragging = Some(vertical);
+                cx.stop_propagation();
+                w.prevent_default();
+            }),
+        )
+}
+impl Render for Ide {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let files = self.available_files(w);
+        let show = self.explorer;
+        col()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family("DejaVu Sans")
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, w, cx| {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    s.dragging = None
+                }
+                if let Some(vertical) = s.dragging {
+                    if vertical {
+                        s.explorer_width = (f32::from(e.position.x) - RAIL).clamp(182., 560.)
+                    } else {
+                        s.panel_height =
+                            (content_size(w).1 - f32::from(e.position.y) - 27.).clamp(95., 660.)
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(self.header(w, cx))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.rail(cx))
+                    .when(show, |b| {
+                        b.child(self.explorer(cx).w(px(files)))
+                            .child(divider(true, cx))
+                    })
+                    .child(
+                        col()
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.document(w, cx))
+                            .when(self.panel, |b| {
+                                b.child(divider(false, cx)).child(self.output_panel(cx))
+                            }),
+                    ),
+            )
+            .child(self.footer(cx))
+            .when_some(self.prompt, |b, p| b.child(self.palette(p, cx)))
+    }
+}

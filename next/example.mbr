@@ -1,0 +1,19 @@
+// Run with F5. Click a line number to set a breakpoint.
+fn triangular(n: Uint): Uint {
+  let mut total = 0
+  let mut i = n
+  while i > 0 {
+    total = total + i
+    i = i - 1
+  }
+  total
+}
+
+fn main() {
+  let answer = triangular(5)
+  assert(answer == 15, "expected 15")
+}
+
+@test fn sums_the_first_five() {
+  assert(triangular(5) == 15, "1 + 2 + 3 + 4 + 5")
+}

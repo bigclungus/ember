@@ -1,0 +1,138 @@
+import { assemble, type LineAddresses, type Program } from '../web/assembler.js';
+import { activateBoard, board, parseBoard } from '../web/board.js';
+import { compile, ENTRY, projectInput, projectPath, type Build } from '../web/compiler.js';
+import { Libraries } from '../web/github.js';
+import { configPaths, isAsm, readLock } from '../web/ide-files.js';
+import type { TestLocation, TestReport } from '../web/test-worker.js';
+import { Op, request } from '../web/toolchain.js';
+import type { EngineRequest } from './engine.js';
+import { Execution, format, location, relative, type Reply } from './engine-debug.js';
+
+let active: Execution | undefined;
+
+function failure(path: string, message: string, line = 1, col = 1): Reply {
+  const d = {path: relative(path), message, line, col};
+  return {ok: false, output: format(d), diagnostics: [d]};
+}
+
+function execute(command: EngineRequest, program: Program, addresses: LineAddresses, build?: Build): Reply {
+  if (board && (board.parts.length || board.nodes?.length || board.banks?.length)) {
+    return {ok: false, output: 'Running peripherals is not available in this preview. Open this project in the original IDE.'};
+  }
+  active = new Execution(command.entry, command.files, program, addresses, build);
+  return advance(command);
+}
+
+function advance(command: EngineRequest): Reply {
+  if (!active) return {ok: false, output: 'Start debugging before stepping or continuing.'};
+  const result = active.advance(command);
+  if (!result.paused) active = undefined;
+  return result;
+}
+
+function testResult(report: TestReport, entry: string, root: string, library?: string): Reply {
+  const diagnostic = ({file, at, reason}: TestLocation) => {
+    const path = !file || file === ENTRY || (library && file === '/lib.mbr')
+      ? library ? root + library : entry
+      : projectPath(file, root);
+    return {path: relative(path), line: at.line, col: at.col, message: reason};
+  };
+  const diagnostics = report.diagnostics.map(diagnostic);
+  if (diagnostics.length) return {ok: false, output: diagnostics.map(format).join('\n'), diagnostics};
+  const rows = report.cases.map(test => {
+    if (!test.failure) return 'PASS  ' + test.name;
+    const d = diagnostic(test.failure);
+    diagnostics.push(d);
+    return 'FAIL  ' + test.name + '\n' + format(d);
+  });
+  const summary = rows.length ? (rows.length - diagnostics.length) + ' passed · ' + diagnostics.length + ' failed'
+    : 'No tests found. Add @test fn name() { … } to ' + relative(entry) + ' or a module.';
+  return {ok: !diagnostics.length, output: [summary, ...rows].join('\n'), diagnostics};
+}
+
+// Preserve a resolved commit across routine checks. Changing projects or
+// editing dependency metadata resets the cache before resolving again.
+let libraries: {key: string; value: Libraries} | undefined;
+
+async function processRequest(command: EngineRequest): Promise<Reply> {
+  const {action, files, entry: selected} = command;
+  if (action === 'step' || action === 'continue') return advance(command);
+  const start = action === 'run' || action === 'debug';
+  if (start) active = undefined;
+  const entry = '/' + relative(selected);
+  const workspace = new Map(Object.entries(files).map(([p, text]) => ['/' + relative(p), text]));
+  const source = workspace.get(entry);
+  if (source === undefined || !/\.(mbr|ember|asm|emberasm|s)$/i.test(entry)) {
+    return {ok: false, output: 'Choose an Ember or assembly entry file.'};
+  }
+  const config = workspace.get('/board.toml');
+  try { activateBoard(config === undefined ? undefined : parseBoard(config)); }
+  catch (error) { return failure('/board.toml', String(error)); }
+
+  if (isAsm(entry)) {
+    if (action === 'test') return {ok: false, output: 'Select an Ember entry file to run tests.'};
+    const addresses: LineAddresses = [];
+    let program: Program;
+    try { program = assemble(source, addresses); }
+    catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      const match = /^Line (\d+):\s*/i.exec(text);
+      return failure(entry, match ? text.slice(match[0].length) : text, match ? +match[1] : 1);
+    }
+    const result = start ? execute(command, program, addresses)
+      : {ok: true, output: 'Assembled ' + selected + ' · ' + program.words.length + ' words'};
+    return {...result, assembly: source};
+  }
+
+  const {manifest, lock} = configPaths(entry);
+  const key = JSON.stringify([entry, ...[...workspace].filter(([p]) => /\/ember\.(toml|workspace\.toml|lock)$/.test(p))]);
+  if (libraries?.key !== key) {
+    try {
+      const pins = readLock(workspace.has(manifest) ? workspace.get(lock) : undefined);
+      libraries = {key, value: new Libraries(new Map(), pins)};
+    } catch (error) { return failure(lock, 'Invalid ember.lock. ' + String(error)); }
+  }
+  const lib = libraries.value;
+  workspace.delete(entry);
+  workspace.delete('/board.toml');
+  for (const path of workspace.keys()) if (isAsm(path) || /\.ts$/i.test(path)) workspace.delete(path);
+  for (;;) {
+    for (const [path, text] of lib.files) workspace.set(path, text);
+    let missing: string;
+    if (action === 'test') {
+      const {root, input, library} = projectInput(source, workspace, entry, undefined, lib.pins);
+      const report = request<TestReport>(Op.Test, JSON.stringify(input), Number(!!library));
+      if (!report.missing) return testResult(report, entry, root, library);
+      missing = report.missing;
+    } else {
+      const build = compile(source, workspace, undefined, entry, lib.pins);
+      if (!build.missing) {
+        const definitions = Object.fromEntries(Object.entries(build.definitions).map(
+          ([name, span]) => [name, location(build, entry, span)]));
+        const package_aliases = build.packageAliases?.map(({files, redirects}) => ({files: files.map(relative), redirects}));
+        const metadata = {definitions, package_aliases, assembly: build.assembly};
+        const diagnostics = build.diagnostics.map(d => ({
+          path: relative(d.at.file || entry), line: d.at.line, col: d.at.col, message: d.reason,
+        }));
+        if (diagnostics.length) return {...metadata, ok: false, diagnostics, output: diagnostics.map(format).join('\n')};
+        if (!build.program) {
+          const output = start ? 'Choose an executable entry file to run.' : 'Checked ' + selected + ' · library';
+          return {...metadata, ok: !start, output};
+        }
+        if (start) return {...metadata, ...execute(command, build.program, build.addresses, build)};
+        return {...metadata, ok: true, output: 'Compiled ' + selected + ' · ' + build.program.words.length + ' words'};
+      }
+      missing = build.missing;
+    }
+    if (lib.files.has(missing)) return failure(entry, 'Could not resolve ' + missing);
+    await lib.load(missing);
+  }
+}
+
+self.onmessage = async ({data}: MessageEvent<EngineRequest>) => {
+  try { self.postMessage({id: data.id, ...await processRequest(data)}); }
+  catch (error) {
+    self.postMessage({id: data.id, ok: false, output: error instanceof Error ? error.message : String(error)});
+  }
+};
+self.postMessage(null);

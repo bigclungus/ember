@@ -1,9 +1,15 @@
 use super::*;
 use gpui_component::input::{Editor, GutterColumn, GutterStyle, Input, InputHitArea};
 
+#[cfg(not(target_family = "wasm"))]
 mod chrome;
+#[path = "ui/explorer.rs"]
 mod explorer;
+#[path = "ui/palette.rs"]
 mod palette;
+#[cfg(target_family = "wasm")]
+#[path = "../../next/src/shell.rs"]
+mod shell;
 pub(crate) use explorer::FileTree;
 
 pub const BG: u32 = 0x13161d;
@@ -20,14 +26,23 @@ const SIDE: u32 = 0x12151d;
 const HOVER: u32 = 0x222936;
 const FAINT: u32 = 0x79869e;
 const RAIL: f32 = 43.;
+#[cfg(not(target_family = "wasm"))]
 const CHAT_MIN: f32 = 310.;
-pub const MONO: &str = if cfg!(target_os = "windows") {
+pub const MONO: &str = if cfg!(target_family = "wasm") {
+    "DejaVu Sans Mono"
+} else if cfg!(target_os = "windows") {
     "Consolas"
 } else if cfg!(target_os = "linux") {
     "DejaVu Sans Mono"
 } else {
     "Menlo"
 };
+fn output_text(id: usize, text: String) -> impl IntoElement {
+    gpui_component::label::Label::new(text)
+        .id(("log", id))
+        .selectable(true)
+        .font_family(MONO)
+}
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }
@@ -65,6 +80,7 @@ pub fn button(
         }))
         .child(label.into())
 }
+#[cfg(not(target_family = "wasm"))]
 pub fn action(label: &'static str, a: Action, cx: &mut Cx) -> Stateful<Div> {
     button(label, label, cx, move |s, w, cx| s.act(a.clone(), w, cx))
 }
@@ -226,6 +242,7 @@ fn content_size(w: &Window) -> (f32, f32) {
     )
 }
 impl Ide {
+    #[cfg(not(target_family = "wasm"))]
     fn pane_widths(&self, w: &Window) -> (f32, f32) {
         let mut files = if self.explorer {
             self.explorer_width
@@ -249,6 +266,7 @@ impl Ide {
         }
         (files, right)
     }
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
         let (files, right) = self.pane_widths(w);
         let mut width = content_size(w).0 - RAIL;
@@ -260,6 +278,7 @@ impl Ide {
         }
         width.max(0.)
     }
+    #[cfg(not(target_family = "wasm"))]
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = &event.keystroke;
         let cmd = key.modifiers.platform || key.modifiers.control;
@@ -609,6 +628,7 @@ impl Ide {
                 .child(start)
         }
     }
+    #[cfg(not(target_family = "wasm"))]
     fn output_panel(&self, cx: &mut Cx) -> Div {
         let mut body = col().gap(px(5.)).px_3().py_2().text_size(px(12.));
         if let Some(o) = &self.output {
@@ -670,9 +690,11 @@ impl Ide {
         body.children(
             self.logs
                 .iter()
-                .map(|l| div().pl(px(23.)).font_family(MONO).child(l.clone())),
+                .enumerate()
+                .map(|(i, l)| div().pl(px(23.)).child(output_text(i, l.clone()))),
         )
     }
+    #[cfg(not(target_family = "wasm"))]
     fn bottom(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = self.center_width(w);
         let wide = width > 765.;
@@ -816,6 +838,7 @@ impl Ide {
         panel
     }
 }
+#[cfg(not(target_family = "wasm"))]
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         if self.panel != Panel::Hidden {
@@ -994,6 +1017,7 @@ impl Render for Ide {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy)]
 pub enum Divider {
     Files,
@@ -1001,6 +1025,7 @@ pub enum Divider {
     Chat,
     Panel,
 }
+#[cfg(not(target_family = "wasm"))]
 fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
     div()
         .id(("divider", which as usize))
@@ -1091,4 +1116,39 @@ fn chat_resizes_independently_of_cpu_and_bottom_panel(cx: &mut gpui::TestAppCont
     assert_eq!(draw(cx), wide_chat);
     toggle_cpu(cx);
     assert_eq!(draw(cx), cpu);
+}
+
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
+#[gpui::test]
+fn output_allows_selecting_a_command(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point};
+    struct Log;
+    impl Render for Log {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            col()
+                .size_full()
+                .child(div().h(px(32.)).child(output_text(0, "Verified".into())))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .child(output_text(1, "sudo pacman -U 'a b'".into())),
+                )
+        }
+    }
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|_| Log);
+        gpui_component::Root::new(view, w, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    let end = point(px(480.), px(40.));
+    cx.simulate_mouse_down(point(px(1.), px(40.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert_eq!(
+        cx.update(|w, cx| gpui_kit::base::TextSelection::selected_text(w, cx)),
+        "sudo pacman -U 'a b'"
+    );
 }

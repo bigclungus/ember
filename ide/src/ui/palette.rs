@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(not(target_family = "wasm"))]
 fn mark(action: &Action) -> Div {
     use Action::*;
     let icon = match action {
@@ -40,6 +41,15 @@ fn mark(action: &Action) -> Div {
         _ => "chevron-right",
     };
     glyph(icon, 15., MUTED)
+}
+
+#[cfg(target_family = "wasm")]
+fn mark(action: &Action) -> Div {
+    match action {
+        Action::Open(p) | Action::Entry(p) => file_mark(p),
+        Action::Jump(at) => file_mark(&at.path),
+        _ => glyph(action.icon(), 15., MUTED),
+    }
 }
 
 impl Ide {
