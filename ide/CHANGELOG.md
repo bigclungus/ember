@@ -16,6 +16,7 @@
 - Added a Fedora RPM.
 - Switched portable Linux updates to tar.gz. This release also includes a compatibility ZIP so older portable copies can update.
 - Added verified package downloads and copyable apt and dnf commands alongside the existing pacman update flow.
+- Made Linux package detection work when the system skips installing documentation.
 - Updated the Linux one-liner to select apt, dnf, pacman or a per-user installation and check the selected download.
 - Added CI installation and binary comparisons for the Linux packages.
 - Added checks for Monaco color parity, tokenization, preferences, breakpoint rendering, package selection and safe archive replacement.

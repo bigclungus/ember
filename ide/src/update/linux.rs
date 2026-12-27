@@ -26,7 +26,9 @@ pub(super) fn package() -> Result<Package> {
 
 fn system_package(exe: &Path, root: &Path) -> Option<Package> {
     if exe != root.join("usr/bin/ember-ide")
-        || !root.join("usr/share/doc/ember-ide/README.md").is_file()
+        || !root
+            .join("usr/share/applications/us.clung.ember.ide.desktop")
+            .is_file()
     {
         return None;
     }
@@ -174,7 +176,7 @@ mod tests {
         let root = dir.path();
         let system = root.join("usr/bin/ember-ide");
         let portable = root.join("home/user/.local/bin/ember-ide");
-        let marker = root.join("usr/share/doc/ember-ide/README.md");
+        let marker = root.join("usr/share/applications/us.clung.ember.ide.desktop");
         fs::create_dir_all(root.join("etc")).unwrap();
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(root.join("etc/fedora-release"), "").unwrap();
