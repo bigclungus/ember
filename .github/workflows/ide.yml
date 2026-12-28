@@ -3,7 +3,34 @@ name: Ember IDE
 on:
   workflow_dispatch:
   pull_request:
+    # Native builds share the shell, device SDK, examples and relay schema.
+    # Keep their inputs when excluding browser-only edits.
+    paths: &native_paths
+      - '**'
+      - '.github/**'
+      - '!next/**'
+      - 'next/src/shell.rs'
+      - 'next/Cargo.lock'
+      - '!deploy/**'
+      - 'deploy/template-sources.mts'
+      - '!web/**'
+      - 'web/Cargo.toml'
+      - 'web/ember.svg'
+      - 'web/templates/**'
+      - 'web/board.ts'
+      - 'web/bus.ts'
+      - 'web/cpu.ts'
+      - 'web/device-files.ts'
+      - 'web/hardware.ts'
+      - 'web/ide-files.ts'
+      - 'web/ide-relay.ts'
+      - 'web/ide-toml-schema.json'
+      - 'web/machine.ts'
+      - 'web/sdk-loader.ts'
+      - 'web/sdk.ts'
+      - 'web/text720.ts'
   push:
+    paths: *native_paths
     branches: [main, native-ide]
     tags: ['ide-v*']
 
@@ -49,29 +76,28 @@ jobs:
 
   build:
     needs: source
-    if: ${{ !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') }}
-    outputs:
+    if: &build_if ${{ !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') }}
+    outputs: &native_outputs
       version: ${{ steps.version.outputs.version }}
     name: ${{ matrix.platform }}
     # Let each platform finish warming its own cache. A delayed macOS
     # runner must not hold up Windows and Linux downloads on later pushes.
-    concurrency:
+    concurrency: &build_queue
       group: ide-${{ github.ref }}-${{ needs.source.outputs.version || 'dev' }}-${{ matrix.platform }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64, os: macos-26 }
           - { platform: windows-x64, os: windows-latest }
           - { platform: linux-x64, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
-    env:
+    env: &build_env
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
-    steps:
+    steps: &native_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha || github.sha }}
@@ -89,9 +115,9 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Test compiler release versioning
+      - name: Test desktop release and retry behavior
         if: runner.os == 'Linux'
-        run: node --test ide/packaging/compiler-update.test.mjs
+        run: node --test ide/packaging/*.test.mjs
       - name: Install GPUI and audio build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -256,6 +282,22 @@ jobs:
           if-no-files-found: error
           compression-level: ${{ runner.os == 'Windows' && 6 || 0 }}
 
+  # A separate dependency lets Linux and Windows ship during Mac queue delays.
+  mac:
+    needs: source
+    if: *build_if
+    name: ${{ matrix.platform }}
+    outputs: *native_outputs
+    concurrency: *build_queue
+    strategy:
+      matrix:
+        include:
+          - { platform: macos-arm64, os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env: *build_env
+    steps: *native_steps
+
   release:
     needs: [source, build]
     if: >-
@@ -265,9 +307,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    concurrency:
-      group: ember-publish-${{ needs.build.outputs.version }}
-      cancel-in-progress: false
+    # Serialize latest-version decisions and keep pending attachment jobs.
+    concurrency: &publish_queue
+      group: ember-ide-publication
+      queue: max
+    outputs:
+      sha: ${{ steps.publish.outputs.sha }}
     env:
       IDE_VERSION: ${{ needs.build.outputs.version }}
       RELEASE_SHA: ${{ needs.source.outputs.sha || github.sha }}
@@ -281,6 +326,10 @@ jobs:
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           if grep -Fxq "$tag" <<<"$tags"; then
             echo "$tag already exists. Leaving published assets unchanged."
+            # Only resume a missing Mac upload from the exact tagged commit.
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha) == "$RELEASE_SHA" ]]; then
+              echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           # A slower platform can finish an older version out of order.
@@ -295,6 +344,7 @@ jobs:
             fi
           fi
           echo "new=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.publish.outputs.new == 'true'
         with:
@@ -310,7 +360,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.publish.outputs.new == 'true'
         with:
-          pattern: Ember-*
+          pattern: Ember-*-x64*
           merge-multiple: true
           path: out
       - name: Publish tested IDE binaries
@@ -320,7 +370,14 @@ jobs:
           tag="ide-v$IDE_VERSION"
           bash ../ide/packaging/linux/make-installer.sh .
           python3 ../ide/packaging/release_notes.py "$IDE_VERSION" > notes.md
-          files=(Ember-macos-arm64.zip Ember-windows-x64.exe Ember-linux-x64.tar.gz
+          mac=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '
+            [.[] | select(.draft == false and .prerelease == false)
+             | select(.tag_name | startswith("ide-v"))
+             | .assets[] | select(.name == "Ember-macos-arm64.zip")][0].browser_download_url // empty')
+          if [[ -n "$mac" ]]; then
+            printf '\nIf the Apple silicon ZIP is still pending, [download the previous signed Mac build](%s).\n' "$mac" >> notes.md
+          fi
+          files=(Ember-windows-x64.exe Ember-linux-x64.tar.gz
                  "ember-ide-$IDE_VERSION-1-x86_64.pkg.tar.zst" "ember-ide_${IDE_VERSION}-1_amd64.deb"
                  "ember-ide-$IDE_VERSION-1.x86_64.rpm" install-linux.sh)
           # Existing portable clients only discover ZIP updates. This single
@@ -334,7 +391,34 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS
           test -s notes.md
           args=(--target "$RELEASE_SHA")
-          if [[ "${OLDER_RELEASE:-}" == true ]]; then args+=(--latest=false); fi
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then args=(--verify-tag); fi
+          if [[ "${OLDER_RELEASE:-}" == true ]]; then args+=(--latest=false); fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${args[@]}" \
             --title "Ember IDE $IDE_VERSION" --notes-file notes.md "${files[@]}" SHA256SUMS
+
+  attach-mac:
+    needs: [source, mac, release]
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.mac.result == 'success' &&
+      needs.release.outputs.sha == (needs.source.outputs.sha || github.sha)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: *publish_queue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: ide/packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Ember-macos-arm64
+          path: out
+      - name: Add signed Mac build to the existing release
+        working-directory: out
+        env:
+          IDE_VERSION: ${{ needs.mac.outputs.version }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node ../ide/packaging/attach-mac.mjs
