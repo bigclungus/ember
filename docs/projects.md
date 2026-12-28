@@ -4,10 +4,10 @@
 
 ## Compile from a terminal
 
-On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.4). It includes the CPU emulator for unit tests.
+On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.5). It includes the CPU emulator for unit tests.
 
 ```sh
-url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.4
+url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.5
 curl -fsSLO "$url/emberc-linux-x86_64"
 curl -fsSLO "$url/emberc-linux-x86_64.sha256"
 sha256sum --check emberc-linux-x86_64.sha256
@@ -66,7 +66,7 @@ fn add(a: SomeType, b: SomeType1): Uint { a.n + b.n }
 - `mod name { ... }` defines an inline module. `mod name;` loads exactly one of `name.mbr`, `name.ember`, `name/mod.mbr` or `name/mod.ember`. Children live under the parent module's directory for either layout. If more than one file matches, the diagnostic lists the conflicting paths.
 - Declarations are public by default. Use `moduleA::SomeType` directly or add `use moduleA::SomeType;` at module scope. This makes `SomeType` available locally. Local variables can shadow imported values.
 - Use `export` to expose a name to other modules. In `string`, `export ::mem::copySlice;` lets callers use `string::copySlice` and leaves the local scope unchanged. To use the function locally and expose it, write `use ::mem::copySlice;` followed by `export copySlice;`.
-- Both directives support nested groups, `as` aliases and `*`. For example, `export allocator::{alloc, free};` forwards two functions. Wildcards include modules as well as other declarations and explicit exports. Local declarations and explicit imports take priority over `use module::*` regardless of order. If two wildcards supply different items with the same name, qualify the name or import it explicitly when you use it. Conflicting explicit imports and conflicting exports are errors.
+- Both directives support nested groups, `as` aliases and `*`. For example, `export allocator::{alloc, free};` forwards two functions. Wildcards include modules as well as other declarations and explicit exports. Local declarations and explicit imports take priority over `use module::*` regardless of order. If wildcards bring both a module and a function named `a` into scope, `a()` calls the function and `a::item` uses the module. If multiple candidates still match, qualify the name or import it explicitly. Conflicting explicit imports and conflicting exports are errors.
 - Paths start in the current module. Use `self::` for the current module, `super::` for its parent and a leading `::` for the current application or library root. For example, `use ::mem::alloc;` and `::mem::alloc(4)` both start at that root.
 - `use fruit::Banana as _` checks that the item exists and excludes it from `use fruit::*` in this scope. It binds no name. You can still use `fruit::Banana` or import a different `Banana` via another wildcard. The grouped form `use fruit::{*, Banana as _}` works too.
 - Put a local library in `lib.mbr` or `lib.ember` alongside the application. Use `use lib::mem::read;` to load a library whose root declares `mod mem;`. Its children start beside the library root. Libraries require no entry point.

@@ -19,13 +19,14 @@ struct Scope {
     // Declarations enter both tables. Imports and re-exports enter just one.
     names: Map<String, String>,
     explicit: Set<String>,
-    ambiguous: Map<String, String>,
+    ambiguous: Map<String, Set<String>>,
     exports: Map<String, String>,
     body: Vec<Token>,
 }
 #[derive(Default)]
 pub(crate) struct Modules {
     scopes: Map<String, Scope>,
+    values: Set<String>,
     imports: Vec<Import>,
     loaded: Map<String, String>,
 }
@@ -52,6 +53,16 @@ fn bind(names: &mut Map<String, String>, name: &str, target: &str, at: Span) -> 
     }
     names.insert(name.into(), target.into());
     Ok(true)
+}
+
+fn ambiguity<'a>(name: &str, targets: impl Iterator<Item = &'a String>) -> String {
+    let options = targets
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" and ");
+    format!(
+        "Ambiguous name {name} from wildcard imports: {options}. Use an explicit import or a qualified path"
+    )
 }
 
 impl Scope {
@@ -185,8 +196,10 @@ pub(crate) fn resolve(
         b.package_aliases = redirects.into_values().collect();
     }
     for (scope, s) in &m.scopes {
-        for (name, reason) in &s.ambiguous {
-            b.ambiguous_globs.insert(join(scope, name), reason.clone());
+        for (name, targets) in &s.ambiguous {
+            if let Err(reason) = m.glob_target(name, targets, false) {
+                b.ambiguous_globs.insert(join(scope, name), reason);
+            }
         }
         for (name, target) in s.exports.iter().chain(
             s.names
@@ -523,6 +536,9 @@ impl Modules {
                                 if self.scopes.contains_key(&key) {
                                     return Err(name.span.err(format!("Duplicate name {key}")));
                                 }
+                                if matches!(t.text.as_str(), "fn" | "static") {
+                                    self.values.insert(key.clone());
+                                }
                                 s.declare(&name.text, &key, name.span)?;
                                 b.definitions.insert(key, name.span);
                             }
@@ -624,8 +640,8 @@ impl Modules {
             "super" if scope == s.root => Err(at.err("No parent above the root module")),
             "super" => Ok(Some(scope.rsplit_once("::").map_or("", |p| p.0).into())),
             _ if scope == from => {
-                if let Some(reason) = s.ambiguous.get(name) {
-                    return Err(at.err(reason.clone()));
+                if let Some(targets) = s.ambiguous.get(name) {
+                    return Err(at.err(ambiguity(name, targets.iter())));
                 }
                 Ok(s.names.get(name).cloned())
             }
@@ -710,11 +726,10 @@ impl Modules {
                                 continue;
                             }
                             if let Some(prev) = dest.names.get(&name) {
-                                if prev != &target && !dest.ambiguous.contains_key(&name) {
-                                    dest.ambiguous.insert(name.clone(), format!(
-                                        "Ambiguous name {name} from wildcard imports: {prev} and {target}. Use an explicit import or a qualified path"
-                                    ));
-                                    changed = true;
+                                if prev != &target {
+                                    let targets = dest.ambiguous.entry(name).or_default();
+                                    targets.insert(prev.clone());
+                                    changed |= targets.insert(target);
                                 }
                             } else {
                                 dest.names.insert(name, target);
@@ -788,8 +803,15 @@ impl Modules {
     // Assembly labels are local to each body. Resolve Ember operands only
     // after codegen knows all the labels, including forward references.
     pub(crate) fn asm_name(&self, scope: &str, path: &str, at: Span) -> Option<String> {
-        let mut parts = path.split("::");
-        let mut key = self.first(scope, parts.next()?, at).ok()??;
+        let mut parts = path.split("::").peekable();
+        let first = parts.next()?;
+        let mut key = if let Some(targets) = self.scopes[scope].ambiguous.get(first) {
+            self.glob_target(first, targets, parts.peek().is_some())
+                .ok()?
+                .to_owned()
+        } else {
+            self.first(scope, first, at).ok()??
+        };
         for part in parts {
             if !self.scopes.contains_key(&key) {
                 return None;
@@ -825,6 +847,30 @@ impl Modules {
         out
     }
 
+    // A module cannot be a value, and functions/statics cannot start a
+    // qualified path. Types can appear in either position. Keep imports
+    // themselves strict because an alias has no such context.
+    fn glob_target<'a>(
+        &self,
+        name: &str,
+        targets: &'a Set<String>,
+        prefix: bool,
+    ) -> std::result::Result<&'a str, String> {
+        let candidates = targets.iter().filter(|key| {
+            if prefix {
+                !self.values.contains(*key)
+            } else {
+                !self.scopes.contains_key(*key)
+            }
+        });
+        let mut iter = candidates.clone();
+        match (iter.next(), iter.next()) {
+            (Some(key), None) => Ok(key),
+            (None, _) => Err(ambiguity(name, targets.iter())),
+            _ => Err(ambiguity(name, candidates)),
+        }
+    }
+
     fn path(&self, b: &Build, scope: &str, ts: &[Token], mut i: usize) -> Result<(Token, usize)> {
         let mut t = ts[i].clone();
         if t.kind == "assembly" {
@@ -847,12 +893,16 @@ impl Modules {
                 .is_some_and(|n| n.text == "::" && !n.starts_line_after(&t));
             let mut key = if rooted {
                 self.scopes[scope].root.clone()
+            } else if let Some(targets) = self.scopes[scope].ambiguous.get(&t.text) {
+                match self.glob_target(&t.text, targets, path) {
+                    Ok(target) => target.to_owned(),
+                    Err(reason) if path => return Err(t.span.err(reason)),
+                    // A local binding can still shadow conflicting values.
+                    Err(_) => join(scope, &t.text),
+                }
             } else if path && t.text != "Self" {
                 self.first(scope, &t.text, t.span)?
                     .ok_or_else(|| t.span.err(format!("Unknown module or type {}", t.text)))?
-            } else if self.scopes[scope].ambiguous.contains_key(&t.text) {
-                // The checker decides whether a local binding wins.
-                join(scope, &t.text)
             } else if let Some(name) = self.scopes[scope].names.get(&t.text) {
                 name.clone()
             } else if matches!(
@@ -872,19 +922,31 @@ impl Modules {
                     .get(i + 1)
                     .filter(|p| p.kind == "identifier")
                     .ok_or_else(|| t.span.err("Expected a name after ::"))?;
-                key = self
-                    .lookup(scope, &key, &part.text, part.span)?
-                    .ok_or_else(|| {
-                        if let Some(message) = self.hidden_import(scope, &key, &part.text) {
-                            return part.span.err(message);
-                        }
-                        let module = if key.is_empty() { "::" } else { &key };
-                        let mut message = format!("Unknown item {} in module {module}", part.text);
-                        if rooted && t.text.is_empty() {
-                            message.push_str(&self.root_hint(b, scope, &part.text));
-                        }
-                        part.span.err(message)
-                    })?;
+                let target = if key == scope
+                    && let Some(targets) = self.scopes[scope].ambiguous.get(&part.text)
+                {
+                    let prefix = ts
+                        .get(i + 2)
+                        .is_some_and(|next| next.text == "::" && !next.starts_line_after(part));
+                    Some(
+                        self.glob_target(&part.text, targets, prefix)
+                            .map_err(|reason| part.span.err(reason))?
+                            .to_owned(),
+                    )
+                } else {
+                    self.lookup(scope, &key, &part.text, part.span)?
+                };
+                key = target.ok_or_else(|| {
+                    if let Some(message) = self.hidden_import(scope, &key, &part.text) {
+                        return part.span.err(message);
+                    }
+                    let module = if key.is_empty() { "::" } else { &key };
+                    let mut message = format!("Unknown item {} in module {module}", part.text);
+                    if rooted && t.text.is_empty() {
+                        message.push_str(&self.root_hint(b, scope, &part.text));
+                    }
+                    part.span.err(message)
+                })?;
                 t.text.push_str("::");
                 t.text.push_str(&part.text);
                 t.span.end = part.span.end;

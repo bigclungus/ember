@@ -1808,3 +1808,55 @@ fn unimported_generic_owner_points_at_the_type() {
     assert!(d.reason.contains("Unknown module or type Missing"), "{d:?}");
     assert_eq!(d.at.col, 20);
 }
+
+#[test]
+fn glob_module_and_function_resolve_by_use() {
+    for imports in [
+        "use super::*; use super::b::*;",
+        "use super::b::*; use super::*;",
+    ] {
+        let src = format!(
+            r#"
+mod a {{ fn item() = 40 }}
+mod b {{ fn a() = 2 }}
+mod c {{
+  {imports}
+  fn z() = a() + a::item()
+  fn qualified() = self::a() + self::a::item()
+  fn callback(): () -> Uint = a
+  fn generic<T>(x: T) = a()
+  fn shadow() {{ let a = 5; a }}
+}}
+fn main() {{
+  let f = c::callback()
+  *(4000 as *Uint) = c::z() + f() + c::shadow() + c::qualified()
+}}"#
+        );
+        let b = compile(&src, |_| None);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+        assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 91);
+    }
+}
+
+#[test]
+fn glob_use_still_requires_one_matching_target() {
+    let src = "mod m { mod a { fn f() = 41 } }
+               mod n { mod a { fn f() = 7 } }
+               mod p { fn a() = 1 }
+               mod q { fn a() = 2 }
+               use m::*; use p::*;";
+    for (extra, valid, conflict) in [
+        ("use q::*;", "a::f()", "a()"),
+        ("use n::*;", "a()", "a::f()"),
+    ] {
+        let build = |expr| {
+            compile(
+                &format!("{src} {extra} fn main() {{ let x = {expr} }}"),
+                |_| None,
+            )
+        };
+        let b = build(valid);
+        assert!(b.error.is_none(), "{:?}", b.diagnostics);
+        assert!(build(conflict).error.unwrap().reason.contains("Ambiguous"));
+    }
+}
