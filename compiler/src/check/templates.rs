@@ -330,117 +330,138 @@ impl<'a> Template<'a> {
         arity: Option<usize>,
         hints: &mut Vec<String>,
     ) -> String {
-        let base = self.expr(n.x(), "");
-        let Some(t) = self.types.0.get(&base) else {
-            return String::new();
-        };
-        if t.is("parameter") {
-            return String::new();
-        }
-        let indirect = t.is("pointer");
-        let target = if indirect { &self.types[&t.element] } else { t };
-        if target.is("parameter") {
-            return String::new();
-        }
-        let rec = if target.record() { target } else { t };
-        if let Some(count) = arity {
-            let mut candidates = self.candidates(&base, &n.text);
-            if indirect {
-                candidates.extend(self.candidates(&t.element, &n.text));
-            }
-            if let [id] = candidates.as_slice() {
-                let def = &self.nodes[*id];
-                let params = &def.children[..def.children.len() - 1];
-                if params.first().is_none_or(|&p| self.nodes[p].text != "self") {
-                    self.error(
-                        n,
-                        format!(
-                            "{} has no self parameter. Call it through the type",
-                            def.text
-                        ),
-                    );
-                    return String::new();
-                }
-                if params.len() != count + 1 {
-                    self.error(
-                        n,
-                        format!(
-                            "{} expects {} arguments, got {}",
-                            def.text,
-                            params.len() - 1,
-                            count
-                        ),
-                    );
-                }
-                let expected = def.type_params.len() - def.impl_params;
-                if !n.type_args.is_empty() && n.type_args.len() != expected {
-                    self.error(
-                        n,
-                        format!(
-                            "{} expects {expected} method type arguments, got {}",
-                            def.text,
-                            n.type_args.len()
-                        ),
-                    );
-                }
-                hints.extend(params[1..].iter().map(|&p| self.nodes[p].declared.clone()));
-                return def.declared.clone();
-            }
-            if !candidates.is_empty() {
+        let mut base = self.expr(n.x(), "");
+        let mut seen = Set::new();
+        loop {
+            let Some(t) = self.types.0.get(&base) else {
+                return String::new();
+            };
+            if t.is("parameter") {
                 return String::new();
             }
-        }
-        if matches!(rec.kind, "array" | "slice") {
-            match n.text.as_str() {
-                "size" => return "Uint".into(),
-                "ptr" => return self.types.ptr(&rec.element.clone()),
-                _ => {}
+            let indirect = t.is("pointer");
+            let target = if indirect { &self.types[&t.element] } else { t };
+            if target.is("parameter") {
+                return String::new();
             }
-        }
-        let is_enum = rec.is("enum");
-        let owner = rec.name.clone();
-        if !is_enum
-            && let Ok(shapes) = self.types.record_shapes(&owner, n.span)
-            && let Some(field) = shapes
-                .first()
-                .and_then(|s| s.fields.iter().find(|v| v.name == n.text))
-        {
+            let rec = if target.record() { target } else { t };
             if let Some(count) = arity {
-                let ty = &self.types[&field.ty];
-                if ty.is("parameter") {
+                let mut candidates = self.candidates(&base, &n.text);
+                if indirect {
+                    candidates.extend(self.candidates(&t.element, &n.text));
+                }
+                if let [id] = candidates.as_slice() {
+                    let def = &self.nodes[*id];
+                    let params = &def.children[..def.children.len() - 1];
+                    if params.first().is_none_or(|&p| self.nodes[p].text != "self") {
+                        self.error(
+                            n,
+                            format!(
+                                "{} has no self parameter. Call it through the type",
+                                def.text
+                            ),
+                        );
+                        return String::new();
+                    }
+                    if params.len() != count + 1 {
+                        self.error(
+                            n,
+                            format!(
+                                "{} expects {} arguments, got {}",
+                                def.text,
+                                params.len() - 1,
+                                count
+                            ),
+                        );
+                    }
+                    let expected = def.type_params.len() - def.impl_params;
+                    if !n.type_args.is_empty() && n.type_args.len() != expected {
+                        self.error(
+                            n,
+                            format!(
+                                "{} expects {expected} method type arguments, got {}",
+                                def.text,
+                                n.type_args.len()
+                            ),
+                        );
+                    }
+                    hints.extend(params[1..].iter().map(|&p| self.nodes[p].declared.clone()));
+                    return def.declared.clone();
+                }
+                if !candidates.is_empty() {
                     return String::new();
                 }
-                if !ty.is("function") {
-                    self.error(n, "Expected a function");
-                    return String::new();
-                }
-                *hints = ty.args.clone();
-                let result = ty.result.clone();
-                if count != hints.len() {
-                    self.error(
-                        n,
-                        format!("{} expects {} arguments, got {count}", n.text, hints.len()),
-                    );
-                }
-                return result;
             }
-            return field.ty.clone();
+            if matches!(rec.kind, "array" | "slice") {
+                match n.text.as_str() {
+                    "size" => return "Uint".into(),
+                    "ptr" => return self.types.ptr(&rec.element.clone()),
+                    _ => {}
+                }
+            }
+            let receiver = target.name.clone();
+            let is_enum = rec.is("enum");
+            let owner = rec.name.clone();
+            if !is_enum
+                && let Ok(shapes) = self.types.record_shapes(&owner, n.span)
+                && let Some(field) = shapes
+                    .first()
+                    .and_then(|s| s.fields.iter().find(|v| v.name == n.text))
+            {
+                if let Some(count) = arity {
+                    let ty = &self.types[&field.ty];
+                    if ty.is("parameter") {
+                        return String::new();
+                    }
+                    if !ty.is("function") {
+                        self.error(n, "Expected a function");
+                        return String::new();
+                    }
+                    *hints = ty.args.clone();
+                    let result = ty.result.clone();
+                    if count != hints.len() {
+                        self.error(
+                            n,
+                            format!("{} expects {} arguments, got {count}", n.text, hints.len()),
+                        );
+                    }
+                    return result;
+                }
+                return field.ty.clone();
+            }
+            let hooks = self.candidates(&receiver, "@deref");
+            if let [id] = hooks.as_slice() {
+                let Some(target) =
+                    methods::symbolic_target(self.types, &self.nodes[*id], &receiver)
+                else {
+                    return String::new();
+                };
+                if !seen.insert(receiver) || seen.len() > 32 {
+                    self.error(n, "@deref cycle or lookup limit reached");
+                    return String::new();
+                }
+                base = target;
+                continue;
+            }
+            if !hooks.is_empty() {
+                return String::new();
+            }
+            let advice = if is_enum {
+                " Use switch to narrow the variant."
+            } else {
+                ""
+            };
+            let kind = if arity.is_some() {
+                "method or callable field"
+            } else {
+                "field"
+            };
+            self.errors.push(n.field.unwrap_or(n.span).err(format!(
+                "In {} · Value of type `{base}` has no {kind} named `{}`.{advice}",
+                self.def.text, n.text
+            )));
+            return String::new();
         }
-        let advice = if is_enum {
-            " Use switch to narrow the variant."
-        } else {
-            ""
-        };
-        let kind = if arity.is_some() {
-            "method or callable field"
-        } else {
-            "field"
-        };
-        self.errors.push(n.field.unwrap_or(n.span).err(format!(
-            "In {} · Value of type `{base}` has no {kind} named `{}`.{advice}",
-            self.def.text, n.text
-        )));
-        String::new()
     }
 
     fn expr(&mut self, id: Id, hint: &str) -> String {
@@ -682,6 +703,9 @@ impl<'a> Template<'a> {
                     self.types.ptr(&base)
                 } else if t.is("pointer") {
                     t.element.clone()
+                } else if let [id] = self.candidates(&base, "@deref").as_slice() {
+                    methods::symbolic_target(self.types, &self.nodes[*id], &base)
+                        .unwrap_or_default()
                 } else {
                     String::new()
                 }

@@ -416,7 +416,7 @@ impl Modules {
                 let start = i;
                 let attrs = annotations::prefix(&ts, &mut i)?;
                 let at = attrs[0].at;
-                if nesting != 0 {
+                if nesting != 0 && !(nesting == 1 && attrs[0].kind == annotations::Kind::Deref) {
                     return Err(
                         at.err("Annotations are only allowed on file or module declarations")
                     );

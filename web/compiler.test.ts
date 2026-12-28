@@ -2584,3 +2584,22 @@ asm fn main() {
     assert.match(b.error!.reason, /requires a label in the same asm body/);
   }
 });
+
+test('@deref reads and writes through a generic wrapper from a module', () => {
+  load(`
+    mod pointers {
+      struct Ptr<T> { raw: *T }
+      impl<T> Ptr<T> {
+        @deref inline fn get(self): *T = self.raw
+      }
+    }
+    use pointers::Ptr
+    fn main() {
+      let n: Uint = 40
+      let p = Ptr { raw: &n }
+      *p = *p + 2
+      if &*p == &n { *(4000 as *Uint) = n }
+    }`);
+  run();
+  assert.equal(cpu.memory_read(4000), 42);
+});

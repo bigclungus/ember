@@ -1995,3 +1995,119 @@ fn missing<T>(e: *E<S<T>>) {
         );
     }
 }
+
+#[test]
+fn deref_generic_wrappers_preserve_storage_and_inline_calls() {
+    let src = r#"
+@invalid(Self { ptr: 0 as *T })
+struct NotNullPtr<T> { ptr: *T }
+impl<T> NotNullPtr<T> {
+  @deref
+  inline fn deref(self): *T = self.ptr
+}
+enum Option<T> { None, Some(T) }
+struct Counter { count: Uint }
+fn Counter::add(self, n: Uint) { self.count = self.count + n }
+fn main() {
+  let c = Counter { count: 0 }
+  let p = NotNullPtr { ptr: &c }
+  let pp = NotNullPtr { ptr: &p }
+  *p = Counter { count: 7 }
+  p.count = p.count + 4
+  pp.add(30)
+  let addr: *Counter = &*p
+  let raw = &p
+  let wrapper: NotNullPtr<Counter> = *raw
+  raw.add(1)
+  let option = Option::Some(p)
+  if let Option::Some(q) = &option {
+    if addr == &c && wrapper.ptr == addr && sizeOf<Option<NotNullPtr<Counter>>>() == 4 {
+      *(4000 as *Uint) = q.count
+    }
+  }
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert!(
+        !b.assembly
+            .as_ref()
+            .unwrap()
+            .lines()
+            .any(|line| line.contains("call ") && line.contains("deref"))
+    );
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn deref_uses_wrapper_members_first_and_evaluates_once() {
+    let src = r#"
+struct Target { ptr: Uint, count: Uint }
+fn Target::id(self): Uint = 99
+struct Handle { ptr: *Target }
+static calls: Uint = 0
+@deref fn Handle::get(self): *Target {
+  calls = calls + 1
+  self.ptr
+}
+fn Handle::id(self): Uint = 2
+fn make(x: *Target): Handle = Handle { ptr: x }
+fn main() {
+  let t = Target { ptr: 10, count: 0 }
+  let h = make(&t)
+  make(&t).count = 39
+  if h.ptr == &t { *(4000 as *Uint) = t.count + h.id() + calls }
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn deref_rejects_invalid_contracts_cycles_and_implicit_conversions() {
+    for (code, expected) in [
+        ("@deref fn f(): *Uint = 0 as *Uint", "self"),
+        (
+            "@deref() fn W::get(self): *Uint = self.p",
+            "takes no arguments",
+        ),
+        ("@deref fn W::get(self, n: Uint): *Uint = self.p", "self"),
+        ("@deref fn W::get(self): Uint = 1", "pointer"),
+        (
+            "@deref fn W::get<T>(self): *T = self.p as *T",
+            "type parameters",
+        ),
+        (
+            "@deref fn W::a(self): *Uint = self.p\n@deref fn W::b(self): *Uint = self.p",
+            "Overlapping",
+        ),
+        (
+            "@deref fn W::get(self): *W = self\nfn bad(w: W) = w.missing",
+            "cycle",
+        ),
+        (
+            "@deref fn W::get(self): *Uint = self.p\nfn needs(n: *Uint) {}\nfn bad(w: W) { needs(w) }",
+            "Expected *Uint",
+        ),
+    ] {
+        let src = format!("struct W {{ p: *Uint }}\n{code}\nfn main() {{}}");
+        let b = compile(&src, |_| None);
+        assert!(
+            b.diagnostics.iter().any(|e| e.reason.contains(expected)),
+            "{code}: {:?}",
+            b.diagnostics
+        );
+    }
+}
+
+#[test]
+fn deref_in_unused_generic_body_only_defers_dependent_members() {
+    let src = r#"
+struct Ptr<T> { ptr: *T }
+impl<T> Ptr<T> { @deref fn get(self): *T = self.ptr }
+struct Item<T> { value: T }
+fn get<T>(p: Ptr<Item<T>>): T = p.value
+fn call<T>(p: Ptr<T>) = p.doSomething()
+"#;
+    let b = ember_compiler::check_library(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+}

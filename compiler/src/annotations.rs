@@ -7,6 +7,7 @@ use std::ops::Range;
 pub(crate) enum Kind {
     Test,
     Invalid,
+    Deref,
 }
 
 pub(crate) struct Annotation {
@@ -27,6 +28,7 @@ pub(crate) fn prefix(ts: &[Token], i: &mut usize) -> Result<Vec<Annotation>> {
         let kind = match name.text.as_str() {
             "test" => Kind::Test,
             "invalid" => Kind::Invalid,
+            "deref" => Kind::Deref,
             other => return Err(at.err(format!("Unknown annotation @{other}"))),
         };
         *i += 2;
@@ -58,6 +60,7 @@ pub(crate) fn prefix(ts: &[Token], i: &mut usize) -> Result<Vec<Annotation>> {
     }
     let target = ts.get(*i).map(|t| t.text.as_str());
     let mut test = false;
+    let mut deref = false;
     for annotation in &annotations {
         let at = annotation.at;
         match annotation.kind {
@@ -73,6 +76,18 @@ pub(crate) fn prefix(ts: &[Token], i: &mut usize) -> Result<Vec<Annotation>> {
                 }
                 test = true;
             }
+            Kind::Deref => {
+                if deref {
+                    return Err(at.err("Duplicate @deref"));
+                }
+                if annotation.args.is_some() {
+                    return Err(at.err("@deref takes no arguments"));
+                }
+                if !matches!(target, Some("fn" | "inline" | "asm")) {
+                    return Err(at.err("@deref applies only to a method"));
+                }
+                deref = true;
+            }
             Kind::Invalid => {
                 if annotation.args.as_ref().is_none_or(Range::is_empty) {
                     return Err(at.err("@invalid requires a representation in parentheses"));
@@ -82,6 +97,9 @@ pub(crate) fn prefix(ts: &[Token], i: &mut usize) -> Result<Vec<Annotation>> {
                 }
             }
         }
+    }
+    if test && deref {
+        return Err(annotations[0].at.err("@test and @deref cannot be combined"));
     }
     Ok(annotations)
 }

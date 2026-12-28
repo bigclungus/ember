@@ -531,6 +531,7 @@ impl Parser<'_> {
         infix: bool,
         raw: bool,
         name: String,
+        annotations: &[annotations::Annotation],
     ) -> Result<Id> {
         let impl_params = self.params.len();
         self.parameters()?;
@@ -610,6 +611,27 @@ impl Parser<'_> {
         self.b.nodes[n].owner = self.owner.clone().unwrap_or_default();
         if infix {
             self.b.nodes[n].form = "infix";
+        }
+        if annotations
+            .iter()
+            .any(|a| a.kind == annotations::Kind::Deref)
+        {
+            if self.owner.is_none()
+                || self.b.nodes[n].children.len() != 2
+                || self.b.nodes[self.b.nodes[n].x()].text != "self"
+            {
+                return Err(at.err("@deref requires a method with only self"));
+            }
+            if self.params.len() != impl_params {
+                return Err(at.err("@deref cannot introduce method type parameters"));
+            }
+            if self.b.types[&self.b.nodes[n].owner].is("pointer") {
+                return Err(at.err("@deref cannot override raw pointer dereferencing"));
+            }
+            if !ret.is_empty() && !self.b.types[&ret].is("pointer") {
+                return Err(at.err("@deref must return a pointer"));
+            }
+            self.b.nodes[n].form = "deref";
         }
         self.b.nodes[n].impl_params = impl_params;
         self.b.nodes[n].type_params = self.params.clone();
@@ -758,10 +780,11 @@ impl Parser<'_> {
             self.need("{")?;
             while !self.eat("}") {
                 let loc = self.at();
+                let annotations = annotations::prefix(&self.tokens, &mut self.i)?;
                 let (inline, infix, raw) = self.modifiers()?;
                 self.need("fn")?;
                 let name = format!("{base}::{}", self.name()?);
-                decls.push(self.function(loc, inline, infix, raw, name)?);
+                decls.push(self.function(loc, inline, infix, raw, name, &annotations)?);
             }
         } else {
             let (inline, infix, raw) = self.modifiers()?;
@@ -799,7 +822,7 @@ impl Parser<'_> {
             } else {
                 self.global_name()?
             };
-            decls.push(self.function(at, inline, infix, raw, name)?);
+            decls.push(self.function(at, inline, infix, raw, name, &annotations)?);
         }
 
         Ok(())

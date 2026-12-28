@@ -144,6 +144,14 @@ fn main() {
   v.clear();
 }</pre>
             <p>The caller supplies the storage. <code>v.clear()</code> sets the element count to zero and leaves the buffer available for reuse.</p>
+            <h3>Pointer wrappers with <code>@deref</code></h3>
+            <pre>struct Ptr&lt;T&gt; { raw: *T }
+impl&lt;T&gt; Ptr&lt;T&gt; {
+  @deref
+  inline fn get(self): *T = self.raw
+}</pre>
+            <p>For this wrapper, <code>*p</code> means <code>*p.get()</code>. Both reads and writes use the original storage. Fields and methods on the wrapper take priority. Ember follows the pointer to find missing members.</p>
+            <p>Only one annotated method can apply to a concrete type. It takes only <code>self</code> and returns a pointer. Pass <code>p.get()</code> or <code>&amp;*p</code> explicitly where a raw pointer is required.</p>
             <h3>Arrays, slices and pointers</h3>
             <p>Use <code>&amp;T</code> for a slice and <code>&amp;5 T</code> for a fixed array of five elements. For example, <code>&amp;3 &amp;4 Uint</code> stores three rows of four integers. In expressions, <code>&amp;x</code> takes the address of <code>x</code>.</p>
             <pre>let arr: &amp;3 Char = "abc";

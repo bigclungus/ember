@@ -465,6 +465,9 @@ impl Checker<'_> {
         if n.declared.is_empty() {
             self.set_result(id, if ret.is_empty() { tail } else { ret });
         }
+        if n.form == "deref" && !self.b.types[&self.b.nodes[id].declared].is("pointer") {
+            return Err(n.span.err("@deref must return a pointer"));
+        }
         self.allocate(body)
     }
     fn check_statics(&mut self, root: Id) {
@@ -1397,10 +1400,16 @@ impl Checker<'_> {
                     )?;
                     result = match op {
                         "*" => {
-                            if !self.b.types[&t].is("pointer") {
-                                return Err(left.span.err("Expected a pointer"));
+                            if self.b.types[&t].is("pointer") {
+                                self.b.types[&t].element.clone()
+                            } else if let Some(call) = self.deref_call(x, scope, n.span)? {
+                                self.b.nodes[id].children[0] = call;
+                                self.b.types[&self.a.types[&call]].element.clone()
+                            } else {
+                                return Err(left
+                                    .span
+                                    .err("Expected a pointer or a type with @deref"));
                             }
-                            self.b.types[&t].element.clone()
                         }
                         "&" => {
                             if left.kind == "Range" {
@@ -1658,10 +1667,8 @@ impl Checker<'_> {
                         .unwrap_or(n.span)
                         .err(format!("Expected a generic method call for {op}")));
                 }
-                let name = match self.a.types.get(&x) {
-                    Some(ty) => ty.clone(),
-                    None => self.expr(x, scope, "")?,
-                };
+                self.member_base(id, scope, false)?;
+                let name = self.a.types[&self.b.nodes[id].x()].clone();
                 let t = &self.b.types[&name];
                 let t = if t.is("pointer") && self.b.types[&t.element].record() {
                     &self.b.types[&t.element]

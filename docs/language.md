@@ -216,6 +216,32 @@ Here `b` is a `Cell<Byte>` and `c` is a `Cell<Bool>`. The receiver supplies `T`.
 
 The Vec example uses caller-supplied storage. For dynamically allocated storage, call the matching library cleanup function after the last use, including on early returns. There is no automatic destruction, ownership analysis or invalidation of aliases. Copies of a slice or a struct containing a slice can still refer to the same allocation. Free it only once.
 
+## Pointer wrappers with `@deref`
+
+Mark a method with `@deref` to choose which pointer the compiler uses for `*p`. The method can have any name. It takes only `self` and returns a raw pointer. It can use the type parameters of its `impl` but cannot declare its own.
+
+```ember
+struct Ptr<T> { raw: *T }
+
+impl<T> Ptr<T> {
+  @deref
+  inline fn get(self): *T = self.raw
+}
+
+fn main() {
+  let n = 40
+  let p = Ptr { raw: &n }
+  *p = *p + 2
+  assert(n == 42 && &*p == &n, "write through")
+}
+```
+
+Each `*p` in this example means `*p.get()`. The compiler evaluates the receiver once per access. Use `inline` to expand the method at the call site. Ordinary methods work too.
+
+For `p.field` and `p.method()`, Ember tries the wrapper first. If the member is missing it follows the annotated method to the target, including through nested wrappers. Overlapping hooks, lookup cycles and chains longer than 32 steps are errors.
+
+One explicit `*` removes one layer. If `q` points to a `Ptr<Uint>`, then `*q` gives the wrapper and `**q` gives the integer. Pass `p.get()` or `&*p` when a function needs a raw pointer. The programmer is responsible for pointer validity and cleanup.
+
 ## Infix methods
 
 ```ember
