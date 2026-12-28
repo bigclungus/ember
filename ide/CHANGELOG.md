@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.18
+
+- Fit search, command, file and other prompts to narrow screens. Scroll through all matches with the query and close button in reach.
+
 ## 0.1.17
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.4 at 6b45f3d84740.

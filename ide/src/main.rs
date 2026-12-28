@@ -133,6 +133,7 @@ struct Ide {
     prompt: Option<Prompt>,
     prefs: preferences::Preferences,
     choice: usize,
+    palette_scroll: gpui::ScrollHandle,
     update: Option<update::Update>,
     installing: bool,
     package_command: Option<String>,
@@ -202,7 +203,7 @@ impl Ide {
         // would also submit any prompt the selected command just opened.
         cx.subscribe_in(&query, w, |s, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
-                s.choice = 0;
+                s.select_choice(0);
                 cx.notify();
             }
             _ => {}
@@ -249,6 +250,7 @@ impl Ide {
             prompt: None,
             prefs: preferences::Preferences::default(),
             choice: 0,
+            palette_scroll: Default::default(),
             update: None,
             installing: false,
             package_command: None,

@@ -172,7 +172,7 @@ fn palette() -> Vec<(&'static str, Action)> {
 impl Ide {
     pub(crate) fn ask(&mut self, p: Prompt, initial: &str, w: &mut Window, cx: &mut Cx) {
         self.prompt = Some(p);
-        self.choice = 0;
+        self.select_choice(0);
         self.query.update(cx, |q, cx| {
             q.set_value(initial.to_owned(), w, cx);
             q.focus(w, cx);

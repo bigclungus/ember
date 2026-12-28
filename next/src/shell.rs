@@ -9,10 +9,9 @@ impl Ide {
         if self.prompt.is_some() {
             match key.key.as_str() {
                 "escape" => self.dismiss(w, cx),
-                "up" => self.choice = self.choice.saturating_sub(1),
-                "down" => {
-                    self.choice = (self.choice + 1).min(self.choices(cx).len().saturating_sub(1))
-                }
+                "up" => self.select_choice(self.choice.saturating_sub(1)),
+                "down" => self
+                    .select_choice((self.choice + 1).min(self.choices(cx).len().saturating_sub(1))),
                 "enter" => self.submit(w, cx),
                 _ => return,
             }
@@ -565,6 +564,6 @@ impl Render for Ide {
             )
             .child(self.footer(cx))
             .children(self.peer_cursors(cx))
-            .when_some(self.prompt, |b, p| b.child(self.palette(p, cx)))
+            .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
     }
 }

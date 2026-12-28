@@ -150,6 +150,12 @@ async function mobileToolbar() {
     await dispatch('touchEnd');
     await wait(600);
   }
+  // Close the palette at its right edge. A clipped popup would intercept
+  // the next touch on the activity bar toggle.
+  await key('F1', 'F1', 112);
+  await wait(500);
+  await touch(355);
+  await wait(300);
   const activityBar = () => inPage(() => localStorage.getItem('ember.ide.next.activityBar'));
   await touch(22);
   assert.equal(await activityBar(), 'hidden');

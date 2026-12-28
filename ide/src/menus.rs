@@ -111,10 +111,10 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         ShowPreferences=>Action::Preferences,CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,
     )
     .capture_action(cx.listener(|s,_:&edit::MoveDown,_,cx|if s.prompt.is_some(){
-        s.choice=(s.choice+1).min(s.choices(cx).len().saturating_sub(1));cx.stop_propagation();cx.notify();
+        s.select_choice((s.choice+1).min(s.choices(cx).len().saturating_sub(1)));cx.stop_propagation();cx.notify();
     }))
     .capture_action(cx.listener(|s,_:&edit::MoveUp,_,cx|if s.prompt.is_some(){
-        s.choice=s.choice.saturating_sub(1);cx.stop_propagation();cx.notify();
+        s.select_choice(s.choice.saturating_sub(1));cx.stop_propagation();cx.notify();
     }))
     .capture_action(cx.listener(|s,_:&edit::Escape,w,cx|if s.prompt.is_some(){s.dismiss(w,cx);cx.stop_propagation();}))
     .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if s.shared_history(false,w,cx){cx.stop_propagation();}))

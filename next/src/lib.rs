@@ -153,6 +153,7 @@ struct Ide {
     rename_from: String,
     query: Entity<InputState>,
     choice: usize,
+    palette_scroll: gpui::ScrollHandle,
     generation: u32,
     session_entry: String,
     session_edited: bool,
@@ -179,7 +180,7 @@ impl Ide {
         let query = cx.new(|cx| InputState::new(w, cx));
         cx.subscribe_in(&query, w, |s, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
-                s.choice = 0;
+                s.select_choice(0);
                 cx.notify();
             }
         })
@@ -228,6 +229,7 @@ impl Ide {
             rename_from: String::new(),
             query,
             choice: 0,
+            palette_scroll: Default::default(),
             generation: 0,
             session_entry: String::new(),
             session_edited: false,

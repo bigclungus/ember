@@ -54,10 +54,19 @@ fn mark(action: &Action) -> Div {
 }
 
 impl Ide {
-    pub(super) fn palette(&self, p: Prompt, cx: &mut Cx) -> Div {
+    pub(crate) fn select_choice(&mut self, index: usize) {
+        self.choice = index;
+        self.palette_scroll.scroll_to_item(index);
+    }
+
+    pub(super) fn palette(&self, p: Prompt, w: &Window, cx: &mut Cx) -> Div {
+        let (width, height) = content_size(w);
+        let compact = width < 590.;
+        let top = if compact || height < 500. { 8. } else { 60. };
         let choices = self.choices(cx);
         let mut popup = col()
-            .w(px(570.))
+            .w(px((width - 20.).clamp(0., 570.)))
+            .max_h(px((height - top - 8.).max(0.)))
             .bg(rgb(BASE))
             .border_1()
             .border_color(rgb(0x3c4659))
@@ -72,17 +81,34 @@ impl Ide {
                     .px_1()
                     .gap_2()
                     .mb_1()
-                    .h(px(25.))
+                    .flex_none()
+                    .min_h(px(if compact { 34. } else { 25. }))
                     .child(glyph(if p.list() { "search" } else { "edit" }, 15., ORANGE))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(p.title()),
                     )
-                    .child(hit("cancel", cx, |s, w, cx| s.dismiss(w, cx)).child(keycap("Esc"))),
+                    .child(
+                        hit("cancel", cx, |s, w, cx| s.dismiss(w, cx))
+                            .when(compact, |b| {
+                                b.size(px(34.))
+                                    .justify_center()
+                                    .child(glyph("close", 17., TEXT))
+                            })
+                            .when(!compact, |b| b.child(keycap("Esc"))),
+                    ),
             )
-            .child(div().mb_1().child(Input::new(&self.query)));
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .mb_1()
+                    .child(Input::new(&self.query)),
+            );
         if !p.list() {
             popup = popup.child(row().justify_end().mt_1().child(command(
                 "submit",
@@ -100,8 +126,17 @@ impl Ide {
             popup = popup.child(row().px_2().py_3().text_color(rgb(MUTED)).child(empty));
         } else {
             let total = choices.len();
-            let start = self.choice.saturating_sub(7).min(total.saturating_sub(10));
-            for (i, (text, a)) in choices.into_iter().enumerate().skip(start).take(10) {
+            // Keep all matches reachable by touch. Only move the viewport on a
+            // keyboard selection or query change, never while the user pans.
+            let row_height = if compact { 38. } else { 30. };
+            let mut results = col()
+                .id("palette-results")
+                .track_scroll(&self.palette_scroll)
+                .max_h(px(10. * row_height + 9. * 2.))
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(2.));
+            for (i, (text, a)) in choices.into_iter().enumerate() {
                 let selected = i == self.choice;
                 let icon = mark(&a);
                 let (label, binding) = if matches!(p, Prompt::Commands | Prompt::Files) {
@@ -116,27 +151,30 @@ impl Ide {
                 } else {
                     binding.map(str::to_owned)
                 };
-                popup = popup.child(
+                results = results.child(
                     hit(format!("choice-{i}"), cx, move |s, w, cx| {
                         s.dismiss(w, cx);
                         s.act(a.clone(), w, cx);
                     })
-                    .h(px(30.))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(row_height))
                     .px_2()
                     .gap(px(9.))
                     .rounded(px(4.))
                     .hover(|b| b.bg(rgb(HOVER)))
                     .when(selected, |b| b.bg(rgb(ACTIVE)))
                     .child(icon)
-                    .child(div().flex_1().truncate().child(label.to_owned()))
-                    .when_some(shortcut, |b, k| b.child(keycap(k)))
+                    .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+                    .when_some(shortcut.filter(|_| !compact), |b, k| b.child(keycap(k)))
                     .when(selected, |b| {
                         b.child(glyph("arrow-small-right", 16., ORANGE))
                     }),
                 );
             }
-            popup = popup.child(
+            popup = popup.child(results).child(
                 row()
+                    .flex_none()
                     .mt_1()
                     .pt_2()
                     .px_1()
@@ -145,12 +183,14 @@ impl Ide {
                     .border_color(rgb(EDGE))
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .child(keycap("↑"))
-                    .child(keycap("↓"))
-                    .child("Navigate")
-                    .child(rule())
-                    .child(keycap("Enter"))
-                    .child("Select")
+                    .when(!compact, |b| {
+                        b.child(keycap("↑"))
+                            .child(keycap("↓"))
+                            .child("Navigate")
+                            .child(rule())
+                            .child(keycap("Enter"))
+                            .child("Select")
+                    })
                     .child(div().flex_1())
                     .child(format!("{} / {total}", self.choice + 1)),
             );
@@ -160,8 +200,41 @@ impl Ide {
             .inset_0()
             .occlude()
             .items_center()
-            .pt(px(60.))
+            .pt(px(top))
             .bg(rgba(0x05080d80))
             .child(popup)
     }
+}
+
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
+#[gpui::test]
+fn palette_fits_a_phone_and_scrolls_to_later_matches(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let files = Files::from([("main.mbr".into(), "fn main() {}".into())]);
+        let mut p = Project::from_files("Palette", files);
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    cx.simulate_resize(size(px(320.), px(400.)));
+    cx.update(|w, cx| ide.update(cx, |s, cx| s.ask(Prompt::Commands, "", w, cx)));
+    let results = cx.read(|cx| ide.read(cx).palette_scroll.clone());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+    };
+    draw(cx);
+    let bounds = results.bounds();
+    assert!(bounds.left() >= px(10.) && bounds.right() <= px(310.));
+    assert!(bounds.bottom() < px(400.) && bounds.size.height > px(0.));
+    assert_eq!(results.max_offset().x, px(0.));
+    assert!(results.max_offset().y > px(0.));
+    cx.update(|_, cx| ide.update(cx, |s, _| s.select_choice(12)));
+    draw(cx);
+    assert!(results.offset().y < px(0.));
+    cx.update(|w, cx| ide.update(cx, |s, cx| s.ask(Prompt::Commands, "", w, cx)));
+    draw(cx);
+    assert_eq!(results.offset().y, px(0.));
 }
