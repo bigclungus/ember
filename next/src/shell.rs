@@ -98,10 +98,14 @@ impl Ide {
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
         (content_size(w).0 - self.available_files(w) - self.right_space(w) - RAIL - 6.).max(0.)
     }
-    fn header(&self, w: &Window, cx: &mut Cx) -> Div {
+    fn header(&self, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let width = content_size(w).0;
         let running = matches!(self.job, Some("run" | "continue"));
+        let compact = width <= 640.;
+        let touch_target = |b: Stateful<Div>| b.when(compact, |b| b.size(px(40.)).justify_center());
         let bar = row()
+            .id("header-scroll")
+            .overflow_x_scroll()
             .h(px(46.))
             .w_full()
             .flex_none()
@@ -110,29 +114,25 @@ impl Ide {
             .gap_2()
             .border_b_1()
             .border_color(rgb(EDGE))
-            .child(logo(26.))
-            .child(
-                div()
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Ember"),
-            )
-            .child(rule())
-            .child(shortcut(
+            .child(logo(26.));
+        let navigation = row()
+            .flex_none()
+            .gap_2()
+            .child(touch_target(shortcut(
                 "more",
                 "list-selection",
                 "Command palette  ·  F1",
                 Action::Ask(Prompt::Commands),
                 cx,
-            ))
-            .child(shortcut(
+            )))
+            .child(touch_target(shortcut(
                 "toggle-panel",
                 "layout-panel",
                 "Toggle panel",
                 Action::Panel,
                 cx,
-            ))
-            .child(
+            )))
+            .child(touch_target(
                 shortcut(
                     "toggle-cpu",
                     "layout-sidebar-right",
@@ -141,27 +141,7 @@ impl Ide {
                     cx,
                 )
                 .when(self.cpu_space(w) > 0., |b| b.bg(rgb(ACTIVE))),
-            )
-            .child(div().flex_1())
-            .when(width > 970., |b| {
-                b.child(
-                    hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
-                        .h(px(28.))
-                        .w(px((width * 0.29).min(440.)))
-                        .gap_2()
-                        .px_2()
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(rgb(0x353d51))
-                        .bg(rgb(BASE))
-                        .text_color(rgb(MUTED))
-                        .hover(|b| b.border_color(rgb(FAINT)))
-                        .child(glyph("search", 14., MUTED))
-                        .child(div().flex_1().child("Go to file"))
-                        .child(keycap("Ctrl P")),
-                )
-            })
-            .child(div().flex_1());
+            ));
         let mut tools = row().flex_none().gap_1();
         for (id, label, key, a) in [
             ("build", "Build", "Build  ·  Ctrl Shift B", Action::Build),
@@ -174,17 +154,19 @@ impl Ide {
             }
             let icon = a.icon();
             tools = tools.child(
-                hit(id, cx, move |s, w, cx| s.act(a.clone(), w, cx))
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px_2()
-                    .rounded(px(4.))
-                    .hover(|b| b.bg(rgb(HOVER)))
-                    .tooltip(tip(key))
-                    .child(glyph(icon, 15., 0xb9c6dc))
-                    .when(width > 1050. || (width > 750. && id == "build"), |b| {
-                        b.child(label)
-                    }),
+                touch_target(
+                    hit(id, cx, move |s, w, cx| s.act(a.clone(), w, cx))
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px_2(),
+                )
+                .rounded(px(4.))
+                .hover(|b| b.bg(rgb(HOVER)))
+                .tooltip(tip(key))
+                .child(glyph(icon, 15., 0xb9c6dc))
+                .when(width > 1050. || (width > 750. && id == "build"), |b| {
+                    b.child(label)
+                }),
             );
         }
         if self.paused {
@@ -194,26 +176,27 @@ impl Ide {
                 ("out", "Step out  ·  Shift F11", Action::StepOut),
                 ("instruction", "Step one instruction", Action::Step),
             ] {
-                tools = tools.child(shortcut(id, a.icon(), tip, a, cx));
+                tools = tools.child(touch_target(shortcut(id, a.icon(), tip, a, cx)));
             }
         }
-        bar.child(tools)
-            .child(rule())
+        let playback = row()
+            .flex_none()
+            .gap_2()
             .when(
                 self.paused || self.job.is_some_and(|job| job != "check"),
                 |b| {
-                    b.child(shortcut(
+                    b.child(touch_target(shortcut(
                         "stop",
                         "debug-stop",
                         "Stop  ·  Shift F5",
                         Action::Stop,
                         cx,
-                    ))
+                    )))
                 },
             )
             .child(
                 hit("run", cx, |s, w, cx| s.act(Action::Run, w, cx))
-                    .h(px(29.))
+                    .h(px(if compact { 38. } else { 29. }))
                     .rounded(px(5.))
                     .px_3()
                     .gap(px(6.))
@@ -244,7 +227,47 @@ impl Ide {
                     } else {
                         "Run"
                     }),
+            );
+        // Keep playback in reach on phones, even when stepping adds more buttons.
+        if compact {
+            return bar
+                .child(playback)
+                .child(tools)
+                .child(rule())
+                .child(navigation);
+        }
+        bar.child(
+            div()
+                .flex_none()
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .child("Ember"),
+        )
+        .child(rule())
+        .child(navigation)
+        .child(div().flex_1())
+        .when(width > 970., |b| {
+            b.child(
+                hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
+                    .h(px(28.))
+                    .w(px((width * 0.29).min(440.)))
+                    .gap_2()
+                    .px_2()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(0x353d51))
+                    .bg(rgb(BASE))
+                    .text_color(rgb(MUTED))
+                    .hover(|b| b.border_color(rgb(FAINT)))
+                    .child(glyph("search", 14., MUTED))
+                    .child(div().flex_1().child("Go to file"))
+                    .child(keycap("Ctrl P")),
             )
+        })
+        .child(div().flex_1())
+        .child(tools)
+        .child(rule())
+        .child(playback)
     }
     fn rail(&self, cx: &mut Cx) -> Div {
         let mut rail = col()

@@ -126,6 +126,45 @@ async function result(action) {
   throw Error('Timed out waiting for ' + action);
 }
 
+// Use actual touch events on the canvas. A swipe must scroll without invoking
+// the button under the finger, including when the debugger expands the bar.
+async function mobileToolbar() {
+  await send('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:true});
+  await send('Emulation.setTouchEmulationEnabled', {enabled:true});
+  await send('Page.navigate', {url});
+  await result('check');
+  await wait(1200);
+  async function touch(from, to = from) {
+    const dispatch = (type, x) => send('Input.dispatchTouchEvent', {
+      type, touchPoints:x == null ? [] : [{x, y:23}],
+    });
+    await dispatch('touchStart', from);
+    if (from !== to) {
+      for (let i = 1; i <= 10; i++) {
+        await dispatch('touchMove', from + (to - from) * i / 10);
+        await wait(35);
+      }
+    }
+    await dispatch('touchEnd');
+    await wait(600);
+  }
+  await touch(75);
+  assert.match((await result('run')).output, /Program halted/);
+  await touch(230);
+  const paused = await result('debug');
+  assert.ok(paused.paused);
+  await touch(360, 30);
+  await touch(195); // Step one instruction, originally offscreen.
+  const step = await result('step');
+  assert.ok(step.paused && step.instructions > paused.instructions);
+  await touch(30, 360);
+  await touch(145);
+  assert.match((await result('continue')).output, /Program halted/);
+  console.log('Mobile toolbar swiped both ways and stepped the CPU');
+  await send('Page.navigate', {url:'about:blank'});
+  await send('Emulation.setTouchEmulationEnabled', {enabled:false});
+}
+
 let browserContextId;
 try {
   ({browserContextId} = await send('Target.createBrowserContext', {disposeOnDetach: true}));
@@ -133,8 +172,9 @@ try {
   ({sessionId} = await send('Target.attachToTarget', {targetId, flatten: true}));
   await send('Page.enable');
   await send('Page.bringToFront');
-  await send('Emulation.setDeviceMetricsOverride', {width: 1300, height: 800, deviceScaleFactor: 1, mobile: false});
   await send('Page.addScriptToEvaluateOnNewDocument', {source: `(${observe})();`});
+  await mobileToolbar();
+  await send('Emulation.setDeviceMetricsOverride', {width: 1300, height: 800, deviceScaleFactor: 1, mobile: false});
   await send('Page.navigate', {url});
   const initial = await result('check');
   assert.match(initial.output, /Compiled main\.mbr/);
