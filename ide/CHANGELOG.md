@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.15
+
+- Updates the embedded Ember compiler to the sources for emberc 0.1.3 at 9c1d098d9708.
+
 ## 0.1.14
 
 - Show the compiler error on an underlined name without a second documentation tooltip covering the message.
