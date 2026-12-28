@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.17
+
+- Updates the embedded Ember compiler to the sources for emberc 0.1.4 at 6b45f3d84740.
+
 ## 0.1.16
 
 - Hide or restore the left activity bar from the toolbar, View menu or command palette. Ember remembers the setting separately from Explorer.
