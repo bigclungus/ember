@@ -354,6 +354,29 @@ impl Types {
         t.packed = inner.packed;
     }
 
+    // Substitute fields one level at a time. Checking a generic body needs
+    // member types even when their offsets and sizes are still unknown.
+    pub(crate) fn record_shapes(&mut self, name: &str, at: Span) -> Result<Vec<Shape>> {
+        let t = &self[name];
+        if t.base.is_empty() || !t.shapes.is_empty() {
+            return Ok(t.shapes.clone());
+        }
+        let base = &self[&t.base];
+        let map = base
+            .params
+            .iter()
+            .cloned()
+            .zip(t.args.iter().cloned())
+            .collect();
+        let mut shapes = base.shapes.clone();
+        for shape in &mut shapes {
+            for field in &mut shape.fields {
+                field.ty = self.substitute(&field.ty, &map, at)?;
+            }
+        }
+        Ok(shapes)
+    }
+
     fn size_of(&mut self, name: &str, at: Span, path: &mut Vec<String>) -> Result<u32> {
         if self[name].ready || self[name].symbolic {
             return Ok(self[name].bytes);
@@ -371,19 +394,8 @@ impl Types {
             t.packed = self[&t.element].packed;
         } else {
             if !t.base.is_empty() {
-                let base = self[&t.base].clone();
-                let map = base
-                    .params
-                    .into_iter()
-                    .zip(t.args.iter().cloned())
-                    .collect();
-                t.invalid = base.invalid;
-                t.shapes = base.shapes;
-                for shape in &mut t.shapes {
-                    for f in &mut shape.fields {
-                        f.ty = self.substitute(&f.ty, &map, at)?;
-                    }
-                }
+                t.invalid = self[&t.base].invalid.clone();
+                t.shapes = self.record_shapes(name, at)?;
             }
             for shape in &mut t.shapes {
                 let mut bytes = if shape.tag.is_some() { 4 } else { 0 };

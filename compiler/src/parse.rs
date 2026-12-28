@@ -1528,6 +1528,9 @@ impl Parser<'_> {
             return Ok(self.declare(n, ty));
         }
         let args = self.call_type_args()?;
+        if !args.is_empty() && self.text() == "::" && !self.newline() {
+            return Err(at.err(format!("Unknown module or type {}", token.text)));
+        }
         let id = self.node(at, "Name", token.text, vec![]);
         self.b.nodes[id].global = token.global;
         self.b.nodes[id].type_args = args;

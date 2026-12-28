@@ -1740,3 +1740,71 @@ fn main() {
     assert_eq!(cpu.memory.read(4000).unwrap(), 42);
     assert_eq!(cpu.memory.read(4004).unwrap(), 84);
 }
+
+#[test]
+fn unused_generics_check_symbolic_record_fields_and_payloads() {
+    let lib = r#"enum Maybe<V> { None, Some(V) }
+struct Ptr<T> { value: *T }
+typealias Link<T> = Maybe<Ptr<T>>
+struct List<T> { head: Link<T> }
+impl<T> List<T> {
+  fn bad(self) { self.head.next = self.head }
+  fn viaLocal(self) { let p = self.head; let v = p.value }
+  fn badMethod(self) { self.head.missing() }
+}
+fn wrap<T>(p: *T): Link<T> = if true { Maybe::Some(p) } else { Maybe::None }
+fn broken<T>(p: *T) = Ptr<T> { val: p }
+fn castBad<T>(p: Link<T>): Uint = p as Uint
+fn badIndex<T>(values: &List<T>) = values[0].headd
+fn badCompare<T>(p: Link<T>): Bool = p == Maybe::None
+fn badAssociated<T>() = List<T>::noSuchFunction()
+fn deferred<T>(t: T) = t.f(notDefined())
+"#;
+    let b = ember_compiler::check_library(lib, |_| None);
+    for (line, reason) in [
+        (6, "next"),
+        (7, "value"),
+        (8, "missing"),
+        (10, "Expected Ptr<T>"),
+        (11, "val"),
+        (12, "Cannot cast"),
+        (13, "headd"),
+        (14, "Cannot compare"),
+        (15, "noSuchFunction"),
+        (16, "notDefined"),
+    ] {
+        assert!(
+            b.diagnostics
+                .iter()
+                .any(|d| d.at.line == line && d.reason.contains(reason)),
+            "{:?}",
+            b.diagnostics
+        );
+    }
+}
+
+#[test]
+fn unused_generics_narrow_enum_payloads_and_defer_unknown_receivers() {
+    let lib = r#"enum Maybe<V> { Some(V), None }
+struct Ptr<T> { value: *T }
+typealias Link<T> = Maybe<Ptr<T>>
+fn wrap<T>(p: *T): Link<T> = Maybe::Some(Ptr<T> { value: p })
+fn read<T>(p: Link<T>): *T = switch p {
+  Maybe::Some -> p.0.value,
+  Maybe::None -> 0 as *T,
+}
+fn unknown<T>(p: T) = p.someMethod(p.field)
+fn dependent<T>(p: T): Uint = p as Uint
+fn generic<T>(p: *T) = p.someMethod()
+"#;
+    let b = ember_compiler::check_library(lib, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+}
+
+#[test]
+fn unimported_generic_owner_points_at_the_type() {
+    let b = ember_compiler::check_library("fn run() { let x = Missing<Uint>::new() }", |_| None);
+    let d = b.error.unwrap();
+    assert!(d.reason.contains("Unknown module or type Missing"), "{d:?}");
+    assert_eq!(d.at.col, 20);
+}

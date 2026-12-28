@@ -64,6 +64,14 @@ pub(super) fn overlaps(types: &Types, a: &str, b: &str) -> bool {
     Unifier::default().unify(types, (false, a), (true, b))
 }
 
+pub(super) fn matches_owner(types: &Types, pattern: &str, owner: &str) -> bool {
+    if types[owner].params.is_empty() {
+        overlaps(types, pattern, owner)
+    } else {
+        types[pattern].base == owner
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn register_method(&mut self, id: Id) -> Result<()> {
         let n = &self.b.nodes[id];
@@ -87,15 +95,10 @@ impl Checker<'_> {
         let Some(defs) = self.methods.get(method) else {
             return Ok(None);
         };
-        let ty = &self.b.types[owner];
         let mut found = None;
         for &id in defs {
             let n = &self.b.nodes[id];
-            if !ty.params.is_empty() {
-                if self.b.types[&n.owner].base != owner {
-                    continue;
-                }
-            } else if !overlaps(&self.b.types, &n.owner, owner) {
+            if !matches_owner(&self.b.types, &n.owner, owner) {
                 continue;
             }
             if found.is_some() {
