@@ -43,9 +43,27 @@ const { createShare } = await import('data:text/javascript;base64,' +
   Buffer.from(outputFiles[0].contents).toString('base64'));
 
 const path = 'main.mbr';
-let project, failed = false;
+// Drop a real guest mailbox while keeping the native host online. The first
+// rejoin sees a missing room, as it would during a relay restart.
+let registration, disconnected = false, missed = false, rejoined = false;
+const request = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  const body = JSON.parse(init.body);
+  if (body.op === 'join') {
+    registration = {url, init, body};
+    if (disconnected && !missed) {
+      missed = true;
+      return Response.json({}, {status:404});
+    }
+    if (missed && (body.ack !== 0 || body.revision !== -1)) throw Error('Stale mailbox cursor');
+  }
+  const response = await request(url, init);
+  if (body.op === 'join' && response.ok && missed) rejoined = true;
+  return response;
+};
+let project, failed = false, retrying = false;
 const guest = createShare({
-  status(label) { if (label === 'Ended') failed = true; },
+  status(label) { if (label === 'Ended') failed = true; retrying = label === 'Reconnecting…'; },
   error() { failed = true; },
 });
 const deadline = Date.now() + 35_000;
@@ -83,10 +101,15 @@ try {
   fields.get('#room-close').onclick();
   append(' & web');
   await waitFor(() => project.files[path] === 'hello from native & web!', 'No reply to the browser edit');
+  const {url,init,body} = registration;
+  disconnected = true;
+  await request(url, {...init,signal:AbortSignal.timeout(8000),body:JSON.stringify({...body,op:'leave'})});
+  await waitFor(() => missed && retrying, 'Guest did not keep retrying');
   append('!');
+  await waitFor(() => rejoined && !retrying, 'No automatic rejoin');
   // The web sender coalesces keystrokes for 32ms before transmitting a batch.
-  await sleep(600);
-  console.log('Web client received native project, presence and return edit');
+  await sleep(1800);
+  console.log('Web client received native project, presence and return edit, then rejoined with an offline edit');
   result = 0;
 } catch (error) {
   console.error('Web sharing test failed:', error.message);

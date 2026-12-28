@@ -155,7 +155,7 @@ function displayName(value: string) {
   return Array.from(value.replace(/\p{Cc}/gu,'').trim()).slice(0,28).join('') || 'Guest';
 }
 
-class Session {
+export class Session {
   readonly net: Network;
   readonly shared = new SharedDocument(bytes => this.broadcast(packet(update,bytes)));
   readonly peers = new Map<string, Presence>();
@@ -297,7 +297,8 @@ export function createShare(host: Host) {
     const active = !!session, ready = !!session?.shared.state;
     const online = active && ready && !session?.status;
     const count = (session?.peers.size ?? 0) + 1;
-    const label = session?.ended ? 'Ended' : online ? count+' online' : active ? 'Sharing…' : 'Share';
+    const label = session?.ended ? 'Ended' : online ? count+' online' :
+      ready && session?.status ? 'Reconnecting…' : active ? 'Sharing…' : 'Share';
     if (lastStatus !== label) host.status(lastStatus = label);
     if (session?.ended && !dialog.open) dialog.showModal();
     if (!dialog.open) return;
@@ -305,6 +306,11 @@ export function createShare(host: Host) {
     el('room-detail').textContent = invite
       ? 'Your edits are visible to everyone in the session. Fork to keep an independent copy in this browser.'
       : 'Anyone with the link can view and edit all files. Keep this tab open. Stop sharing to revoke the link.';
+    if (session && !session.ended && session.status && invite) {
+      el('room-detail').textContent = ready
+        ? 'Keep editing in this tab. Changes will merge when the connection returns. Fork to keep a separate copy before leaving.'
+        : 'Retrying automatically. Check the link with the host if this continues.';
+    }
     status.textContent = session?.status || (active ? ready ? count+' online' : 'Receiving workspace…' : '');
     el('room-link').hidden = el('room-copy').hidden = !online;
     el('room-fork').hidden = !invite || !ready;
@@ -372,7 +378,12 @@ export function createShare(host: Host) {
   };
   dialog.oncancel = e => { if (invite && !session?.shared.state) { e.preventDefault(); exit(); } };
   for (const event of ['keydown','keyup','keypress']) dialog.addEventListener(event,e => e.stopPropagation());
-  document.addEventListener('visibilitychange',() => session?.announce());
+  document.addEventListener('visibilitychange',() => {
+    if (!document.hidden) session?.net.resume();
+    session?.announce();
+  });
+  window.addEventListener('online', () => session?.net.resume());
+  window.addEventListener('pageshow', () => session?.net.resume());
   window.addEventListener('pagehide',e => { if (!e.persisted) session?.net.close(); });
 
   return {
@@ -397,7 +408,10 @@ export function createShare(host: Host) {
         const initial = !session.shared.state;
         const state = session.shared.poll();
         if (!state) return;
-        if (initial) dialog.close();
+        if (initial) {
+          dialog.close();
+          session.announce();
+        }
         paint();
         render();
         return state;

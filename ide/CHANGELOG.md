@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.20
+
+- Keep shared workspaces open through temporary connection loss and merge edits when the host returns. An explicit Stop sharing still ends the session.
+
 ## 0.1.19
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.5 at 42047cfd8e14.

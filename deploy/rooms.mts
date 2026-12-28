@@ -8,6 +8,10 @@ type Member = {
 };
 type Room = { owner: string; members: Map<string, Member>; revision: number };
 const rooms = new Map<string, Room>();
+// A relay restart or lease expiry loses the room, just like an explicit
+// stop. Remember only recently revoked room hashes, never workspace data.
+const ended = new Map<string, number>();
+const forgetAfter = 30 * 60_000;
 let queued = 0;
 function forget(room: Room, id: string) {
   const member = room.members.get(id);
@@ -21,6 +25,7 @@ function announce(room: Room) {
   for (const peer of room.members.values()) peer.wake?.();
 }
 setInterval(() => {
+  for (const [key, until] of ended) if (until <= Date.now()) ended.delete(key);
   for (const [key, room] of rooms) {
     const before = room.members.size;
     for (const [id, member] of room.members) if (Date.now() - member.seen > 26000) forget(room, id);
@@ -33,6 +38,7 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('cache-control', 'private, no-store, no-transform');
   res.setHeader('content-type', 'application/json');
   const fail = (code: number) => res.writeHead(code).end('{}');
+  const revoked = () => res.writeHead(404).end('{"ended":true}');
   if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json' ||
       req.headers['sec-fetch-site'] === 'cross-site') return fail(403);
   try {
@@ -45,6 +51,7 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
     const { room: key, id, token, op, to, packets, ack, revision } = JSON.parse(text);
     if (![key, token].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)) ||
         typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return fail(400);
+    if (ended.has(key)) return revoked();
     let room = rooms.get(key);
     if (!room) {
       if (op !== 'create') return fail(404);
@@ -53,6 +60,15 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
       rooms.set(key, room);
     }
     if ((op === 'create' || op === 'end') && room.owner !== token) return fail(403);
+    // The owner may have lost its own membership lease before clicking
+    // Stop. Its room token still authorizes revocation.
+    if (op === 'end') {
+      if (ended.size >= 1024) ended.delete(ended.keys().next().value!);
+      ended.set(key, Date.now() + forgetAfter);
+      rooms.delete(key);
+      for (const peer of room.members.keys()) forget(room, peer);
+      return res.end('{}');
+    }
     let member = room.members.get(id);
     const now = Date.now();
     if (!member) {
@@ -60,7 +76,6 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
       if (room.members.size >= 8) return fail(409);
       member = { token, seen: now, seq: 0, pending: [], bytes: 0, at: now, budget: 60 };
       room.members.set(id, member);
-      announce(room);
     }
     if (member.token !== token) return fail(403);
     member.budget = Math.min(60, member.budget + (now - member.at) * 0.035);
@@ -68,15 +83,13 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
     if (member.budget < 1) return fail(429);
     member.budget--;
     member.seen = now;
-    if (op === 'leave' || op === 'end') {
-      if (op === 'end') {
-        rooms.delete(key);
-        for (const peer of room.members.keys()) forget(room, peer);
-      } else {
-        forget(room, id);
-        if (!room.members.size) rooms.delete(key);
-        announce(room);
-      }
+    // Rejoining an existing lease must also wake the other side so both
+    // peers exchange state vectors, even if the member IDs did not change.
+    if (op === 'create' || op === 'join') announce(room);
+    if (op === 'leave') {
+      forget(room, id);
+      if (!room.members.size) rooms.delete(key);
+      announce(room);
       return res.end('{}');
     }
     if (op === 'send') {
@@ -105,8 +118,10 @@ export async function signal(req: IncomingMessage, res: ServerResponse) {
       clearTimeout(timer);
       m.wake = undefined;
       if (res.destroyed) return;
-      if (rooms.get(key) !== r || !r.members.has(id)) return void fail(410);
-      res.end(JSON.stringify({ peers: [...r.members.keys()], revision: r.revision, messages: m.pending.slice(0, 32) }));
+      if (ended.has(key)) return void revoked();
+      if (rooms.get(key) !== r || r.members.get(id) !== m) return void fail(410);
+      const ownerOnline = [...r.members.values()].some(peer => peer.token === r.owner);
+      res.end(JSON.stringify({ peers: [...r.members.keys()], ownerOnline, revision: r.revision, messages: m.pending.slice(0, 32) }));
     };
     const timer = setTimeout(reply, 8500);
     if (m.pending.length || revision !== r.revision || op !== 'poll') return reply();

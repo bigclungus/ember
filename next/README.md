@@ -9,7 +9,7 @@ The browser runs the GPUI editor, Explorer, symbol index, language services, dia
 - Right-click files and folders to manage them in Explorer. Ember has its own browser storage. A folder or ZIP import replaces only the current workspace after confirmation. Folder imports are snapshots. Download a ZIP to keep changes outside this browser. Avoid opening the same workspace in several tabs.
 - Use Ctrl or Command + I for chat. Select Agent and the workspace scope to share open tab names and a limited file listing. The agent can read files, search, build and run in a separate CPU, and edit directly. Use Stop to interrupt it, or undo in each affected editor. Ask is read-only.
 - **Configure hardware** opens the board editor. Run or debug the project to see its simulated devices. Approve only trusted TypeScript.
-- Choose **Share** to create a private edit link. Guests can use **Fork locally** to save an independent workspace. Press F1 and type **Switch to** to return to another workspace.
+- Choose **Share** to create a private edit link. Guests can use **Fork locally** to save an independent workspace. If the host or relay drops out, leave the editor open. It retries automatically and merges edits when the host returns. Unsynced guest edits live in memory. Fork before leaving or reloading to keep a copy. Press F1 and type **Switch to** to return to another workspace.
 
 ## Editing code
 

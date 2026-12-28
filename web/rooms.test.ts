@@ -37,6 +37,19 @@ test('private signaling mailboxes support long polling, retry, acknowledgment an
   assert.deepEqual(delivery.messages,[{seq:1,from:owner.id,body}]);
   assert.deepEqual((await post(guest,'poll')).messages,delivery.messages);
   assert.deepEqual((await post(guest,'poll',{ack:1})).messages,[]);
+  // A missing room is recoverable. Only an explicit stop can end an invite.
+  const gone = 'c'.repeat(64);
+  assert.equal((await post({...guest,room:gone}, 'join', {},404)).ended, undefined);
+  await post({...owner,room:gone}, 'create');
+  await post({...guest,room:gone}, 'join');
+  await post({...owner,room:gone}, 'leave');
+  assert.equal((await post({...guest,room:gone}, 'poll')).ownerOnline, false);
+  await post({...owner,room:gone}, 'create');
+  assert.equal((await post({...guest,room:gone}, 'poll')).ownerOnline, true);
+
+  const waiting = post(guest,'poll',{revision},404);
   await post(owner,'end');
-  await post(guest,'join',{},404);
+  assert.equal((await waiting).ended,true);
+  assert.equal((await post(guest,'join',{},404)).ended,true);
+  assert.equal((await post(owner,'create',{},404)).ended,true); // late in-flight retry
 });

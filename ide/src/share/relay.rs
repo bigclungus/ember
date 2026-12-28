@@ -37,6 +37,8 @@ struct Mail {
 }
 #[derive(Deserialize)]
 struct Reply {
+    #[serde(default, rename = "ownerOnline")]
+    owner_online: Option<bool>,
     peers: Vec<String>,
     messages: Vec<Mail>,
     revision: u64,
@@ -80,19 +82,38 @@ impl Room {
             revoke: AtomicBool::new(false),
         }
     }
-    fn post(&self, op: &str, mut args: Value) -> Result<ureq::Body, ureq::Error> {
+    // None is reserved for a stop confirmed by the relay. A missing
+    // in-memory room can be recreated by the host after a relay restart.
+    fn post(&self, op: &str, mut args: Value) -> Result<Option<ureq::Body>, ureq::Error> {
         args["op"] = json!(op);
         args["token"] = json!(self.token);
         args["room"] = json!(self.room);
         args["id"] = json!(self.id);
         // Match web/peer-net.ts exactly. The relay rejects the charset
         // parameter that ureq adds to send_json by default.
-        Ok(self
+        let mut response = self
             .http
             .post(ENDPOINT)
+            .config()
+            .http_status_as_error(false)
+            .build()
             .content_type("application/json")
-            .send_json(args)?
-            .into_body())
+            .send_json(args)?;
+        let code = response.status().as_u16();
+        if response.status().is_success() {
+            return Ok(Some(response.into_body()));
+        }
+        if code == 404
+            && response
+                .body_mut()
+                .with_config()
+                .limit(1024)
+                .read_json::<Value>()
+                .is_ok_and(|v| v["ended"] == true)
+        {
+            return Ok(None);
+        }
+        Err(ureq::Error::StatusCode(code))
     }
     fn seal(&self, to: &str, data: &[u8]) -> String {
         let iv = random::<12>();
@@ -131,27 +152,34 @@ impl Room {
         let (mut ack, mut revision) = (0u64, -1i64);
         let mut batches = HashMap::<String, Batches>::new();
         let mut online = false;
+        let mut retry_secs = 1;
         while !self.stopped.load(Relaxed) {
             let reply = self
                 .post(op, json!({"ack":ack,"revision":revision}))
-                .and_then(|mut body| body.with_config().limit(4_000_000).read_json::<Reply>());
+                .and_then(|response| {
+                    response
+                        .map(|mut body| body.with_config().limit(4_000_000).read_json::<Reply>())
+                        .transpose()
+                });
             if self.stopped.load(Relaxed) {
                 break;
             }
             let reply = match reply {
-                Ok(reply) => reply,
+                Ok(Some(reply)) => reply,
+                Ok(None) => {
+                    let _ = tx.send(Incoming::Ended("The host stopped sharing"));
+                    return;
+                }
                 Err(err) => {
                     let status = match err {
                         ureq::Error::StatusCode(403) => {
                             let _ = tx.send(Incoming::Ended("Sharing refused by relay (HTTP 403)"));
                             return;
                         }
-                        ureq::Error::StatusCode(404) if !self.owner => {
-                            let _ = tx.send(Incoming::Ended("Sharing ended or invite expired"));
-                            return;
-                        }
                         ureq::Error::StatusCode(410 | 404) => {
                             ack = 0;
+                            revision = -1;
+                            batches.clear();
                             op = if self.owner { "create" } else { "join" };
                             "Rejoining…"
                         }
@@ -170,10 +198,12 @@ impl Room {
                         return;
                     }
                     online = false;
-                    thread::sleep(Duration::from_millis(1600));
+                    thread::sleep(Duration::from_secs(retry_secs));
+                    retry_secs = (retry_secs * 2).min(10);
                     continue;
                 }
             };
+            retry_secs = 1;
             op = "poll";
             if revision != reply.revision as i64 || !online {
                 revision = reply.revision as i64;
@@ -186,6 +216,9 @@ impl Room {
                 batches.retain(|id, _| peers.contains(id));
                 if tx.send(Incoming::Members(peers)).is_err() {
                     return;
+                }
+                if !self.owner && reply.owner_online == Some(false) {
+                    let _ = tx.send(Incoming::Status("Waiting for host to reconnect…"));
                 }
             }
             for mail in reply.messages {
@@ -239,7 +272,8 @@ impl Room {
                     }
                     for _ in 0..3 {
                         match self.post("send", json!({"to":to,"packets":chunk})) {
-                            Ok(mut body) => {
+                            Ok(None) => break 'send,
+                            Ok(Some(mut body)) => {
                                 let _ = body.read_to_vec();
                                 break;
                             }
@@ -386,6 +420,45 @@ mod tests {
         assert!(
             matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Incoming::Ended(reason)) if reason.contains("403"))
         );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn missing_room_rejoins_until_the_host_explicitly_stops() {
+        use ureq::{
+            Body, SendBody,
+            http::{Request, Response},
+            middleware::MiddlewareNext,
+        };
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn response(
+            _: Request<SendBody>,
+            _: MiddlewareNext,
+        ) -> Result<Response<Body>, ureq::Error> {
+            let (code, json) = match CALLS.fetch_add(1, Relaxed) {
+                0 => (404, "{}"),
+                1 => (200, r#"{"peers":[],"revision":1,"messages":[]}"#),
+                _ => (404, r#"{"ended":true}"#),
+            };
+            Ok(Response::builder()
+                .status(code)
+                .body(Body::builder().data(json))
+                .unwrap())
+        }
+        let mut guest = Room::new(false, &[9; 32]);
+        guest.http = ureq::Agent::config_builder()
+            .middleware(response)
+            .build()
+            .new_agent();
+        let (tx, rx) = mpsc::sync_channel(3);
+        let worker = thread::spawn(move || guest.receive(tx));
+        let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Incoming::Status("Rejoining…")));
+        assert!(matches!(next(), Incoming::Members(_)));
+        assert!(matches!(
+            next(),
+            Incoming::Ended("The host stopped sharing")
+        ));
         worker.join().unwrap();
     }
 

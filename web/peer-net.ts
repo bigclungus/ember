@@ -18,7 +18,8 @@ type Hooks = {
   ended(): void;
 };
 type Mail = { seq: number; from: string; body: string };
-type Reply = { peers: string[]; messages: Mail[]; revision: number };
+const revoked = Symbol('revoked');
+type Reply = { ownerOnline?: boolean; peers: string[]; messages: Mail[]; revision: number };
 class Link {
   pc?: RTCPeerConnection;
   dc?: RTCDataChannel;
@@ -180,6 +181,7 @@ export class Network {
   private room = '';
   private stopped = false;
   private registered = false;
+  private retryNow?: () => void;
   private ack = 0;
   private revision = -1;
   constructor(readonly host: Hooks, readonly owner: boolean) {}
@@ -196,6 +198,7 @@ export class Network {
       signal: AbortSignal.timeout(23000),
       body: JSON.stringify({ op, id: this.id, token: this.token, room: this.room, ...extra }),
     });
+    if (res.status === 404 && (await res.json().catch(() => null))?.ended === true) throw revoked;
     if (!res.ok) throw res.status;
     return res.json();
   }
@@ -208,21 +211,42 @@ export class Network {
     }));
     if (!this.stopped) await this.post('send', { to, packets });
   }
+  resume() { this.retryNow?.(); }
+
+  private retry(delay: number) {
+    return new Promise<void>(resolve => {
+      const timer = setTimeout(() => this.resume(), delay);
+      this.retryNow = () => {
+        clearTimeout(timer);
+        this.retryNow = undefined;
+        resolve();
+      };
+    });
+  }
+
   private async poll() {
+    let delay = 1000;
+    let retrying = false;
     while (!this.stopped) {
       try {
         const response = await this.post(this.registered ? 'poll' : this.owner ? 'create' : 'join',
           { ack: this.ack, revision: this.revision });
         if (this.stopped) return;
         this.registered = true;
+        delay = 1000;
         this.revision = response.revision;
         for (const [id, link] of this.links) {
           if (!response.peers.includes(id)) {
             link.close();
             this.links.delete(id);
             this.host.gone(id);
+          } else if (retrying && link.transport) {
+            // Exchange new state vectors on surviving links as soon as
+            // polling recovers. New links do this when they connect.
+            this.host.open(id);
           }
         }
+        retrying = false;
         for (const id of response.peers) {
           if (id !== this.id && !this.links.has(id)) {
             const link = new Link(this, id);
@@ -230,7 +254,7 @@ export class Network {
             link.start();
           }
         }
-        this.host.change('');
+        this.host.change(!this.owner && response.ownerOnline === false ? 'Waiting for host…' : '');
         for (const { seq, from, body } of response.messages) {
           if (seq <= this.ack) continue;
           this.ack = seq;
@@ -245,23 +269,35 @@ export class Network {
         }
       } catch (error) {
         if (this.stopped) return;
+        if (error === revoked) {
+          this.close();
+          this.host.ended();
+          return;
+        }
+        retrying = true;
         if (error === 410 || error === 404) {
+          // A new mailbox starts at sequence one. Never send a stale ack or
+          // reuse partial frames from the old one. The Y.Doc stays alive.
           this.ack = 0;
+          this.revision = -1;
           this.registered = false;
-          if (!this.owner && error === 404) {
-            this.close();
-            this.host.ended();
-            return;
+          for (const [id, link] of this.links) {
+            link.close();
+            this.links.delete(id);
+            this.host.gone(id);
           }
         }
-        this.host.change(error === 409 ? 'Room full (8 people)' : 'Reconnecting…');
-        await sleep(1600);
+        this.host.change(error === 409 ? 'Room full (8 people)' :
+          error === 404 && !this.owner ? 'Waiting for host…' : 'Reconnecting…');
+        await this.retry(delay);
+        delay = Math.min(10_000, delay * 2);
       }
     }
   }
   close(end = false) {
     if (this.stopped) return;
     this.stopped = true;
+    this.resume();
     for (const link of this.links.values()) link.close();
     this.links.clear();
     if (this.room) void this.post(end ? 'end' : 'leave').catch(() => {});
