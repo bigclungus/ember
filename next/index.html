@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <base href="./next/">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#13161d">
+<meta name="theme-color" content="#101319">
 <link rel="icon" href="./ember.png">
 <title>Ember IDE</title>
 <link rel="stylesheet" href="../codicon.css?v=BUILD_ID">
 <link rel="stylesheet" href="../hardware.css?v=BUILD_ID">
 <link rel="stylesheet" href="./hardware.css?v=BUILD_ID">
 <style>
-:root { font: 14px/1.55 system-ui, sans-serif; color-scheme:dark; background:#13161d; color:#dce2ee }
-body,html { margin:0; height:100%; overflow:hidden }
-main { position:fixed;z-index:5; inset:0;display:grid;place-items:center;background:#13161d }
+:root { --toolbar:#101319; font: 14px/1.55 system-ui, sans-serif; color-scheme:dark; color:#dce2ee }
+body,html { background:var(--toolbar); margin:0; height:100%; overflow:hidden }
+main { position:fixed;z-index:5; inset:0;display:grid;place-items:center;background:var(--toolbar) }
 section { width:min(360px,85vw) } header { display:flex;align-items:center;gap:11px;font-weight:650;font-size:24px }
 p { color:#aab6ca }
 hr { border:0; margin:22px 0 18px; background:#293041;height:3px;overflow:hidden }

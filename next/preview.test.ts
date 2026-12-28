@@ -37,6 +37,10 @@ test('GPUI is the only editor, including on older bookmarks', async t => {
   for (const path of ['/','/next/']) {
     const html=(await get(path)).body.toString();
     assert.doesNotMatch(html,/preview|classic|monaco|ide\.js/i);
+    // Safari can tint the status area from the page or the declared theme.
+    const tint = html.match(/<meta name="theme-color" content="(#[a-f0-9]{6})">/)?.[1];
+    assert.equal(tint, '#101319'); // BAR in ide/src/ui.rs
+    assert.ok(html.includes('--toolbar:' + tint));
     const base = new URL(html.match(/<base href="([^"]+)"/)![1], mount + path.slice(1));
     assert.equal(base.href, mount + 'next/');
     const script = html.match(/<script type="module" src="([^"]+)"/)![1];
