@@ -2,6 +2,40 @@ use super::*;
 mod infer;
 mod methods;
 mod templates;
+
+fn pattern_fields<'a>(
+    nodes: &[Node],
+    pattern: Id,
+    shape: &'a Shape,
+) -> Result<Vec<(Id, &'a Member)>> {
+    let mut fields = vec![];
+    let pat = &nodes[pattern];
+    if pat.form != shape.form {
+        return Err(pat
+            .span
+            .err(format!("{} requires a {} pattern", pat.text, shape.form)));
+    }
+    let mut remaining: Map<_, _> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    for &item in &pat.children {
+        let field = &nodes[item];
+        let f = remaining.shift_remove(field.text.as_str()).ok_or_else(|| {
+            field.span.err(format!(
+                "Unknown or duplicate field {} on {}",
+                field.text, pat.text
+            ))
+        })?;
+        fields.push((field.x(), f));
+    }
+    if !remaining.is_empty() {
+        return Err(pat.span.err(format!(
+            "Missing fields on {}: {}. Use _ to ignore a field",
+            pat.text,
+            remaining.into_keys().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(fields)
+}
+
 #[derive(Default, Serialize, Debug)]
 pub struct Analysis {
     pub functions: Map<String, Function>,
@@ -23,6 +57,9 @@ pub struct Analysis {
     #[serde(skip)]
     pub borrowed: Map<Id, Option<i32>>,
     pub temps: Map<Id, i32>,
+    // Byte offset from the matched pointer, before inline frame relocation.
+    #[serde(skip)]
+    pub(crate) projections: Map<Id, u32>,
     // Single-exit producers that can commit an aggregate to an arbitrary
     // address after evaluating all reads. Calls are resolved per expansion.
     #[serde(skip)]
@@ -558,11 +595,23 @@ impl Checker<'_> {
         self.a.functions[&self.current].variables.push(id);
         Ok(())
     }
-    // Each name refers to part of a fresh local copy. Use the actual layout:
+    // Bind a field of the local copy or a pointer into the original value.
     // tuple fields are word-aligned, while array elements may be packed.
-    fn bind_pattern(&mut self, id: Id, ty: &str, scope: Id, offset: i32) -> Result<()> {
+    fn bind_pattern(
+        &mut self,
+        id: Id,
+        ty: &str,
+        scope: Id,
+        offset: i32,
+        by_pointer: bool,
+    ) -> Result<()> {
         let n = &self.b.nodes[id];
         if n.kind == "LetName" {
+            if by_pointer {
+                let ptr = self.b.types.ptr(ty);
+                self.a.projections.insert(id, offset as u32);
+                return self.declare(id, &ptr, scope, None);
+            }
             return self.declare(id, ty, scope, Some(offset));
         }
         self.a.types.insert(id, ty.into());
@@ -609,10 +658,30 @@ impl Checker<'_> {
                 let field = &t.shapes[0].fields[i];
                 (field.ty.clone(), field.offset)
             };
-            self.bind_pattern(child, &name, scope, offset + delta as i32)?;
+            self.bind_pattern(child, &name, scope, offset + delta as i32, by_pointer)?;
         }
         Ok(())
     }
+    fn bind_variant(
+        &mut self,
+        pattern: Id,
+        shape: &Shape,
+        scope: Id,
+        offset: i32,
+        by_pointer: bool,
+    ) -> Result<()> {
+        for (id, field) in pattern_fields(&self.b.nodes, pattern, shape)? {
+            self.bind_pattern(
+                id,
+                &field.ty,
+                scope,
+                offset + field.offset as i32,
+                by_pointer,
+            )?;
+        }
+        Ok(())
+    }
+
     fn find(&self, s: &str) -> Option<Id> {
         self.env[self.boundary..]
             .iter()
@@ -636,24 +705,34 @@ impl Checker<'_> {
         }
         Ok(())
     }
-    fn switch_key(&mut self, arm: &Node, scope: Id, subject: &str) -> Result<u32> {
+    fn switch_key(&mut self, arm: &Node, scope: Id, subject: &str, keyword: &str) -> Result<u32> {
         let t = &self.b.types[subject];
         let pattern = self.b.nodes[arm.x()].clone();
-        if pattern.kind == "Bind" || t.is("char") != (pattern.kind == "Char") {
-            let need = if t.is("char") {
+        if pattern.kind == "Bool" && t.is("bool") {
+            self.require(arm.x(), scope, subject)?;
+            return Ok(u32::from(pattern.text == "true"));
+        }
+        if pattern.kind == "Bind"
+            || t.is("bool")
+            || pattern.kind == "Bool"
+            || t.is("char") != (pattern.kind == "Char")
+        {
+            let need = if t.is("bool") {
+                "true or false"
+            } else if t.is("char") {
                 "a character literal"
             } else {
                 "an integer literal"
             };
             return Err(arm.span.err(format!(
-                "Switch on {subject} expects {need} or _, got {}",
+                "{keyword} on {subject} expects {need} or _, got {}",
                 arm.text
             )));
         }
         if pattern.kind == "Unary" && !t.is("int") {
-            return Err(pattern
-                .span
-                .err(format!("Negative switch case is not valid for {subject}")));
+            return Err(pattern.span.err(format!(
+                "Negative {keyword} case is not valid for {subject}"
+            )));
         }
         self.require(arm.x(), scope, subject)?;
         let key = match pattern.kind {
@@ -1040,7 +1119,7 @@ impl Checker<'_> {
                     self.a.variables[&id].offset
                 } else {
                     let offset = self.reserve(id, &t)?;
-                    self.bind_pattern(y, &t, scope, offset)?;
+                    self.bind_pattern(y, &t, scope, offset, false)?;
                     self.a.temps.insert(id, offset);
                     self.a.types.insert(id, t.clone());
                     offset
@@ -1419,14 +1498,21 @@ impl Checker<'_> {
                 }
                 result = self.b.types.tuple(items)
             }
-            "Switch" => {
+            "Switch" | "Match" => {
+                let matching = n.kind == "Match";
+                let keyword = if matching { "match" } else { "switch" };
+                let let_else = n.form == "letElse";
+                let mut outer_bindings = None;
                 let input = self.expr(x, scope, "")?;
+                let by_pointer = matching && self.b.types[&input].is("pointer");
                 let t = self.b.types.switch_subject(&input).clone();
                 let subject = t.name.clone();
                 let is_enum = t.is("enum");
-                if !is_enum && !t.accepts_integer_literal() && !t.is("char") {
+                let boolean = matching && t.is("bool");
+                if !is_enum && !boolean && !t.accepts_integer_literal() && !t.is("char") {
+                    let extra = if matching { "Bool, " } else { "" };
                     return Err(left.span.err(format!(
-                        "Expected an enum, a pointer to an enum, Uint, Int, Word, Byte or Char, got {subject}"
+                        "Expected an enum, a pointer to an enum, {extra}Uint, Int, Word, Byte or Char, got {subject}"
                     )));
                 }
                 let payload_offset = if t.niche.is_some() { 0 } else { 4 };
@@ -1436,9 +1522,10 @@ impl Checker<'_> {
                     .into_iter()
                     .map(|s| (format!("{base}::{}", s.name), s))
                     .collect();
-                // Only enum arms need a narrowed, addressable snapshot.
+                // Only pointer matches retain the address. Switch keeps its
+                // original snapshot behavior even for pointer subjects.
                 if is_enum {
-                    let off = self.reserve(id, &subject)?;
+                    let off = self.reserve(id, if by_pointer { &input } else { &subject })?;
                     self.a.temps.insert(id, off);
                 }
                 let mut seen = Set::new();
@@ -1451,30 +1538,41 @@ impl Checker<'_> {
                     {
                         return Err(arm
                             .span
-                            .err(format!("Switch on {subject} cannot match {}", arm.owner)));
+                            .err(format!("{keyword} on {subject} cannot match {}", arm.owner)));
                     }
-                    if fallback || is_enum && remaining.is_empty() {
-                        return Err(arm.span.err(format!("Unreachable switch arm {}", arm.text)));
+                    if fallback
+                        || boolean && seen.len() == 2
+                        || is_enum && remaining.is_empty() && !matches!(n.form, "letElse" | "ifLet")
+                    {
+                        return Err(arm
+                            .span
+                            .err(format!("Unreachable {keyword} arm {}", arm.text)));
                     }
                     fallback = arm.text == "_";
+                    let mut selected = None;
                     let binding = if !is_enum {
+                        if self.b.nodes[arm.x()].kind == "VariantPattern" {
+                            return Err(arm
+                                .span
+                                .err(format!("Expected an enum for {}, got {subject}", arm.text)));
+                        }
                         if !fallback {
-                            let key = self.switch_key(&arm, scope, &subject)?;
+                            let key = self.switch_key(&arm, scope, &subject, keyword)?;
                             if !seen.insert(key) {
                                 return Err(self.b.nodes[arm.x()]
                                     .span
-                                    .err(format!("Duplicate switch case {}", arm.text)));
+                                    .err(format!("Duplicate {keyword} case {}", arm.text)));
                             }
                             self.a.tags.insert(aid, key);
                         }
                         None
                     } else if fallback {
                         remaining.clear();
-                        Some((subject.clone(), self.a.temps[&id]))
+                        (!matching).then(|| (subject.clone(), self.a.temps[&id]))
                     } else {
-                        if self.b.nodes[arm.x()].kind != "Bind" {
+                        if !matches!(self.b.nodes[arm.x()].kind, "Bind" | "VariantPattern") {
                             return Err(arm.span.err(format!(
-                                "Switch on {subject} expects a variant or _, got {}",
+                                "{keyword} on {subject} expects a variant or _, got {}",
                                 arm.text
                             )));
                         }
@@ -1485,15 +1583,30 @@ impl Checker<'_> {
                             ))
                         })?;
                         self.a.tags.insert(aid, s.tag.take().unwrap());
-                        let name = format!("{subject}::{}", s.name);
-                        if !self.b.types.0.contains_key(&name) {
-                            self.b.types.named(&name, "struct");
-                            self.b.types.0[&name].shapes.push(s);
-                            self.b.types.layout(&name, arm.span)?;
+                        if matching {
+                            selected = Some(s);
+                            None
+                        } else {
+                            let name = format!("{subject}::{}", s.name);
+                            if !self.b.types.0.contains_key(&name) {
+                                self.b.types.named(&name, "struct");
+                                self.b.types.0[&name].shapes.push(s);
+                                self.b.types.layout(&name, arm.span)?;
+                            }
+                            Some((name, self.a.temps[&id] + payload_offset))
                         }
-                        Some((name, self.a.temps[&id] + payload_offset))
                     };
                     self.env.push(Map::new());
+                    if let Some(shape) = selected {
+                        let offset = if by_pointer { 0 } else { self.a.temps[&id] };
+                        self.bind_variant(
+                            arm.x(),
+                            &shape,
+                            if let_else { scope } else { aid },
+                            offset,
+                            by_pointer,
+                        )?;
+                    }
                     if let Some((ty, offset)) = binding {
                         self.declare(arm.x(), &ty, aid, Some(offset))?;
                     }
@@ -1507,21 +1620,33 @@ impl Checker<'_> {
                         },
                     )?;
                     self.a.types.insert(aid, actual.clone());
+                    if let_else && fallback && actual != "!" {
+                        return Err(self.err(arm.y(), "The else block of let else must diverge (return, break, continue or panic)",));
+                    }
                     if result == "!" {
                         result = actual
                     } else {
                         self.expect(arm.y(), &actual, &result)?
                     }
-                    self.env.pop();
+                    let bindings = self.env.pop().unwrap();
+                    if let_else && !fallback {
+                        outer_bindings = Some(bindings)
+                    }
                 }
-                if !is_enum && !fallback {
+                if let Some(names) = outer_bindings {
+                    for (name, var) in names {
+                        let previous = self.env.last_mut().unwrap().insert(name, var);
+                        self.a.variables[&var].previous = previous;
+                    }
+                }
+                if !is_enum && !fallback && !(boolean && seen.len() == 2) {
                     return Err(n
                         .span
-                        .err(format!("Switch on {subject} needs a final _ -> ... arm")));
+                        .err(format!("{keyword} on {subject} needs a final _ -> ... arm")));
                 }
                 if !remaining.is_empty() {
                     return Err(n.span.err(format!(
-                        "Missing switch arms: {}",
+                        "Missing {keyword} arms: {}",
                         remaining.into_keys().collect::<Vec<_>>().join(", ")
                     )));
                 }

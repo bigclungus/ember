@@ -4,10 +4,10 @@
 
 ## Compile from a terminal
 
-On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.5). It includes the CPU emulator for unit tests.
+On Linux x86-64, download the [standalone compiler](https://github.com/bigclungus/ember/releases/tag/emberc-v0.1.6). It includes the CPU emulator for unit tests.
 
 ```sh
-url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.5
+url=https://github.com/bigclungus/ember/releases/download/emberc-v0.1.6
 curl -fsSLO "$url/emberc-linux-x86_64"
 curl -fsSLO "$url/emberc-linux-x86_64.sha256"
 sha256sum --check emberc-linux-x86_64.sha256
@@ -195,7 +195,7 @@ fn first<T>(items: &T): T = items[0]
 }
 ```
 
-Select the library entry in the IDE and open **Tests → Run tests**. Select a failure to jump to its source. From a terminal use `emberc --test lib.mbr`. The command returns a nonzero status on a compile error or a failed test. Applications can use the same command with `main.mbr`. The runner skips `main` and tests in imported dependencies. Ordinary builds omit test functions. Run the tests to check their bodies.
+Select the library entry in the IDE and open **Tests → Run tests**. Select a failure to jump to its source. From a terminal use `emberc --test lib.mbr`. The command returns a nonzero status on a compile error or a failed test. Applications can use the same command with `main.mbr`. The runner skips `main` and tests in imported dependencies. Building a library checks its local test bodies and the generic functions they instantiate. Only Run tests executes them. Application binaries omit test functions.
 
 Each test starts on a fresh EmberCPU with the same initial RAM and statics, independent of the debugger and without board devices. A panic, CPU fault, unexpected halt or exceeding one million instructions fails that test. The runner continues with the next test.
 

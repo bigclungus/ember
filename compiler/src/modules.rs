@@ -427,6 +427,7 @@ impl Modules {
                     let local = root.is_empty()
                         && remote.is_empty()
                         && !b.source_file(at).is_some_and(|p| p.contains('#'));
+                    b.has_local_tests |= local;
                     if local && let Some(tests) = &mut b.tests {
                         tests.push(join(scope, name));
                     } else {

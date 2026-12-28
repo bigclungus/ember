@@ -1860,3 +1860,138 @@ fn glob_use_still_requires_one_matching_target() {
         assert!(build(conflict).error.unwrap().reason.contains("Ambiguous"));
     }
 }
+
+#[test]
+fn match_pointer_returns_the_original_payload_from_inline_code() {
+    let src = r#"
+enum Option<T> { Some(T), None }
+impl<T> Option<T> {
+  inline fn getOrInsert(self, init: () -> T): *T {
+    if let Option::None = self { *self = Option::Some(init()) }
+    let Option::Some(value) = self else { panic("empty") }
+    value
+  }
+}
+fn main() {
+  let n = Option<Uint>::None
+  let calls = 0
+  let p = n.getOrInsert { calls = calls + 1; 26 }
+  *p = *p + 15
+  let q = n.getOrInsert { calls = calls + 1; 9 }
+  let answer = match n { Option::Some(x) -> x, Option::None -> 0 }
+  if p == q { *(4000 as *Uint) = answer + calls }
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn match_named_patterns_and_nested_payloads_obey_storage_rules() {
+    let src = r#"
+enum E { Pair { pos: (Uint, Uint), data: &2 Byte }, Empty }
+fn main() {
+  let v = E::Pair { pos: (1, 2), data: [3 as Byte, 4 as Byte] }
+  let p = &v
+  match p {
+    E::Pair { data: [_, last], pos: (x, _) } -> { *x = 40; *last = 2 }
+    E::Empty -> { *p = E::Empty }
+  }
+  if let E::Pair { pos: (a, _), data: _ } = v { a = 0 }
+  let E::Pair { pos, data } = v else { return }
+  *(4000 as *Uint) = pos.0 + (data[1] as Uint)
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn match_packed_pointer_and_single_evaluation() {
+    let src = r#"
+enum Maybe<T> { None, Some(T) }
+static calls: Uint = 0
+fn once(p: *Maybe<Bool>): *Maybe<Bool> { calls = calls + 1; p }
+fn main() {
+  let values = [Maybe<Bool>::Some(false), Maybe<Bool>::None]
+  match once(&values[0]) {
+    Maybe::Some(flag) -> { *flag = true }
+    _ -> {}
+  }
+  if let Maybe::Some(flag) = values[0] {
+    if flag { *(4000 as *Uint) = calls }
+  }
+  if let Maybe::Some(_) = values[1] { *(4000 as *Uint) = 0 }
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 1);
+}
+
+#[test]
+fn match_scope_and_exhaustiveness_errors() {
+    for (stmt, reason) in [
+        ("match x { M::Y(y) -> y }", "Missing"),
+        ("match x { M::Y(y) -> y, M::N -> y }", "Unknown variable y"),
+        ("if let M::Y(y) = x {}\nlet z = y", "Unknown variable y"),
+        ("let M::Y(y) = x else {}", "must diverge"),
+        (
+            "let M::Y(y) = x else { let z = y; return }",
+            "Unknown variable y",
+        ),
+        ("match x { M::Y(a, b) -> {}, _ -> {} }", "field"),
+        ("match x { M::N -> {}, M::N -> {}, _ -> {} }", "duplicate"),
+        ("match x { M::Y(a, a) -> {}, _ -> {} }", "Duplicate binding"),
+    ] {
+        let src = format!("enum M {{ Y(Uint), N }} fn main() {{ let x = M::N; {stmt} }}");
+        let b = compile(&src, |_| None);
+        assert!(
+            b.diagnostics.iter().any(|d| d.reason.contains(reason)),
+            "{stmt}: {:?}",
+            b.diagnostics
+        );
+    }
+}
+
+#[test]
+fn match_self_and_let_else_keep_the_right_binding() {
+    let src = r#"
+enum Maybe<T> { Some(T), None }
+impl<T> Maybe<T> {
+  fn get(self, fallback: T): T {
+    let value = fallback
+    let Self::Some(value) = self else { return value }
+    *value
+  }
+}
+fn main() {
+  let n = Maybe<Uint>::None
+  let a = n.get(40)
+  if let Maybe::None = &n { n = Maybe::Some(2) }
+  let b = match a == 40 { true -> n.get(0), false -> 0 }
+  *(4000 as *Uint) = match b { 2 -> a + b, _ -> 0 }
+}"#;
+    let b = compile(src, |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    assert_eq!(execute(b.program.unwrap()).memory.read(4000).unwrap(), 42);
+}
+
+#[test]
+fn match_patterns_in_unused_generic_functions() {
+    let lib = r#"enum E<T> { Some(T), None }
+struct S<T> { item: T }
+fn bad<T>(e: E<T>) = match e { E::Some() -> {}, E::None -> {} }
+fn missing<T>(e: *E<S<T>>) {
+  let E::Some(s) = e else { return }
+  let a = s.missing
+}
+"#;
+    let b = ember_compiler::check_library(lib, |_| None);
+    for reason in ["Missing fields", "missing"] {
+        assert!(
+            b.diagnostics.iter().any(|d| d.reason.contains(reason)),
+            "{:?}",
+            b.diagnostics
+        );
+    }
+}

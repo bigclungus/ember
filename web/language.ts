@@ -4,7 +4,7 @@ import { request, Op, metadata } from './toolchain.js';
 // Offsets are half-open UTF-16 ranges, directly usable by the editor.
 export interface Span { file?: string; start: number; end: number; line: number; col: number }
 export interface Token extends Span { kind: string; text: string; docs?: string }
-export type Kind = 'TypeAlias' | 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Construct' | 'Init' | 'Tuple' | 'Switch' | 'Arm' | 'Bind' | 'Program' | 'Function' | 'Lambda' | 'Parameter' | 'Block' | 'Let' | 'Return' |
+export type Kind = 'TypeAlias' | 'Struct' | 'Enum' | 'Variant' | 'Member' | 'Construct' | 'Init' | 'Tuple' | 'Switch' | 'Match' | 'VariantPattern' | 'PatternField' | 'Ignore' | 'LetName' | 'TuplePattern' | 'ArrayPattern' | 'Arm' | 'Bind' | 'Program' | 'Function' | 'Lambda' | 'Parameter' | 'Block' | 'Let' | 'Return' |
   'Break' | 'Continue' | 'Discard' | 'If' | 'Loop' | 'While' | 'Call' | 'Cast' |
   'Binary' | 'Unary' | 'Name' | 'Number' | 'Assign' | 'Unit' | 'Array' | 'Repeat' | 'Index' | 'Range' | 'Field' | 'String' | 'Char' | 'Bool' | 'Static' | 'Sizeof' | 'Asm' | 'AsmInput' | 'AsmBody' | 'AsmLine';
 export interface Tree extends Span {
@@ -21,7 +21,7 @@ export interface Tree extends Span {
   typeArgs?: Ty[];
   value?: string;
   field?: Span;
-  form?: Shape['form'] | 'expression' | 'implicit' | 'trailing' | 'infix';
+  form?: Shape['form'] | 'expression' | 'implicit' | 'trailing' | 'infix' | 'ifLet' | 'letElse';
 }
 export class Diagnostic extends Error {
   constructor(public at: Span, public reason: string) {

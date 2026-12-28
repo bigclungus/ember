@@ -486,7 +486,9 @@ impl Parser<'_> {
     }
     fn type_separator(&self) -> Result<()> {
         if self.text() == "." {
-            return Err(self.at().err("Use :: after a type. A dot requires a value receiver"));
+            return Err(self
+                .at()
+                .err("Use :: after a type. A dot requires a value receiver"));
         }
         Ok(())
     }
@@ -907,10 +909,178 @@ impl Parser<'_> {
         Ok(self.node(at, kind, "", items))
     }
 
+    fn cases(&mut self, at: Span, subject: Id, switch: Option<&str>) -> Result<Id> {
+        self.need("{")?;
+        let mut arms = vec![subject];
+        while self.text() != "}" {
+            let arm = self.case_pattern(switch)?;
+            self.need("->")?;
+            let body = self.expr(1)?;
+            self.b.nodes[arm].children.push(body);
+            arms.push(arm);
+            if !self.eat(",") && self.b.nodes[body].kind != "Block" {
+                break;
+            }
+        }
+        self.need("}")?;
+        Ok(self.node(
+            at,
+            if switch.is_some() { "Switch" } else { "Match" },
+            "",
+            arms,
+        ))
+    }
+
+    fn case_pattern(&mut self, switch: Option<&str>) -> Result<Id> {
+        let loc = self.at();
+        let mut owner = String::new();
+        let mut open = false;
+        let mut literal = None;
+        let (id, key) = if self.eat("_") {
+            ("_".into(), "_".into())
+        } else if matches!(self.peek().kind, "number" | "character")
+            || self.text() == "-"
+            || switch.is_none() && matches!(self.text(), "true" | "false")
+        {
+            // Parse only a literal, never an arbitrary expression or a range.
+            let negative = self.eat("-");
+            if negative && self.peek().kind != "number" {
+                return Err(self.expected("an integer after -"));
+            }
+            let value = self.atom()?;
+            let mut text = self.b.nodes[value].text.clone();
+            literal = Some(if negative {
+                text.insert(0, '-');
+                self.node(loc, "Unary", "-", vec![value])
+            } else {
+                value
+            });
+            (text.clone(), text)
+        } else {
+            let mut id = self.global_name()?;
+            if switch.is_none() && id == "Self" && self.owner.is_some() {
+                owner = self.owner.clone().unwrap();
+            } else if self.text() == "<" && self.records.contains(&id) {
+                owner = self.named(&id, loc)?;
+            } else if let Some(&alias) = self.resolved.get(&id) {
+                owner = self.b.nodes[alias].declared.clone();
+                open = !self.b.nodes[alias].type_params.is_empty();
+            }
+            if !owner.is_empty() {
+                let base = &self.b.types[&owner].base;
+                id = if base.is_empty() {
+                    owner.clone()
+                } else {
+                    base.clone()
+                };
+            }
+            self.need("::")?;
+            let key = self.name()?;
+            (format!("{id}::{key}"), key)
+        };
+        if self.text() == ".." {
+            return Err(self
+                .at()
+                .err("Ranges are not supported in patterns. Match a single value or use if"));
+        }
+
+        let pattern = if let Some(lit) = literal {
+            lit
+        } else if let Some(name) = switch {
+            self.node(loc, "Bind", name, vec![])
+        } else if id == "_" {
+            self.node(loc, "Ignore", "_", vec![])
+        } else {
+            let (form, end) = self.form();
+            let mut fields = vec![];
+            let mut names = Set::new();
+            while !end.is_empty() && self.text() != end {
+                let at = self.at();
+                let (key, child) = if form == "fields" {
+                    let field = self.name()?;
+                    let child = if self.eat(":") {
+                        self.let_pattern(&mut names)?
+                    } else {
+                        if !names.insert(field.clone()) {
+                            return Err(
+                                at.err(format!("Duplicate binding {field} in the same pattern"))
+                            );
+                        }
+                        self.node(at, "LetName", &field, vec![])
+                    };
+                    (field, child)
+                } else {
+                    (fields.len().to_string(), self.let_pattern(&mut names)?)
+                };
+                fields.push(self.node(at, "PatternField", key, vec![child]));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            if !end.is_empty() {
+                self.need(end)?;
+            }
+            let pattern = self.node(loc, "VariantPattern", &id, fields);
+            self.b.nodes[pattern].form = form;
+            pattern
+        };
+        let arm = self.node(loc, "Arm", id, vec![pattern]);
+        self.b.nodes[arm].value = key;
+        self.b.nodes[arm].owner = owner;
+        self.b.nodes[arm].open_owner = open;
+        Ok(arm)
+    }
+
+    // Both conditional forms share the match checker and dispatch. The
+    // successful bindings of a let-else live in the enclosing block.
+    fn conditional_pattern(&mut self, at: Span, statement: bool) -> Result<Id> {
+        let arm = self.case_pattern(None)?;
+        self.need("=")?;
+        let subject = if statement {
+            self.expr(1)?
+        } else {
+            self.condition_expr()?
+        };
+        let body = if statement {
+            self.node(at, "Unit", "", vec![])
+        } else {
+            self.block()?
+        };
+        self.b.nodes[arm].children.push(body);
+        let loc = self.at();
+        let other = if statement {
+            self.need("else")?;
+            let block = self.block()?;
+            self.eat(";");
+            block
+        } else if self.eat("else") {
+            if self.text() == "if" {
+                self.expr(255)?
+            } else {
+                self.block()?
+            }
+        } else {
+            self.node(loc, "Unit", "", vec![])
+        };
+        let any = self.node(loc, "Ignore", "_", vec![]);
+        let fallback = self.node(loc, "Arm", "_", vec![any, other]);
+        let id = self.node(at, "Match", "", vec![subject, arm, fallback]);
+        self.b.nodes[id].form = if statement { "letElse" } else { "ifLet" };
+        Ok(id)
+    }
+
     fn statement(&mut self) -> Result<Id> {
         let start = self.at();
         let n = if self.eat("let") {
             self.eat("mut");
+            if self.peek().kind == "identifier"
+                && self
+                    .tokens
+                    .get(self.i + 1)
+                    .is_some_and(|t| matches!(t.text.as_str(), "::" | "<"))
+            {
+                return self.conditional_pattern(start, true);
+            }
             let (id, pattern) = if matches!(self.text(), "(" | "[" | "_") {
                 (String::new(), Some(self.let_pattern(&mut Set::new())?))
             } else {
@@ -963,7 +1133,7 @@ impl Parser<'_> {
                 || self.b.nodes[v].form == "trailing"
                 || matches!(
                     self.b.nodes[v].kind,
-                    "Block" | "If" | "Loop" | "While" | "Switch" | "Asm"
+                    "Block" | "If" | "Loop" | "While" | "Switch" | "Match" | "Asm"
                 )
             {
                 self.node(start, "Discard", "", vec![v])
@@ -982,7 +1152,7 @@ impl Parser<'_> {
         }
         // A braced statement or switch arm can omit its separator. Keep
         // the following E::variant, E<T>::variant or f(x) as a new item.
-        if (lhs.form == "trailing" || matches!(lhs.kind, "Block" | "Switch" | "Asm"))
+        if (lhs.form == "trailing" || matches!(lhs.kind, "Block" | "Switch" | "Match" | "Asm"))
             && prev.text == "}"
             && let Some(next) = self.tokens.get(self.i + 1)
         {
@@ -1248,76 +1418,21 @@ impl Parser<'_> {
         if self.text() == "{" {
             return self.braced(false);
         }
+        if self.eat("match") {
+            let subject = self.condition_expr()?;
+            return self.cases(at, subject, None);
+        }
         if self.text() == "switch" && self.tokens[self.i + 1].kind == "identifier" {
             self.i += 1;
             let x = self.next();
             let subject = self.node(x.span, "Name", &x.text, vec![]);
             self.b.nodes[subject].global = x.global;
-            let mut arms = vec![subject];
-            self.need("{")?;
-            while self.text() != "}" {
-                let loc = self.at();
-                let mut owner = String::new();
-                let mut open = false;
-                let mut literal = None;
-                let (id, key) = if self.eat("_") {
-                    ("_".into(), "_".into())
-                } else if matches!(self.peek().kind, "number" | "character") || self.text() == "-" {
-                    // Parse only a literal, never an arbitrary expression or a range.
-                    let negative = self.eat("-");
-                    if negative && self.peek().kind != "number" {
-                        return Err(self.expected("an integer after -"));
-                    }
-                    let value = self.atom()?;
-                    let mut text = self.b.nodes[value].text.clone();
-                    literal = Some(if negative {
-                        text.insert(0, '-');
-                        self.node(loc, "Unary", "-", vec![value])
-                    } else {
-                        value
-                    });
-                    (text.clone(), text)
-                } else {
-                    let mut id = self.global_name()?;
-                    if self.text() == "<" && self.records.contains(&id) {
-                        owner = self.named(&id, loc)?;
-                    } else if let Some(&alias) = self.resolved.get(&id) {
-                        owner = self.b.nodes[alias].declared.clone();
-                        open = !self.b.nodes[alias].type_params.is_empty();
-                    }
-                    if !owner.is_empty() {
-                        let base = &self.b.types[&owner].base;
-                        id = if base.is_empty() {
-                            owner.clone()
-                        } else {
-                            base.clone()
-                        };
-                    }
-                    self.need("::")?;
-                    let key = self.name()?;
-                    (format!("{id}::{key}"), key)
-                };
-                if self.text() == ".." {
-                    return Err(self.at().err(
-                        "Ranges are not supported in switch arms. Match a single value or use if",
-                    ));
-                }
-                let pattern = literal.unwrap_or_else(|| self.node(loc, "Bind", &x.text, vec![]));
-                self.need("->")?;
-                let body = self.expr(1)?;
-                let arm = self.node(loc, "Arm", id, vec![pattern, body]);
-                self.b.nodes[arm].value = key;
-                self.b.nodes[arm].owner = owner;
-                self.b.nodes[arm].open_owner = open;
-                arms.push(arm);
-                if !self.eat(",") && self.b.nodes[body].kind != "Block" {
-                    break;
-                }
-            }
-            self.need("}")?;
-            return Ok(self.node(at, "Switch", "", arms));
+            return self.cases(at, subject, Some(&x.text));
         }
         if self.eat("if") {
+            if self.eat("let") {
+                return self.conditional_pattern(at, false);
+            }
             let mut args = vec![self.condition_expr()?, self.block()?];
             if self.eat("else") {
                 args.push(if self.text() == "if" {

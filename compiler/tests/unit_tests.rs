@@ -173,3 +173,44 @@ asm fn raw(address: Uint, count: Uint): &Char { ret }
     assert!(reason(1).ends_with('…'));
     assert_eq!(reason(1).chars().count(), "Panic: ".len() + 4097);
 }
+
+#[test]
+fn library_build_checks_local_tests_without_running_or_exporting_them() {
+    use ember_compiler::check_library;
+    let src = "mod m";
+    let module = "fn id<T>(v: T): T = v\n@test fn local() { let n: Bool = id<Uint>(2) }";
+    let read = |path: &str| (path == "/m.mbr").then(|| module.to_owned());
+    let checked = check_library(src, read);
+    let report = run_tests(src, read, true, Default::default());
+    let error = checked
+        .error
+        .as_ref()
+        .expect("missed type error in local test");
+    assert_eq!(error.file.as_deref(), Some("/m.mbr"));
+    assert_eq!(error.at.line, 2);
+    assert_eq!(error.reason, report.diagnostics[0].reason);
+    let ok = check_library("@test fn failAtRuntime() { panic() }", |_| None);
+    assert!(ok.error.is_none(), "{:?}", ok.diagnostics);
+    assert!(ok.program.is_none() && ok.assembly.is_none());
+    assert!(!ok.analysis.unwrap().functions.contains_key("failAtRuntime"));
+    let imported = compile("use lib::id; fn main() { id() }", |path| {
+        (path == "/lib.mbr").then(|| "fn id() {}\n@test fn bad() { missing() }".to_owned())
+    });
+    assert!(imported.error.is_none(), "{:?}", imported.diagnostics);
+}
+
+#[test]
+fn library_build_preserves_regular_errors_alongside_test_errors() {
+    let src = "fn bad<T>(): Uint = true\nmod tests { @test fn verify() { Missing::new() } }";
+    let checked = ember_compiler::check_library(src, |_| None);
+    for expected in ["Expected Uint", "Missing"] {
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.reason.contains(expected)),
+            "{:?}",
+            checked.diagnostics
+        );
+    }
+}

@@ -545,6 +545,60 @@ impl<'a> Template<'a> {
                 }
                 return String::new();
             }
+            "Match" => {
+                let input = self.expr(x, "");
+                let pointer = self.types.0.get(&input).is_some_and(|t| t.is("pointer"));
+                let shapes = self
+                    .types
+                    .0
+                    .get(&input)
+                    .map(|_| self.types.switch_subject(&input))
+                    .filter(|t| t.is("enum"))
+                    .map(|t| t.name.clone())
+                    .and_then(|ty| self.types.record_shapes(&ty, n.span).ok());
+                let mut outer = Vec::new();
+                for &aid in &n.children[1..] {
+                    let arm = &self.nodes[aid];
+                    let saved = self.locals.len();
+                    let mut known = Map::new();
+                    if arm.text != "_"
+                        && let Some(shapes) = &shapes
+                    {
+                        if let Some(shape) = shapes.iter().find(|s| s.name == arm.value) {
+                            match pattern_fields(self.nodes, arm.x(), shape) {
+                                Ok(fields) => {
+                                    for (var, field) in fields {
+                                        let ty = if pointer {
+                                            self.types.ptr(&field.ty)
+                                        } else {
+                                            field.ty.clone()
+                                        };
+                                        known.insert(var, ty);
+                                    }
+                                }
+                                Err(d) => self.error(arm, d.reason),
+                            }
+                        } else {
+                            self.error(arm, format!("Unknown variant {}", arm.text));
+                        }
+                    }
+                    for var in Build::pattern_names(self.nodes, arm.x()) {
+                        self.locals.push((
+                            &self.nodes[var].text,
+                            known.shift_remove(&var).unwrap_or_default(),
+                            false,
+                        ));
+                    }
+                    self.expr(arm.y(), if n.form == "letElse" { "" } else { hint });
+                    if n.form == "letElse" && aid == y {
+                        outer = self.locals.split_off(saved);
+                    } else {
+                        self.locals.truncate(saved);
+                    }
+                }
+                self.locals.extend(outer);
+                return String::new();
+            }
             "Switch" => {
                 let subject = self.expr(x, "");
                 for &aid in &n.children[1..] {

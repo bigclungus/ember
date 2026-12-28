@@ -19,12 +19,12 @@ impl Project<'_> {
     pub fn compile(
         &self,
         source: &str,
-        read: impl FnMut(&str) -> Option<String>,
+        mut read: impl FnMut(&str) -> Option<String>,
         expression: Option<&str>,
     ) -> Build {
-        build_mode(
+        let mut build = build_mode(
             source,
-            read,
+            &mut read,
             expression,
             self,
             Build {
@@ -33,7 +33,23 @@ impl Project<'_> {
                 io_base: self.io_base,
                 ..Default::default()
             },
-        )
+        );
+        // Keep the public library analysis free of test-only symbols. Check
+        // local tests separately so their specializations get checked too.
+        if self.library
+            && expression.is_none()
+            && build.has_local_tests
+            && build.missing.is_none()
+            && !build.full()
+        {
+            let tests = testing::compile_tests(self, source, read);
+            build.missing = tests.missing;
+            for error in tests.diagnostics {
+                build.report(error);
+            }
+            build.error = build.diagnostics.first().cloned();
+        }
+        build
     }
 
     pub fn tests(&self, source: &str, read: impl FnMut(&str) -> Option<String>) -> TestReport {

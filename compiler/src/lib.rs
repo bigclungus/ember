@@ -155,6 +155,8 @@ pub struct Build {
     #[serde(skip)]
     tests: Option<Vec<String>>,
     #[serde(skip)]
+    has_local_tests: bool,
+    #[serde(skip)]
     resolver: project::Resolver,
     #[serde(skip)]
     pub(crate) repos: Map<String, Map<String, String>>,
@@ -226,6 +228,9 @@ impl Build {
         let Some(&pattern) = nodes[id].children.get(1) else {
             return vec![id];
         };
+        Self::pattern_names(nodes, pattern)
+    }
+    fn pattern_names(nodes: &[Node], pattern: Id) -> Vec<Id> {
         let mut names = vec![];
         let mut pending = vec![pattern];
         while let Some(p) = pending.pop() {

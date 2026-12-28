@@ -259,3 +259,23 @@ ports = {}`,
   assert.ok(result.ok && !result.paused);
   assert.match(result.output,/halted/);
 });
+
+test('library checks and builds show test compilation errors without running tests', async () => {
+  const files = {
+    'pkg/lib.mbr': 'mod m',
+    'pkg/m.mbr': 'struct S {}\nmod tests { @test fn check() { S::new() } }',
+  };
+  const run = await send('test', 'pkg/lib.mbr', files);
+  assert.equal(run.ok, false);
+  assert.equal(run.diagnostics?.[0].path, 'pkg/m.mbr');
+  assert.equal(run.diagnostics?.[0].line, 2);
+  for (const action of ['check', 'build'] as const) {
+    const checked = await send(action, 'pkg/lib.mbr', files);
+    assert.equal(checked.ok, false);
+    assert.deepEqual(checked.diagnostics, run.diagnostics);
+  }
+  files['pkg/m.mbr'] = '@test fn fails() { panic("runtime only") }';
+  const build = await send('build', 'pkg/lib.mbr', files);
+  assert.ok(build.ok, build.output);
+  assert.equal((await send('test', 'pkg/lib.mbr', files)).ok, false);
+});

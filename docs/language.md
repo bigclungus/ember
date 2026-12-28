@@ -58,10 +58,38 @@ fn main() {
 The initializer runs once, before the new locals enter scope. They follow ordinary value-copy rules, so changing a bound number leaves the original tuple or array intact. Each name can occur once per pattern.
 
 - Tuples support one to eight elements. Use `(x,)` for a singleton and `(Uint,)` for its type. Parentheses alone group expressions. Access elements with `.0`, `.1` and so on.
-- If every variant has no fields, compare values of the same enum with `==` or `!=`. For example, `if state == State::Running { counter.value = 1 }`. Use `switch` for enums with payloads.
+- If every variant has no fields, compare values of the same enum with `==` or `!=`. For example, `if state == State::Running { counter.value = 1 }`. Use `match` or `switch` for enums with payloads.
 - Switch on a named enum value or a pointer to one. For example, `switch self` inside an enum method snapshots `*self` once, so a tuple variant can read `self.0` directly. Cover every variant exactly once or use a final `_` for remaining cases. Each arm sees an independent snapshot under the same name. Its selected payload exposes positional or named fields. Assignments to that copy stay local. All returning arms produce the same type.
 - By default, fields occupy whole words and zero-sized values take no space. Arrays pack narrow elements. An enum normally stores a four-byte tag followed by space for its largest payload. Tags start at zero in declaration order.
 - Values copy on assignment, parameter passing and return. Pointer and slice fields still refer to the original storage. Recursive types require indirection. Types shows concrete field offsets and tags. Mono shows generic layouts.
+
+### Pattern matching
+
+Use `match` to name the payload of a variant. The subject is evaluated once. A value gives you copies of its fields. A pointer to an enum gives you pointers into the original storage. The subject keeps its name and type in either case.
+
+```ember
+enum Option<T> { Some(T), None }
+
+fn readOrZero(n: Option<Uint>): Uint = match n {
+  Option::Some(value) -> value,
+  Option::None -> 0,
+}
+
+impl<T> Option<T> {
+  inline fn getOrInsert(self, init: () -> T): *T {
+    if let Option::None = self { *self = Option::Some(init()) }
+    let Option::Some(value) = self else { panic("empty") }
+    value
+  }
+}
+```
+
+Here `self` is a pointer, so `value` in `getOrInsert` has type `*T`. Use that pointer only while the enum is alive and still holds the matched variant. Ember does not enforce this.
+
+- Cover every variant or finish with `_ -> ...`. All arms that yield a value must agree on its type.
+- Name each field or ignore it with `_`. For example, `Event::Move { point: (x, y), buttons: _ }` unpacks a tuple. Fixed arrays also work inside payloads.
+- `if let` makes bindings available in the success block. `let ... else` makes them available for the rest of the enclosing block. Its failure block must leave control flow, for example with `return`, `continue` or `panic(...)`.
+- `match` also accepts the integer and character cases supported by `switch`. For a `Bool`, cover `true` and `false` or use a fallback.
 
 ### Reserved representations
 
@@ -126,7 +154,7 @@ When a use leaves a parameter unknown, supply the type arguments or annotate the
 
 Type arguments can be any value type, including `()`, arrays, slices, raw pointers and function pointers. They can also refer to the enclosing function’s type parameters. `main` must be concrete.
 
-Even when nobody calls a generic function, Ember checks its body for unresolved names, incorrect argument counts on known functions and incompatible types it can establish from declarations. For example, if `head` is declared as `Option<Node<T>>`, `head.next` is an error even before the compiler knows `T`. The checker follows fields through type aliases and checks constructor payloads against declared types. It also checks arguments inside calls on unknown receivers. Run `emberc --check lib.mbr` to check the library and `emberc --test lib.mbr` to include the test bodies. Operations that depend on the concrete types, such as looking up a method on `T`, are checked when a call requests a specialization. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
+Even when nobody calls a generic function, Ember checks its body for unresolved names, incorrect argument counts on known functions and incompatible types it can establish from declarations. For example, if `head` is declared as `Option<Node<T>>`, `head.next` is an error even before the compiler knows `T`. The checker follows fields through type aliases and checks constructor payloads against declared types. It also checks arguments inside calls on unknown receivers. Run `emberc --check lib.mbr` to check the library and its local tests. Use `emberc --test lib.mbr` to execute them. Operations that depend on the concrete types, such as looking up a method on `T`, are checked when a call requests a specialization. For example, `max<Bool>(true, false)` fails because booleans do not support ordering. Repeated uses and recursive calls with the same types share a single function. Unused templates produce no instructions. All ordinary functions are checked, including those never called by `main`. The compiler limits expansion to 64 levels and 512 specializations per build.
 
 A source breakpoint applies to each specialization of that line. Use the EmberASM listing to stop in just one version. Generated EmberASM marks each function with its concrete signature and a matching end comment. These comments also appear in `emberc --emit asm` output.
 

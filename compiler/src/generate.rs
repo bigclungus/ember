@@ -915,6 +915,16 @@ impl Generator<'_> {
         }
         Ok(())
     }
+    fn start_binding(&mut self, name: Id) {
+        if let Some(old) = self.a.variables[&name].previous
+            && !self.plan.frames[self.context].skip(old)
+        {
+            let old = self.plan.binding(self.context, old);
+            self.a.variables[&old].until = self.pc;
+        }
+        let var = self.plan.binding(self.context, name);
+        self.a.variables[&var].from = self.pc;
+    }
     fn visit(&mut self, id: Id) -> Result<()> {
         self.visit_into(id, None)
     }
@@ -1047,16 +1057,22 @@ impl Generator<'_> {
                 }
                 self.local(id, off, "a")
             }
-            "Switch" => {
+            "Switch" | "Match" => {
                 self.visit(x)?;
                 // A already holds the enum address for both a value and a pointer.
                 let subject = self.b.types.switch_subject(&self.a.types[&x]).clone();
                 let is_enum = subject.is("enum");
+                let matching = n.kind == "Match";
+                let by_pointer = matching && self.ty(x).is("pointer");
                 if is_enum {
                     let off = self.a.temps[&id];
                     self.local(id, off, "c");
-                    self.store(id, &subject);
-                    self.local(id, off, "a");
+                    if by_pointer {
+                        out!("mov [c], a");
+                    } else {
+                        self.store(id, &subject);
+                        self.local(id, off, "a");
+                    }
                     if subject.packed {
                         out!("mov a, byte [a]")
                     } else {
@@ -1094,13 +1110,33 @@ impl Generator<'_> {
                         }
                         self.emit(aid, format!("jne {next}"));
                     }
-                    let bind = is_enum.then(|| self.plan.binding(self.context, arm.x()));
-                    if let Some(bind) = bind {
-                        self.a.variables[&bind].from = self.pc;
+                    let names = if matching {
+                        Build::pattern_names(&self.b.nodes, arm.x())
+                    } else if is_enum {
+                        vec![arm.x()]
+                    } else {
+                        vec![]
+                    };
+                    for &name in &names {
+                        if by_pointer {
+                            self.local(name, self.a.temps[&id], "a");
+                            self.emit(name, "mov a, [a]");
+                            let delta = self.a.projections[&name];
+                            if delta != 0 {
+                                self.load_word(name, "b", delta);
+                                self.emit(name, "add a, b");
+                            }
+                            self.local(name, self.a.variables[&name].offset, "c");
+                            self.emit(name, "mov [c], a");
+                        }
+                        self.start_binding(name);
                     }
                     self.visit(arm.y())?;
-                    if let Some(bind) = bind {
-                        self.a.variables[&bind].until = self.pc;
+                    if n.form != "letElse" {
+                        for name in names {
+                            let var = self.plan.binding(self.context, name);
+                            self.a.variables[&var].until = self.pc;
+                        }
                     }
                     emit!(self, aid, format!("jmp {end}"), format!("{next}:"));
                 }
@@ -1155,14 +1191,7 @@ impl Generator<'_> {
                     self.store(id, &t)
                 }
                 for name in self.b.let_bindings(id) {
-                    if let Some(old) = self.a.variables[&name].previous
-                        && !self.plan.frames[self.context].skip(old)
-                    {
-                        let old = self.plan.binding(self.context, old);
-                        self.a.variables[&old].until = self.pc
-                    }
-                    let var = self.plan.binding(self.context, name);
-                    self.a.variables[&var].from = self.pc;
+                    self.start_binding(name);
                 }
             }
             "Assign" => {

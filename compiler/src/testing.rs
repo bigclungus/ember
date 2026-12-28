@@ -73,18 +73,7 @@ pub(super) fn project_tests(
     source: &str,
     read: impl FnMut(&str) -> Option<String>,
 ) -> TestReport {
-    let b = build_mode(
-        source,
-        read,
-        None,
-        project,
-        Build {
-            library: project.library,
-            target: project.target,
-            tests: Some(vec![]),
-            ..Default::default()
-        },
-    );
+    let b = compile_tests(project, source, read);
     let Some(program) = &b.program else {
         return TestReport {
             diagnostics: b.diagnostics,
@@ -167,4 +156,23 @@ fn execute(
         }
     }
     Err((cpu.pc, format!("Test exceeded {STEP_LIMIT} instructions")))
+}
+
+pub(super) fn compile_tests(
+    project: &Project,
+    source: &str,
+    read: impl FnMut(&str) -> Option<String>,
+) -> Build {
+    build_mode(
+        source,
+        read,
+        None,
+        project,
+        Build {
+            library: project.library,
+            target: project.target,
+            tests: Some(vec![]),
+            ..Default::default()
+        },
+    )
 }
