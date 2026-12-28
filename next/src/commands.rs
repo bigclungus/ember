@@ -75,6 +75,7 @@ pub enum Action {
     Docs,
     Split,
     CopyAssembly,
+    ToggleActivityBar,
     Explorer,
     Panel,
     Hardware,
@@ -115,6 +116,7 @@ impl Action {
             Split => "split-horizontal",
             CopyAssembly => "copy",
             Panel => "layout-panel",
+            ToggleActivityBar => "layout-activitybar-left",
             Explorer => "files",
             Share => "link",
             Hardware | Board => "circuit-board",
@@ -338,6 +340,7 @@ impl Ide {
                         ("Show documentation", Docs),
                         ("Peripheral SDK", Open("docs://sdk.ts".into())),
                         ("Color scheme", Ask(Prompt::Theme)),
+                        ("Toggle Left Activity Bar", ToggleActivityBar),
                         ("Toggle Explorer  ·  Ctrl B", Explorer),
                         ("Toggle output  ·  Ctrl J", Panel),
                     ] {
@@ -607,6 +610,17 @@ impl Ide {
             }
             Local(hash) => {
                 host("local", &hash);
+            }
+            ToggleActivityBar => {
+                self.activity_bar = !self.activity_bar;
+                host(
+                    "activity-bar",
+                    if self.activity_bar {
+                        "visible"
+                    } else {
+                        "hidden"
+                    },
+                );
             }
             Explorer => self.explorer = !self.explorer,
             Chat => self.set_chat(!self.chat_open, cx),

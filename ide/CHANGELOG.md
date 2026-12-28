@@ -1,5 +1,10 @@
 # Ember IDE changelog
 
+## 0.1.16
+
+- Hide or restore the left activity bar from the toolbar, View menu or command palette. Ember remembers the setting separately from Explorer.
+- Swipe the web toolbar on small screens to reach the extra debugger controls. The activity bar toggle stays at the top left.
+
 ## 0.1.15
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.3 at 9c1d098d9708.

@@ -43,7 +43,7 @@ The first launch and each new workspace start empty. Create a file with **Ctrl+N
 
 To try the example, press **F1**, select **Open Starter workspace**, choose **Devices**, and press **F5**. Expect the display to say “Hello, Ember!” and GPIO pin 0 to light. Open **Live ASM**, select a line in the factorial function and press F9. **Debug** loads the first instruction. F5 continues to the breakpoint. Inspect a call frame, expand locals, and click an address to follow it in Memory.
 
-Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the bottom panel and CPU inspector. On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
+Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the left activity bar, bottom panel and CPU inspector. **View → Toggle Left Activity Bar** also works. Ember remembers this choice separately from Explorer (Ctrl+B or Cmd+B). On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
 
 At the bottom of Explorer, expand **Outline** to jump to declarations in the active Ember file or labels in assembly. Expand **Dependencies** to browse library sources or open or create the project manifest. Both sections start collapsed.
 

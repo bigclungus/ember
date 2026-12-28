@@ -150,16 +150,26 @@ async function mobileToolbar() {
     await dispatch('touchEnd');
     await wait(600);
   }
+  const activityBar = () => inPage(() => localStorage.getItem('ember.ide.next.activityBar'));
+  await touch(22);
+  assert.equal(await activityBar(), 'hidden');
+  await send('Page.reload');
+  await result('check');
+  await wait(1200);
   await touch(75);
   assert.match((await result('run')).output, /Program halted/);
   await touch(230);
   const paused = await result('debug');
   assert.ok(paused.paused);
   await touch(360, 30);
+  // The toggle stays put while the buttons beside it scroll. Restoring the
+  // bar here also checks that the hidden preference survived the reload.
+  await touch(22);
+  assert.equal(await activityBar(), 'visible');
   await touch(195); // Step one instruction, originally offscreen.
   const step = await result('step');
   assert.ok(step.paused && step.instructions > paused.instructions);
-  await touch(30, 360);
+  await touch(49, 375);
   await touch(145);
   assert.match((await result('continue')).output, /Program halted/);
   console.log('Mobile toolbar swiped both ways and stepped the CPU');

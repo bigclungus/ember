@@ -98,6 +98,7 @@ pub enum Action {
     Split,
     CopyAssembly,
     Panel(Panel),
+    ToggleActivityBar,
     ToggleExplorer,
     ToggleInspector,
     Preferences,
@@ -159,6 +160,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Live devices", Panel(super::Panel::Devices)),
         ("Share workspace", Panel(super::Panel::Share)),
         ("Toggle chat", Chat),
+        ("Toggle Left Activity Bar", ToggleActivityBar),
         ("Toggle Explorer", ToggleExplorer),
         ("Toggle CPU inspector", ToggleInspector),
         ("Preferences · Color Scheme  ·  Ctrl ,", Preferences),
@@ -892,6 +894,10 @@ impl Ide {
                 self.modified(w, cx);
             }
             Action::Panel(p) => self.panel = if self.panel == p { Panel::Hidden } else { p },
+            Action::ToggleActivityBar => {
+                self.activity_bar = !self.activity_bar;
+                preferences::save_activity_bar(self.activity_bar)?;
+            }
             Action::ToggleExplorer => self.explorer = !self.explorer,
             Action::ToggleInspector if self.chat_open => {
                 self.close_chat(w, cx);

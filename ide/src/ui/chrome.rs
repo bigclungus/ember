@@ -68,6 +68,7 @@ impl Ide {
                     .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child("IDE")),
             )
             .child(div().h(px(19.)).w(px(1.)).mx(px(12.)).bg(rgb(EDGE)))
+            .child(self.activity_button(cx).size(px(28.)))
             .child(layout(
                 "layout-panel",
                 "Toggle bottom panel",

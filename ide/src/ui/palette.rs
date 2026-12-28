@@ -34,6 +34,7 @@ fn mark(action: &Action) -> Div {
         Panel(super::Panel::Share) => "organization",
         Panel(_) => "layout-panel",
         UpdateDeps | CheckUpdate => "cloud-download",
+        ToggleActivityBar => "layout-activitybar-left",
         ToggleExplorer => "files",
         ToggleInspector => "chip",
         Preferences => "settings-gear",

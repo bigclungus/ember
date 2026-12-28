@@ -251,6 +251,25 @@ fn content_size(w: &Window) -> (f32, f32) {
     )
 }
 impl Ide {
+    fn rail_width(&self) -> f32 {
+        if self.activity_bar { RAIL } else { 0. }
+    }
+
+    fn activity_button(&self, cx: &mut Cx) -> Stateful<Div> {
+        let (icon, help) = if self.activity_bar {
+            ("layout-activitybar-left", "Hide left activity bar")
+        } else {
+            ("layout-sidebar-left-off", "Show left activity bar")
+        };
+        shortcut(
+            "toggle-activity-bar",
+            icon,
+            help,
+            Action::ToggleActivityBar,
+            cx,
+        )
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn pane_widths(&self, w: &Window) -> (f32, f32) {
         let mut files = if self.explorer {
@@ -266,7 +285,7 @@ impl Ide {
         } else {
             (0., 0.)
         };
-        let budget = (content_size(w).0 - RAIL - 6. - 410.).max(0.);
+        let budget = (content_size(w).0 - self.rail_width() - 6. - 410.).max(0.);
         if files + right > budget {
             if self.explorer {
                 files = files.min((budget - right).max(182.));
@@ -278,7 +297,7 @@ impl Ide {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
         let (files, right) = self.pane_widths(w);
-        let mut width = content_size(w).0 - RAIL;
+        let mut width = content_size(w).0 - self.rail_width();
         if self.explorer {
             width -= files + 3.;
         }
@@ -972,7 +991,7 @@ impl Render for Ide {
                 match s.dragging {
                     Some(Divider::Files) => {
                         s.explorer_width =
-                            (x - RAIL).clamp(182., (width * 0.34).max(182.).min(450.))
+                            (x - s.rail_width()).clamp(182., (width * 0.34).max(182.).min(450.))
                     }
                     Some(Divider::Cpu) => {
                         s.cpu_width = (width - x).clamp(240., (width * 0.38).max(240.).min(480.))
@@ -1004,7 +1023,7 @@ impl Render for Ide {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.rail(cx))
+                    .when(self.activity_bar, |b| b.child(self.rail(cx)))
                     .when(self.explorer, |b| {
                         b.child(self.explorer(cx).w(px(explorer_width)))
                             .child(divider(Divider::Files, cx))
@@ -1073,6 +1092,41 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
                 cx.stop_propagation();
             }),
         )
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn activity_bar_reclaims_its_width_with_or_without_explorer(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let files = Files::from([("main.mbr".into(), "fn main() {}".into())]);
+        let mut p = Project::from_files("Layout", files);
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    cx.simulate_resize(size(px(1410.), px(900.)));
+    let tabs = cx.read(|cx| ide.read(cx).tab_scroll.clone());
+    for explorer in [true, false] {
+        let draw = |cx: &mut gpui::VisualTestContext, visible| {
+            let width = cx.update(|w, cx| {
+                let width = ide.update(cx, |s, _| {
+                    s.explorer = explorer;
+                    s.activity_bar = visible;
+                    s.center_width(w)
+                });
+                w.refresh();
+                w.draw(cx).clear(cx);
+                width
+            });
+            (width, tabs.bounds())
+        };
+        let (width, shown) = draw(cx, true);
+        let (expanded, hidden) = draw(cx, false);
+        assert_eq!(expanded, width + RAIL);
+        assert_eq!(hidden.left(), shown.left() - px(RAIL));
+        assert_eq!(hidden.right(), shown.right());
+        assert_eq!(draw(cx, true), (width, shown));
+    }
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

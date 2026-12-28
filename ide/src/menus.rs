@@ -17,6 +17,7 @@ gpui::actions!(
         QuickOpen,
         SearchAll,
         Palette,
+        ToggleActivityBar,
         ToggleListing,
         BuildProject,
         TestProject,
@@ -75,6 +76,7 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("View").items([
             M::action("Command Palette…", Palette),
+            M::action("Toggle Left Activity Bar", ToggleActivityBar),
             M::action("Live Assembly", ToggleListing),
         ]),
         Menu::new("Run").items([
@@ -104,6 +106,7 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         OpenFolder=>Action::Folder,RefreshFolder=>Action::RefreshFolder,
         ReloadFile=>Action::ReloadFile,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
+        ToggleActivityBar=>Action::ToggleActivityBar,
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,
         ShowPreferences=>Action::Preferences,CheckUpdates=>Action::CheckUpdate,ShowManual=>Action::Help,Quit=>Action::Quit,
     )

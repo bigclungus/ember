@@ -19,6 +19,7 @@ const engine = createBoardEngine(result => pending.push({result}), event => pend
 const loading = document.querySelector<HTMLElement>('#loading')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const version = new URL(import.meta.url).search;
+const activityBarKey = 'ember.ide.next.activityBar';
 const themeKey = 'ember.ide.next.theme';
 let references: Record<string, string> = {};
 let ready = false;
@@ -79,6 +80,9 @@ function host(command: string, data: string): string {
       case 'valid':return dock.valid(Number(data))?'yes':'no';
       case 'written':dock.result(JSON.parse(data));break;
       case 'references': return JSON.stringify(references);
+      case 'activity-bar':
+        if (data) localStorage.setItem(activityBarKey, data);
+        return localStorage.getItem(activityBarKey) ?? '';
       case 'theme':
         if (data) localStorage.setItem(themeKey, data);
         return localStorage.getItem(themeKey) ?? '';
@@ -158,7 +162,7 @@ function host(command: string, data: string): string {
       return '';
     }
     if (command === 'save') return saveFailure = 'Not saved. Download a ZIP to keep edits. ' + message(e);
-    if (command === 'theme') return '';
+    if (command === 'theme' || command === 'activity-bar') return '';
     return message(e);
   }
   return '';

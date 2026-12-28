@@ -88,6 +88,8 @@ impl Ide {
         }
     }
     fn available_files(&self, w: &Window) -> f32 {
+        // Keep the Explorer breakpoint stable. Hiding the rail should give the
+        // editor more space, never bring back a collapsed file tree.
         let budget = content_size(w).0 - self.right_space(w) - RAIL - 386.;
         if self.explorer && budget >= 182. {
             self.explorer_width.min(budget)
@@ -96,25 +98,29 @@ impl Ide {
         }
     }
     pub(crate) fn center_width(&self, w: &Window) -> f32 {
-        (content_size(w).0 - self.available_files(w) - self.right_space(w) - RAIL - 6.).max(0.)
+        (content_size(w).0 - self.available_files(w) - self.right_space(w) - self.rail_width() - 6.)
+            .max(0.)
     }
-    fn header(&self, w: &Window, cx: &mut Cx) -> Stateful<Div> {
+    fn header(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = content_size(w).0;
         let running = matches!(self.job, Some("run" | "continue"));
         let compact = width <= 640.;
         let touch_target = |b: Stateful<Div>| b.when(compact, |b| b.size(px(40.)).justify_center());
         let bar = row()
-            .id("header-scroll")
-            .overflow_x_scroll()
             .h(px(46.))
             .w_full()
             .flex_none()
             .bg(rgb(BAR))
-            .px_3()
-            .gap_2()
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .child(logo(26.));
+            .border_color(rgb(EDGE));
+        let strip = row()
+            .id("header-scroll")
+            .overflow_x_scroll()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .pr_3()
+            .gap_2();
         let navigation = row()
             .flex_none()
             .gap_2()
@@ -230,44 +236,53 @@ impl Ide {
             );
         // Keep playback in reach on phones, even when stepping adds more buttons.
         if compact {
-            return bar
-                .child(playback)
-                .child(tools)
-                .child(rule())
-                .child(navigation);
+            // Pin the restore button outside the swipe area, even while paused.
+            return bar.child(self.activity_button(cx).size(px(44.))).child(
+                strip
+                    .child(playback)
+                    .child(tools)
+                    .child(rule())
+                    .child(navigation),
+            );
         }
         bar.child(
-            div()
-                .flex_none()
-                .text_size(px(17.))
-                .font_weight(FontWeight::BOLD)
-                .child("Ember"),
+            strip
+                .pl_3()
+                .child(logo(26.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Ember"),
+                )
+                .child(rule())
+                .child(self.activity_button(cx))
+                .child(navigation)
+                .child(div().flex_1())
+                .when(width > 970., |b| {
+                    b.child(
+                        hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
+                            .h(px(28.))
+                            .w(px((width * 0.29).min(440.)))
+                            .gap_2()
+                            .px_2()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(0x353d51))
+                            .bg(rgb(BASE))
+                            .text_color(rgb(MUTED))
+                            .hover(|b| b.border_color(rgb(FAINT)))
+                            .child(glyph("search", 14., MUTED))
+                            .child(div().flex_1().child("Go to file"))
+                            .child(keycap("Ctrl P")),
+                    )
+                })
+                .child(div().flex_1())
+                .child(tools)
+                .child(rule())
+                .child(playback),
         )
-        .child(rule())
-        .child(navigation)
-        .child(div().flex_1())
-        .when(width > 970., |b| {
-            b.child(
-                hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
-                    .h(px(28.))
-                    .w(px((width * 0.29).min(440.)))
-                    .gap_2()
-                    .px_2()
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(0x353d51))
-                    .bg(rgb(BASE))
-                    .text_color(rgb(MUTED))
-                    .hover(|b| b.border_color(rgb(FAINT)))
-                    .child(glyph("search", 14., MUTED))
-                    .child(div().flex_1().child("Go to file"))
-                    .child(keycap("Ctrl P")),
-            )
-        })
-        .child(div().flex_1())
-        .child(tools)
-        .child(rule())
-        .child(playback)
     }
     fn rail(&self, cx: &mut Cx) -> Div {
         let mut rail = col()
@@ -509,7 +524,8 @@ impl Render for Ide {
                         s.cpu_width =
                             (content_size(w).0 - f32::from(e.position.x)).clamp(252., 480.);
                     } else if which == Divider::Files {
-                        s.explorer_width = (f32::from(e.position.x) - RAIL).clamp(182., 560.)
+                        s.explorer_width =
+                            (f32::from(e.position.x) - s.rail_width()).clamp(182., 560.)
                     } else {
                         s.panel_height =
                             (content_size(w).1 - f32::from(e.position.y) - 27.).clamp(95., 660.)
@@ -523,7 +539,7 @@ impl Render for Ide {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.rail(cx))
+                    .when(self.activity_bar, |b| b.child(self.rail(cx)))
                     .when(show, |b| {
                         b.child(self.explorer(cx).w(px(files)))
                             .child(divider(Divider::Files, cx))

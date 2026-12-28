@@ -1,4 +1,4 @@
-//! Editor colors are separate from project data, including shared workspaces.
+//! Editor colors and layout are separate from project data, including shared workspaces.
 #[cfg(not(target_family = "wasm"))]
 use super::*;
 #[cfg(not(target_family = "wasm"))]
@@ -276,18 +276,48 @@ pub fn apply(name: &str, cx: &mut App) {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn settings(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+#[cfg(not(target_family = "wasm"))]
+fn activity_bar_at(path: &Path) -> bool {
+    settings(path)
+        .get("activity_bar")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn activity_bar() -> bool {
+    config_path()
+        .map(|path| activity_bar_at(&path))
+        .unwrap_or(true)
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn save_activity_bar(visible: bool) -> Result<()> {
+    update(&config_path()?, "activity_bar", visible.into())
+}
+#[cfg(not(target_family = "wasm"))]
 fn read(path: &Path) -> Option<usize> {
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let value = settings(path);
     Some(index(value.get("color_scheme")?.as_str()?))
 }
 #[cfg(not(target_family = "wasm"))]
 fn write(path: &Path, selected: usize) -> Result<()> {
+    update(path, "color_scheme", SCHEMES[selected].name.into())
+}
+#[cfg(not(target_family = "wasm"))]
+fn update(path: &Path, key: &str, value: serde_json::Value) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("Missing preferences folder"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    let data = serde_json::json!({"color_scheme":SCHEMES[selected].name});
+    let mut data = settings(path);
+    data.insert(key.into(), value);
+    let data = serde_json::Value::Object(data);
     writeln!(file, "{data:#}")?;
     file.persist(path)?;
     Ok(())
@@ -531,6 +561,20 @@ mod tests {
             let style: gpui::HighlightStyle = syntax(color).unwrap().into();
             assert_eq!(style.color, Some(rgb(expected).into()));
         }
+    }
+    #[test]
+    fn activity_bar_and_colors_are_saved_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("editor.json");
+        write(&path, 1).unwrap();
+        assert!(activity_bar_at(&path));
+        update(&path, "activity_bar", false.into()).unwrap();
+        assert_eq!(read(&path), Some(1));
+        write(&path, 2).unwrap();
+        assert!(!activity_bar_at(&path));
+        update(&path, "activity_bar", true.into()).unwrap();
+        assert!(activity_bar_at(&path));
+        assert_eq!(read(&path), Some(2));
     }
     #[test]
     fn settings_survive_restarts_and_bad_input_falls_back() {

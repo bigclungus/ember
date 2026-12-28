@@ -109,6 +109,8 @@ icons!(
     "insert",
     "key",
     "layers",
+    "layout-activitybar-left",
+    "layout-sidebar-left-off",
     "layout-panel",
     "layout-sidebar-right",
     "link",
