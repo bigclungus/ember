@@ -159,11 +159,13 @@ Overlapping implementations can add different names. Ember rejects a repeated na
 
 ## Associated functions and cleanup
 
-The [Vec example](../examples/vec.ember) writes `ok` to RAM at addresses 4000 and 4001. Inside an `impl<T> Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>.last(self): T { self.elements[self.size - 1] }`.
+The [Vec example](../examples/vec.ember) writes `ok` to RAM at addresses 4000 and 4001. Inside an `impl<T> Vec<T>` block, `Self` refers to `Vec<T>`. Use a bare first parameter `self` for a receiver of type `*Self`. The compiler automatically dereferences the receiver for field access. The same function can be declared individually with `fn Vec<T>::last(self): T { self.elements[self.size - 1] }`.
+
+Use `::` to name an associated function through a type, including in standalone declarations and function values. Use `.` on a value for a field or a method with a `self` parameter.
 
 Call a constructor with `let v = Vec::new(storage[..]);`. The calls `v.first()` and `Vec::first(v)` pass the same address. The receiver is evaluated once and methods can mutate the original. If you already have a pointer, use it directly. Through a function pointer, supply an explicit pointer for `self`.
 
-Associated functions can introduce type parameters after their own name. In `impl<T> Cell<T>`, every method sees `T`. Each method can also declare its own `U`. For a standalone declaration, write `fn Cell<T>.map<U>(...)`.
+Associated functions can introduce type parameters after their own name. In `impl<T> Cell<T>`, every method sees `T`. Each method can also declare its own `U`. For a standalone declaration, write `fn Cell<T>::map<U>(...)`.
 
 ```ember
 struct Something {}
@@ -198,7 +200,7 @@ fn main() {
 }
 ```
 
-An `infix fn` takes `self` and exactly one other argument. The standalone spelling `infix fn Uint.plus(self, other: Uint)` works too. The calls `a plus b`, `a.plus(b)` and `Uint::plus(a, b)` all use the same method. Declaring `plus` leaves the `+` operator unchanged.
+An `infix fn` takes `self` and exactly one other argument. The standalone spelling `infix fn Uint::plus(self, other: Uint)` works too. The calls `a plus b`, `a.plus(b)` and `Uint::plus(a, b)` all use the same method. Declaring `plus` leaves the `+` operator unchanged.
 
 The method name must start on the same logical line as the end of the receiver. The argument can start on a later line. Infix calls group left to right, after shifts and arithmetic and before comparisons. For example, `a plus b plus c * d == e` means `a.plus(b).plus(c * d) == e`.
 

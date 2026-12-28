@@ -201,7 +201,7 @@ impl Something {
     fn doThing<T>(): Uint = sizeOf<T>()
     fn identity<U>(x: U): U = x
 }
-fn Something.standalone<T>(): Uint = Self::doThing<T>()
+fn Something::standalone<T>(): Uint = Self::doThing<T>()
 
 struct Vector<T> { item: T }
 impl<T> Vector<T> {
@@ -209,7 +209,7 @@ impl<T> Vector<T> {
     fn get(self): T = self.item
     fn new<U>(x: T, unused: U): Self = Self { item: x }
 }
-fn Vector<T>.pick<U>(self, other: U): U = other
+fn Vector<T>::pick<U>(self, other: U): U = other
 fn main() {
     let a = Something::doThing<Uint>()
     let b = Something::standalone<Byte>()
@@ -260,15 +260,15 @@ fn method_type_parameters_are_local_and_have_their_own_arity() {
             "expects 1 method type argument",
         ),
         (
-            "struct A<T>{x:T} fn A<T>.f<U>(self){} fn main(){let a=A{x:1}; a.f<Byte,Uint>()}",
+            "struct A<T>{x:T} fn A<T>::f<U>(self){} fn main(){let a=A{x:1}; a.f<Byte,Uint>()}",
             "expects 1 method type argument",
         ),
         (
-            "struct A<T>{x:T} fn A<T>.f(self){} fn main(){let a=A{x:1}; a.f<Byte>()}",
+            "struct A<T>{x:T} fn A<T>::f(self){} fn main(){let a=A{x:1}; a.f<Byte>()}",
             "not a generic method",
         ),
         (
-            "struct A<T>{x:T} fn A<T>.f<U>(self){} fn main(){let a=A{x:1}; a.f()}",
+            "struct A<T>{x:T} fn A<T>::f<U>(self){} fn main(){let a=A{x:1}; a.f()}",
             "A<T>::f<U>",
         ),
     ] {
@@ -507,7 +507,8 @@ fn cli_module_and_library_roots() {
     let out = check("lib.mbr");
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("mod.ember:2:1: The io declaration was removed")
+        String::from_utf8_lossy(&out.stderr)
+            .contains("mod.ember:2:1: The io declaration was removed")
     );
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1513,7 +1514,7 @@ fn change(p: *State): State {
 }
 enum State { Running, Waiting }
 enum Choice { Named { flag: Bool } }
-fn Choice.get(self): Bool = switch self { Choice::Named -> self.flag }"#,
+fn Choice::get(self): Bool = switch self { Choice::Named -> self.flag }"#,
         |_| None,
     );
     assert!(b.error.is_none(), "{:?}", b.diagnostics);
@@ -1688,4 +1689,54 @@ fn glob_discard_filters_only_the_named_source_and_binds_nothing() {
         |_| None,
     );
     assert!(b.error.unwrap().reason.contains("Unknown function apple"));
+}
+
+#[test]
+fn associated_paths_require_colons_and_value_calls_take_self() {
+    let declarations = r#"
+struct SomeType { value: Uint }
+impl SomeType {
+  fn banana() = 20
+  fn wr(self) { self.value = self.value + 1 }
+}
+"#;
+    for rejected in [
+        "fn main() { let x = SomeType.banana() }",
+        "fn main() { let f = SomeType.banana }",
+        "fn main() { let st = SomeType { value: 1 }; SomeType.wr(st) }",
+        "fn SomeType.extra() {} fn main() {}",
+        "fn Word.extra(self) {} fn main() {}",
+        "struct Holder<T> { x: T } fn Holder<T>.extra(self) {} fn main() {}",
+        "impl SomeType { fn extra() = Self.banana() } fn main() {}",
+    ] {
+        let b = compile(&format!("{declarations}\n{rejected}"), |_| None);
+        assert!(
+            b.diagnostics.iter().any(|d| d.reason.contains("::")),
+            "{rejected}: {:?}",
+            b.diagnostics
+        );
+    }
+    let b = compile(
+        &format!("{declarations}\nfn main() {{ let st = SomeType {{ value: 1 }}; st.banana() }}"),
+        |_| None,
+    );
+    assert!(b.error.unwrap().reason.contains("no self"));
+    let valid = r#"
+fn SomeType::read(self) = self.value
+fn Uint::double(self) = *self + *self
+fn main() {
+  let f: () -> Uint = SomeType::banana
+  let st = SomeType { value: f() + SomeType::banana() }
+  SomeType::wr(st)
+  st.wr()
+  let read: (*SomeType) -> Uint = SomeType::read
+  *(4000 as *Uint) = read(&st)
+  *(4004 as *Uint) = st.read().double()
+}
+"#;
+    let b = compile(&format!("{declarations}\n{valid}"), |_| None);
+    assert!(b.error.is_none(), "{:?}", b.diagnostics);
+    let cpu = execute(b.program.unwrap());
+    assert_eq!(cpu.memory.read(4000).unwrap(), 42);
+    assert_eq!(cpu.memory.read(4004).unwrap(), 84);
 }

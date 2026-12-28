@@ -484,6 +484,13 @@ impl Parser<'_> {
         });
         Ok(members)
     }
+    fn type_separator(&self) -> Result<()> {
+        if self.text() == "." {
+            return Err(self.at().err("Use :: after a type. A dot requires a value receiver"));
+        }
+        Ok(())
+    }
+
     fn implementation(&mut self, at: Span) -> Result<String> {
         let params = if self.params.is_empty() {
             self.parameters()?
@@ -761,7 +768,7 @@ impl Parser<'_> {
                 || self.records.contains(self.peek().path())
                 || primitive(self.text())
             {
-                // The single-method spelling fn Vec<T>.get declares T
+                // The single-method spelling fn Vec<T>::get declares T
                 // when it names a fresh parameter.
                 let mut j = self.i + 1;
                 if self.tokens.get(j).is_some_and(|t| t.text == "<") {
@@ -784,7 +791,8 @@ impl Parser<'_> {
                     }
                 }
                 let owner = self.implementation(at)?;
-                self.need(".")?;
+                self.type_separator()?;
+                self.need("::")?;
                 format!("{owner}::{}", self.name()?)
             } else {
                 self.global_name()?
@@ -1453,7 +1461,8 @@ impl Parser<'_> {
                 .filter(|_| owner.is("enum") && self.text() == "::")
                 .and_then(|t| self.variants.get(&format!("{base}::{}", t.text)))
                 .copied();
-            if self.text() == "." || self.text() == "::" && variant_form.is_none() {
+            self.type_separator()?;
+            if self.text() == "::" && variant_form.is_none() {
                 self.next();
                 let method = self.name()?;
                 let args = self.call_type_args()?;

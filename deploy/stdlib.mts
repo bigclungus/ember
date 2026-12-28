@@ -1,4 +1,4 @@
-import { symbolTokens, declarationStart } from '../web/language.js';
+import { symbolTokens, functionName, declarationStart } from '../web/language.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { StdFile, StdSymbol } from '../web/ide-stdlib.js';
 
@@ -65,7 +65,10 @@ export function declarations(path: string, source: string) {
     }
     const kind = t.text;
     if (!['fn', 'mod', 'struct', 'typealias', 'enum', 'static'].includes(kind)) continue;
-    const name = tokens[i + (tokens[i + 1]?.text === 'mut' ? 2 : 1)];
+    const startName = i + (tokens[i + 1]?.text === 'mut' ? 2 : 1);
+    const endName = kind === 'fn' ? functionName(tokens, startName) : startName;
+    const receiver = endName === startName ? [] : [tokens[startName].text];
+    const name = tokens[endName];
     if (name?.kind !== 'identifier') continue;
     if (kind === 'mod' && tokens[i + 2]?.text === '{') scope = name.text;
     const start = declarationStart(tokens, i);
@@ -74,7 +77,7 @@ export function declarations(path: string, source: string) {
       kind, name: name.text,
       detail: header.split(kind === 'typealias' ? /;/ : /[={;]/)[0].trim(),
       docs: t.docs ?? start.docs ?? '',
-      qualified: [...scopes, name.text].join('::'),
+      qualified: [...scopes, ...receiver, name.text].join('::'),
       line: name.line, col: name.col, aliases: [],
     });
   }

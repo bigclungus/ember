@@ -6,7 +6,7 @@ impl<T> Vec<T> {
   fn first(self): T { self.elements[0] }
   fn clear(self) { self.size = 0; }
 }
-fn Vec<T>.last(self): T { self.elements[self.size - 1] }
+fn Vec<T>::last(self): T { self.elements[self.size - 1] }
 
 fn main() {
   let storage = [0 as Byte; 2];

@@ -192,7 +192,7 @@ fn signature(ts: &[Token], i: usize, scope: &mut Scope, owner: &str) {
     }
     let name = at(ts, j);
     j = generics(scope, ts, j + 1);
-    if at(ts, j) == "." {
+    if at(ts, j) == "::" {
         scope.owner = name.into();
         j = generics(scope, ts, j + 2);
     }
@@ -909,6 +909,10 @@ mod tests {
         assert_eq!(
             labels("enum Opt<T> { none, some(T) }\nfn f() { Opt::s| }"),
             ["some"]
+        );
+        assert_eq!(
+            labels("struct Box<T> { value: T } fn Box<T>::read(self): T { self.v| }"),
+            ["value"]
         );
         assert!(labels("fn main() { unknown.f| }").is_empty());
     }

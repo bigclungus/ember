@@ -85,3 +85,19 @@ export function declarationStart(tokens: Token[], i: number) {
   }
   return tokens[i];
 }
+
+// Both symbol indexes need the final identifier in fn Vec<T>::pick<U>.
+export function functionName(tokens: Token[], start: number) {
+  let i = start + 1;
+  if (tokens[i]?.text === '<') {
+    let depth = 0;
+    do {
+      const t = tokens[i++].text;
+      if (t === '<') depth++;
+      else if (t === '>') depth--;
+      else if (t === '>>') depth -= 2;
+      else if (['{', ';', '=', 'fn'].includes(t)) return start;
+    } while (depth > 0 && i < tokens.length);
+  }
+  return tokens[i]?.text === '::' ? i + 1 : start;
+}

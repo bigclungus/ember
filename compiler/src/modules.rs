@@ -508,7 +508,7 @@ impl Modules {
                     }
                     "struct" | "enum" | "typealias" | "fn" | "static" => {
                         if let Some(name) = ts.get(i + 1).filter(|t| t.kind == "identifier") {
-                            // fn Type<T>.method belongs to Type, not this module.
+                            // fn Type<T>::method belongs to Type, not this module.
                             let mut j = i + 2;
                             if t.text == "fn" && ts.get(j).is_some_and(|t| t.text == "<") {
                                 while j < ts.len() && ts[j].text != ">" && ts[j].text != "(" {

@@ -1299,7 +1299,7 @@ impl<T> Vec<T> {
   }
 }
 
-fn Vec<T>.last(self): T { self.elements[self.size - 1] }
+fn Vec<T>::last(self): T { self.elements[self.size - 1] }
 
 fn main() {
   let v = Vec<Byte>::new(heap()[..2]);
@@ -1334,7 +1334,7 @@ test('explicit cleanup can release the old slice before replacing it',()=>{
     }
     fn free(s:&Byte){if s.ptr==heap().ptr {taken=false;}}
     struct Buffer { data: &Byte }
-    fn Buffer.grow(self, more: &Byte) {
+    fn Buffer::grow(self, more: &Byte) {
       let next = alloc(self.data.size + more.size);
       let i = 0;
       while i < self.data.size { next[i] = self.data[i]; i = i + 1; }
@@ -1396,7 +1396,7 @@ test('type aliases and concrete implementations share constructors, methods and 
       fn get(self):T = self.x;
     }
     impl String { fn code(self):Uint = self.get() as Uint; }
-    fn String.read(self) = self.code();
+    fn String::read(self) = self.code();
     fn main(){
       let s:String=String::new('*');
       let t:Vector<Char>=Vector<Char>::new('*');
@@ -1529,7 +1529,7 @@ test('qualified and dot calls have the same receiver address, code and effects',
       fn new(x:T):Self{Self{value:x,count:0}}
       fn first(self):T {self.value}
     }
-    fn Vec<T>.update(self, n:T, i:Uint, j:Uint){self.value=n; self.count=i+j;}
+    fn Vec<T>::update(self, n:T, i:Uint, j:Uint){self.value=n; self.count=i+j;}
     fn main(){
       let v=Vec<Uint>::new(1);
       v.update(23,10,32);
@@ -1544,7 +1544,7 @@ test('qualified and dot calls have the same receiver address, code and effects',
   assert.equal(cpu.memory_read(4000),23);
   assert.equal(cpu.memory_read(4004),42);
   assert.match(compile(common.replace('v.first()', 'Vec<Int>::first(v)')).error!.message,/Expected/);
-  assert.ok(compile('struct S fn S.other(x:*S){} fn main(){ let s=S; S::other(s); }').error);
+  assert.ok(compile('struct S fn S::other(x:*S){} fn main(){ let s=S; S::other(s); }').error);
 });
 
 test('pointer receivers and Self keep their declared type in nested method calls',()=>{
@@ -1683,7 +1683,7 @@ test('same-line recursion steps out exactly one frame',()=>{
 
 test('five equivalent method lambda forms, mutation through a pointer and ordinary loop conditions', () => {
   const b = load(`struct String { chars: &Char }
-fn String.foreach(self, action: (*Char) -> ()) {
+fn String::foreach(self, action: (*Char) -> ()) {
   let idx = 0;
   while idx < self.chars.size {
     action(self.chars.ptr + idx);
@@ -1870,7 +1870,7 @@ test('method type arguments work on concrete types, qualified aliases and standa
       impl<T> Cell<T> {
         fn map<U>(self, f:(T)->U): Cell<U> = Cell<U>{ value:f(self.value) }
       }
-      fn Cell<T>.useOther<U>(self, v:U):U = v
+      fn Cell<T>::useOther<U>(self, v:U):U = v
     }
     use data::{Something,NumberCell,Cell};
     fn main(){
@@ -2058,7 +2058,7 @@ test('expression bodies support generics, associated functions, conditional expr
         fn new(n:T):Self = Self{n};
         fn get(self):T = self.n;
       }
-      fn Box<T>.value(self):T = self.get();
+      fn Box<T>::value(self):T = self.get();
       fn id<T>(x:T):T = x;
       fn twice(n:Uint):Uint =
         if n == 0 { 0 } else { let b = Box<Uint>::new(id(n)); b.value() * 2 };`]
@@ -2285,7 +2285,7 @@ test('leading :: anchors imports, values and types to the application root',()=>
     fn rootValue():Uint {40}
     mod data {
       struct Box<T> { x:T }
-      fn Box<T>.new(x:T):Self {Self{x}}
+      fn Box<T>::new(x:T):Self {Self{x}}
       fn one():Uint {1}
       enum Choice { yes, no }
     }
@@ -2339,7 +2339,7 @@ test('a library resolves :: against its own root even with a conflicting applica
 
 test('infix methods chain left, below shifts and above comparisons', () => {
   load(`impl Uint { infix fn minus(self, rhs: Uint) = *self - rhs; }
-    infix fn Uint.plus(self, rhs: Uint) = *self + rhs;
+    infix fn Uint::plus(self, rhs: Uint) = *self + rhs;
     fn main() {
       if 50 minus 2 * 3 minus
           1 << 1 == 42 {
@@ -2364,17 +2364,17 @@ test('infix methods specialize and start on the last line of the receiver', () =
     }`);
   run();
   assert.equal(cpu.memory_read(4000),42);
-  assert.match(compile('infix fn Uint.plus(self,x:Uint)=*self+x; fn main(){let a=1\nplus 2;}').error!.reason,/Expected ;/);
+  assert.match(compile('infix fn Uint::plus(self,x:Uint)=*self+x; fn main(){let a=1\nplus 2;}').error!.reason,/Expected ;/);
 });
 
 test('infix notation requires an opted in receiver method with one other argument', () => {
   for (const decl of [
     'infix fn add(x:Uint,y:Uint)=x+y;',
     'impl Uint { infix fn add(a:Uint, b:Uint)=a+b; }',
-    'infix fn Uint.add(self)=*self;',
+    'infix fn Uint::add(self)=*self;',
     'impl Uint { infix fn add(self,a:Uint,b:Uint)=a+b; }'
   ]) assert.match(compile(decl+' fn main(){}').error!.reason,/infix.*self.*one/);
-  assert.match(compile('fn Uint.add(self,x:Uint)=*self+x; fn main(){let a=1 add 2;}').error!.reason,/not declared infix/);
+  assert.match(compile('fn Uint::add(self,x:Uint)=*self+x; fn main(){let a=1 add 2;}').error!.reason,/not declared infix/);
   assert.match(compile('struct A { f:(Uint)->Uint } fn main(){let a=A{f:{it}}; let b=a f 1;}').error!.reason,/No infix method/);
 });
 

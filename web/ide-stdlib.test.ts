@@ -67,3 +67,14 @@ test('stdlib docs cross ordinary comments, annotations and modifiers', () => {
   ]);
   assert.equal(items[0].detail, 'inline fn banana()');
 });
+
+test('standalone methods index the function name under its receiver', () => {
+  const items = declarations('mem.mbr', [
+    'fn Word::bytes(self): &4 Byte { loop {} }',
+    'fn Vec<T>::pick<U>(self, item: U) = item',
+  ].join('\n'));
+  assert.deepEqual(items.map(s => [s.qualified, s.col]), [
+    ['std::mem::Word::bytes', 10],
+    ['std::mem::Vec::pick', 12],
+  ]);
+});

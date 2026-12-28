@@ -196,3 +196,9 @@ test('static and asm help only appears on Ember keywords', () => {
   assert.match(asm, /`self` pointer in A/);
   assert.equal(keywordHelp(doc, {lineNumber: 3, column: 4}), undefined);
 });
+
+test('standalone associated functions have a type-qualified outline entry', () => {
+  const src = 'fn Vec<T>::get(self): T = self.items[0]';
+  const fn = symbols(model('methods', src))[0];
+  assert.deepEqual([fn.qualified, fn.col], ['Vec::get', 12]);
+});

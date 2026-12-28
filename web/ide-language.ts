@@ -1,4 +1,4 @@
-import { symbolTokens, declarationStart, type Span, type Tree } from './language.js';
+import { symbolTokens, functionName, declarationStart, type Span, type Tree } from './language.js';
 import { ENTRY, sourceSpan, type Build } from './compiler.js';
 
 type Position = { lineNumber: number; column: number };
@@ -86,12 +86,9 @@ export function symbols(model: Model): SymbolInfo[] {
       }
       let owner: string | undefined;
       if (kind === 'fn') {
-        let k = j + 1;
-        if (ts[k]?.text === '<') while (k < ts.length && !['(', '{', ';', '.'].includes(ts[k].text)) k++;
-        if (ts[k]?.text === '.') {
-          owner = ts[j].text;
-          j = k + 1;
-        }
+        const method = functionName(ts, j);
+        if (method !== j) owner = ts[j].text;
+        j = method;
       }
       const name = ts[j];
       if (name?.kind !== 'identifier') continue;

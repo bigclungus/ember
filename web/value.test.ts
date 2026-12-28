@@ -9,7 +9,7 @@ test('inspect a constructor from a dependency, including its pointer and slice l
   const lib = 'https://github.com/owner/lib.git';
   const main = '@!repo(dep, '+lib+')\n@!include(dep/std/string)\nfn main(){loop {}}';
   const files = new Map([[lib+'#/std/string', `struct String { chars:&Char, ptr:*Char, len:Uint }
-    fn String.new(s:&Char): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
+    fn String::new(s:&Char): Self { Self { chars:s, ptr:s.ptr, len:s.size } }`]]);
   const v = evaluate(main,files,'String::new("abcd")');
   const fields = describe(v,v.type,v.address).shape!.fields;
   assert.equal(v.type.bytes,16);

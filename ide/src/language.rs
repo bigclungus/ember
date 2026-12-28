@@ -120,19 +120,12 @@ impl Index {
                     }
                 }
                 let mut receiver = None;
-                // The declared name in `fn Vec<T>.last(self)` is "last".
+                // The declared name in `fn Vec<T>::last(self)` is "last".
                 if t.text == "fn"
                     && let Some(candidate) = ts.get(j)
                 {
-                    let mut k = j + 1;
-                    if ts.get(k).is_some_and(|x| x.text == "<") {
-                        while ts.get(k).is_some_and(|x| {
-                            !matches!(x.text.as_str(), "." | "(" | "{" | ";" | "=" | "fn")
-                        }) {
-                            k += 1;
-                        }
-                    }
-                    if ts.get(k).is_some_and(|x| x.text == ".") {
+                    let k = completion::after_arguments(&ts, j + 1);
+                    if ts.get(k).is_some_and(|x| x.text == "::") {
                         receiver = Some(&candidate.text);
                         j = k + 1;
                     }
@@ -458,7 +451,7 @@ mod tests {
         let mut index = Index::default();
         index.add(
             "a.mbr",
-            "struct Vec<T> {}\nfn Vec<T>.last(self) { let x = 42 }\nstatic value = 0\nfn broken(",
+            "struct Vec<T> {}\nfn Vec<T>::last(self) { let x = 42 }\nstatic value = 0\nfn broken(",
         );
         index.add("b.asm", "  start:\n    mov a, 5\n next:");
         let rows = index
@@ -469,7 +462,7 @@ mod tests {
             rows,
             [
                 ("Vec", 1, 8),
-                ("last", 2, 11),
+                ("last", 2, 12),
                 ("value", 3, 8),
                 ("broken", 4, 4)
             ]
