@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.22
+
+- Updates the embedded Ember compiler to the sources for emberc 0.1.7 at 38b9d44f245b.
+
 ## 0.1.21
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.6 at 191b4a08bcb0.
