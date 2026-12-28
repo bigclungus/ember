@@ -144,6 +144,8 @@ async function mobileToolbar() {
         await dispatch('touchMove', from + (to - from) * i / 10);
         await wait(35);
       }
+      // Settle before lifting. GPUI treats a tap during a fling as a request to stop it.
+      await wait(100);
     }
     await dispatch('touchEnd');
     await wait(600);
