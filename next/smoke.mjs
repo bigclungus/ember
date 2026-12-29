@@ -513,7 +513,10 @@ try {
   await click(969,684); // Switch back to Ask after an Agent turn.
   await wait(300);
   await click(993,635);
+  // Wait for GPUI to route the hidden textarea to the composer after Stop.
+  await wait(250);
   await send('Input.insertText',{text:'Explain this.'});
+  await until(() => document.querySelector('body > textarea')?.value === 'Explain this.');
   await wait(400);
   await click(1265,683);
   await until(() => window.requests.length === 9);
