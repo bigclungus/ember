@@ -207,6 +207,27 @@ impl Cpu {
         Ok(Some(IrqEntry { retired_wfi }))
     }
 
+    // The boot reservation sizes the image and heap. A task may use any RAM stack.
+    fn check_stack(&self, push: bool, bytes: Word) -> Result<(), InstructionExecutionError> {
+        use InstructionExecutionError::*;
+        if !self.stack_enabled() {
+            return Err(StackDisabled);
+        }
+        if self.sp & 3 != 0 || self.sp > self.memory.top() {
+            return Err(InvalidStackPointer(self.sp));
+        }
+        if push {
+            let start = self.sp.checked_sub(bytes).ok_or(StackOverflow)?;
+            // Check both words of an interrupt frame before any device can see a write.
+            for at in (start..self.sp).step_by(4) {
+                self.memory.aligned_ram(at).map_err(MemoryAccess)?;
+            }
+        } else if self.memory.top() - self.sp < bytes {
+            return Err(StackUnderflow);
+        }
+        Ok(())
+    }
+
     fn vector_interrupt(&self, n: u8, resume: Word, source: Word, image_end: Word) -> Result<Self, InstructionExecutionError> {
         let invalid = |_| InstructionExecutionError::InvalidVector(n);
         let target = self.memory.read(4 + Word::from(n) * 4).map_err(invalid)?;
@@ -215,9 +236,7 @@ impl Cpu {
         }
         self.memory.read(target).map_err(invalid)?;
         if self.in_interrupt() { return Err(InstructionExecutionError::NestedInterrupt); }
-        if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
-        if self.sp & 3 != 0 || !(self.memory.stack_bottom()..=self.memory.top()).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
-        if self.sp < self.memory.stack_bottom() + 8 { return Err(InstructionExecutionError::StackOverflow); }
+        self.check_stack(true, 8)?;
         let mut next = self.clone();
         next.memory.write(next.sp - 4, resume).map_err(InstructionExecutionError::MemoryAccess)?;
         next.memory.write(next.sp - 8, self.s).map_err(InstructionExecutionError::MemoryAccess)?;

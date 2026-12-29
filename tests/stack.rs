@@ -41,18 +41,13 @@ fn stack_boundaries() {
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::StackDisabled));
     let mut c = stack();
     assert_eq!(Pop { reg: Register::A }.execute(&c), Err(InstructionExecutionError::StackUnderflow));
-    for _ in 0..(STACK_TOP-STACK_BOTTOM)/4 {
-        c = Push { reg: Register::SP }.execute(&c).unwrap();
-    }
-    assert_eq!(c.sp, STACK_BOTTOM);
-    let before = c.clone();
+    c.sp = 4;
+    let c = Push { reg: Register::SP }.execute(&c).unwrap();
+    assert_eq!((c.sp, c.memory.read(0)), (0, Ok(4)));
     assert_eq!(Push { reg: Register::A }.execute(&c), Err(InstructionExecutionError::StackOverflow));
     assert_eq!(Call { target: 0 }.execute(&c), Err(InstructionExecutionError::StackOverflow));
-    assert_eq!(c, before);
-    for _ in 0..(STACK_TOP-STACK_BOTTOM)/4 {
-        c = Pop { reg: Register::A }.execute(&c).unwrap();
-    }
-    assert_eq!(c.sp, STACK_TOP);
+    let mut c = Pop { reg: Register::B }.execute(&c).unwrap();
+    assert_eq!((c.sp, c.b), (4, 4));
     c.sp = STACK_TOP + 1;
     assert_eq!(Ret.execute(&c), Err(InstructionExecutionError::InvalidStackPointer(STACK_TOP + 1)));
     let mut c = Cpu::default();
@@ -163,5 +158,32 @@ fn extended_registers_encoding_and_pc_semantics() {
     );
     for word in [3 | (9 << 8), 3 | (10 << 12), 16 | (1 << 8), 18 | (10 << 8), 21 | (1 << 8)] {
         assert!(EncodedInstruction::decode(word).is_err());
+    }
+}
+
+#[test]
+fn stack_can_cross_the_boot_reservation_and_move_into_heap_ram() {
+    let mut c = Cpu::configured(256, 32).unwrap();
+    assert!(c.enable_stack());
+    assert_eq!(c.sp, 256);
+    while c.sp > c.memory.stack_bottom() {
+        c = Push { reg: Register::SP }.execute(&c).unwrap();
+    }
+    assert_eq!(c.sp, 224);
+    c.a = 42;
+    let mut c = Push { reg: Register::A }.execute(&c).unwrap();
+    assert_eq!(c.memory.read(220), Ok(42));
+    c.sp = 128;
+    let resume = c.pc + 4;
+    let c = Call { target: 16 }.execute(&c).unwrap();
+    assert_eq!((c.sp, c.memory.read(124)), (124, Ok(resume)));
+    let mut c = Ret.execute(&c).unwrap();
+    assert_eq!((c.sp, c.pc), (128, resume));
+    c.sp = 220;
+    let mut c = Pop { reg: Register::B }.execute(&c).unwrap();
+    assert_eq!((c.b, c.sp), (42, 224));
+    while c.sp < 256 {
+        c = Pop { reg: Register::B }.execute(&c).unwrap();
+        assert_eq!(c.b, c.sp);
     }
 }

@@ -265,14 +265,7 @@ impl Ide {
             .ok_or_else(|| anyhow!("Enter a valid address or label"))?;
         let stack = self.panel == Panel::Stack;
         if stack {
-            let bottom = self
-                .stack_bottom(frame)
-                .ok_or_else(|| anyhow!("Stack disabled"))?;
-            ensure!(
-                at >= bottom,
-                "Choose a stack address from 0x{bottom:05X} to 0x{:05X}",
-                frame.top() - 1
-            );
+            self.stack_bottom(frame).ok_or_else(|| anyhow!("Stack disabled"))?;
         } else {
             self.panel = Panel::Memory;
         }
@@ -719,7 +712,7 @@ impl Ide {
             return col().child(note("Pause to inspect memory."));
         }
         let stack = self.panel == Panel::Stack;
-        let lower = if stack {
+        let boot_bottom = if stack {
             let Some(bottom) = self.stack_bottom(f) else {
                 return col().child(report("info", MUTED, "Stack disabled by @conf:noStack."));
             };
@@ -742,11 +735,11 @@ impl Ide {
         } else {
             self.memory
         };
-        let base = cursor.clamp(lower, top - unit) & !(unit - 1);
+        let base = cursor.min(top - unit) & !(unit - 1);
         let previous = if stack && follow && f.sp == top {
-            top.saturating_sub(page).max(lower)
+            top.saturating_sub(page).max(boot_bottom)
         } else {
-            base.saturating_sub(page).max(lower)
+            base.saturating_sub(page)
         };
         let next = if base + page < top { base + page } else { base };
         #[cfg(target_family = "wasm")]
@@ -858,13 +851,15 @@ impl Ide {
             controls.child(units).child(format)
         };
         if stack {
-            let invalid = f.sp < lower || f.sp > top || f.sp % 4 != 0;
+            let invalid = f.sp > top || f.sp % 4 != 0;
             let label = if invalid {
                 format!("Invalid SP 0x{:05X}", f.sp)
+            } else if f.sp < boot_bottom {
+                format!("SP 0x{:05X} · outside boot stack", f.sp)
             } else if f.sp == top {
                 "Empty stack".into()
             } else {
-                format!("{} / {} words", (top - f.sp) / 4, (top - lower) / 4)
+                format!("{} / {} words", (top - f.sp) / 4, (top - boot_bottom) / 4)
             };
             controls = controls.child(
                 div()

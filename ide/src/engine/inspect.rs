@@ -135,7 +135,7 @@ impl Frame {
                 self.stack.push(call);
                 break;
             }
-            if fp < self.cpu.memory.stack_bottom() || fp > self.top() - 8 || fp % 4 != 0 {
+            if fp < self.sp || fp > self.top() - 8 || fp % 4 != 0 {
                 break;
             }
             let mut visible = indexmap::IndexMap::new();

@@ -279,3 +279,29 @@ test('library checks and builds show test compilation errors without running tes
   assert.ok(build.ok, build.output);
   assert.equal((await send('test', 'pkg/lib.mbr', files)).ok, false);
 });
+
+test('stack relocation lets int and iret switch between two stacks below the boot reservation', async () => {
+  const source = `@conf:memory 1024, 128
+jmp start
+@asm:data handler
+start:
+  mov sp, 576
+  int 0
+  halt
+handler:
+  mov b, sp
+  mov sp, 696
+  mov c, resumed
+  mov [sp + 4], c
+  mov c, 0
+  mov [sp], c
+  iret
+resumed:
+  mov d, 42
+  halt`;
+  const run = await send('run', 'main.asm', {'main.asm': source});
+  assert.ok(run.ok, run.output);
+  assert.equal(run.registers?.b, 568);
+  assert.equal(run.registers?.d, 42);
+  assert.equal(run.registers?.sp, 704);
+});

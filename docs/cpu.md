@@ -15,6 +15,10 @@ The default machine has 1 MiB of memory and a 64 KiB stack. Change the emulator 
 
 Specify bytes, KiB or MiB. Sizes must be multiples of four. The stack needs at least eight bytes and must leave room for code. Direct addresses use 20 bits, so 1 MiB is the maximum. For a smaller target use `emberc --target-memory 128KiB --target-stack 4KiB --check main.mbr`. These limits also supply the defaults when directives are absent. The compiler checks the static image and individual frames. Recursion and heap exhaustion still depend on execution. Use the same layout when loading a raw binary. JSON and generated assembly preserve the configuration.
 
+The configured stack size reserves space at the top of RAM when laying out the image, devices and heap. At runtime, a scheduler can save SP and load a new SP with MOV. For an empty stack, use the aligned address just past the allocated buffer. Inside an interrupt handler, point SP at the saved S word with the resume PC at SP + 4 before executing IRET.
+
+The CPU checks that stack accesses touch aligned RAM. It has no per-task bounds. A push past the start of a stack can silently overwrite adjacent RAM. Switching SP leaves the heap layout unchanged, so keep each task's stack buffer allocated while it is in use.
+
 One flat address space holds code, data, I/O and stack. All addresses and offsets count bytes. A word occupies four consecutive bytes, least significant byte first. A word access or instruction fetch must start at a multiple of four. Board registers accept word transfers only.
 
 ```ember

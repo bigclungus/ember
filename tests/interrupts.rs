@@ -49,7 +49,7 @@ fn interrupt_priority_saves_restores_and_blocks_nested_entry() {
 fn failed_entry_or_return_is_atomic() {
     let mut c = cpu(); c.s |= INTERRUPT_FLAG;
     c.memory.board.as_mut().unwrap().external_irq = Some(0);
-    c.sp = STACK_BOTTOM + 4;
+    c.sp = 4;
     let before = c.clone();
     assert_eq!(c.service_interrupt(), Err(E::StackOverflow));
     assert_eq!(c, before);
@@ -100,7 +100,7 @@ fn software_interrupts_are_synchronous_and_atomic() {
     let next = I::InterruptReturn.execute(&handler).unwrap();
     assert_eq!(next.cause, 0);
     assert_eq!((next.pc, next.s, next.sp, next.a), (2052, 0x81, STACK_TOP, 42));
-    c.sp = STACK_BOTTOM + 4;
+    c.sp = 4;
     assert_eq!(trap.execute(&c), Err(E::StackOverflow));
     assert_eq!(I::SoftwareInterrupt(0).execute(&c), Err(E::InvalidVector(0)));
     let mut bare = Cpu::default();
@@ -169,4 +169,28 @@ fn wfi_cannot_block_a_masked_or_nested_context() {
     c.memory.board.as_mut().unwrap().external_irq = None;
     c = I::EnableInterrupts.execute(&c).unwrap();
     assert_eq!(I::WaitForInterrupt.execute(&c), I::Nop.execute(&c));
+}
+
+#[test]
+fn irq_can_enter_on_one_heap_stack_and_resume_another() {
+    let mut c = cpu();
+    c.sp = 512;
+    c.pc = 40;
+    c.s |= INTERRUPT_FLAG;
+    c.memory.board.as_mut().unwrap().external_irq = Some(0);
+    assert!(c.service_interrupt().unwrap());
+    assert_eq!((c.sp, c.memory.read(504), c.memory.read(508)), (504, Ok(0x81 | INTERRUPT_FLAG), Ok(40)));
+    c.sp = 760;
+    c.memory.write(760, 0).unwrap();
+    c.memory.write(764, 64).unwrap();
+    let next = I::InterruptReturn.execute(&c).unwrap();
+    assert_eq!((next.sp, next.s, next.pc, next.cause), (768, 0, 64, 0));
+}
+
+#[test]
+fn stack_writes_cannot_target_device_registers() {
+    let mut c = cpu();
+    c.sp = 0xe000c;
+    assert!(matches!(I::SoftwareInterrupt(0).execute(&c), Err(E::MemoryAccess(_))));
+    assert!(matches!(ember_cpu::Push {reg: ember_cpu::Register::A}.execute(&c), Err(E::MemoryAccess(_))));
 }

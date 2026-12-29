@@ -1,7 +1,7 @@
 import type { Binding, FunctionInfo } from './analysis.js';
 import { location, stopReason, type Build } from './compiler.js';
 import { displayWord, type Ty } from './types.js';
-import { MEMORY_BYTES, STACK_BOTTOM, type Cpu } from './cpu.js';
+import { MEMORY_BYTES, type Cpu } from './cpu.js';
 import type { Program } from './assembler.js';
 import {board,checkLayout} from './board.js';
 export function loadImage(cpu: Cpu, assembled: Program, build?: Build, boardConfig = board) {
@@ -128,7 +128,7 @@ export function sourceFrames(cpu: Cpu, build: Build, limit = 128) {
   const frames: SourceFrame[] = [];
   const functions = [...(build.analysis?.functions.values() ?? [])];
   const top = build.program?.memoryBytes ?? MEMORY_BYTES;
-  const bottom = top - (build.program?.stackBytes ?? MEMORY_BYTES - STACK_BOTTOM);
+  const bottom = cpu.register_sp() >>> 0;
   let pc = cpu.pc() >>> 0;
   let fp = cpu.register_f() >>> 0;
   while (frames.length < limit) {

@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "ember-compiler"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.21.7",
  "ember-asm",

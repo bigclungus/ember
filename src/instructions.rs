@@ -282,29 +282,13 @@ impl Instruction for Jump {
     }
 }
 
-fn check_stack(cpu: &Cpu, push: bool) -> Result<(), InstructionExecutionError> {
-    if !cpu.stack_enabled() {
-        return Err(InstructionExecutionError::StackDisabled);
-    }
-    if cpu.sp & 3 != 0 || !(cpu.memory.stack_bottom()..=cpu.memory.top()).contains(&cpu.sp) {
-        return Err(InstructionExecutionError::InvalidStackPointer(cpu.sp));
-    }
-    if push && cpu.sp == cpu.memory.stack_bottom() {
-        return Err(InstructionExecutionError::StackOverflow);
-    }
-    if !push && cpu.sp == cpu.memory.top() {
-        return Err(InstructionExecutionError::StackUnderflow);
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Push {
     pub reg: Register,
 }
 impl Instruction for Push {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        check_stack(cpu, true)?;
+        cpu.check_stack(true, 4)?;
         let value = self.reg.read(cpu);
         let mut next = cpu.clone();
         next.sp -= 4;
@@ -321,7 +305,7 @@ pub struct Pop {
 impl Instruction for Pop {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         self.reg.check_writable()?;
-        check_stack(cpu, false)?;
+        cpu.check_stack(false, 4)?;
         let mut next = cpu.clone();
         let value = next.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
         next.sp += 4;
@@ -337,7 +321,7 @@ pub struct Call {
 }
 impl Instruction for Call {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        check_stack(cpu, true)?;
+        cpu.check_stack(true, 4)?;
         aligned(self.target)?;
         if self.target >= cpu.memory.top() {
             return Err(InstructionExecutionError::MemoryAccess(crate::MemoryAccessError {
@@ -356,7 +340,7 @@ impl Instruction for Call {
 pub struct Ret;
 impl Instruction for Ret {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        check_stack(cpu, false)?;
+        cpu.check_stack(false, 4)?;
         let mut next = cpu.clone();
         let target = next.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
         if target & 3 != 0 || target >= cpu.memory.top() {
@@ -626,10 +610,7 @@ impl Instruction for EncodedInstruction {
                 if !cpu.in_interrupt() {
                     return Err(InstructionExecutionError::NotInInterrupt);
                 }
-                check_stack(cpu, false)?;
-                if cpu.sp > cpu.memory.top() - 8 {
-                    return Err(InstructionExecutionError::StackUnderflow);
-                }
+                cpu.check_stack(false, 8)?;
                 let flags = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
                 let target = cpu.memory.read(cpu.sp + 4).map_err(InstructionExecutionError::MemoryAccess)?;
                 if target & 3 != 0 || target >= cpu.memory.top() {

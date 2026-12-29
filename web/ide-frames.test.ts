@@ -87,3 +87,22 @@ test('assembly entry does not interpret the caller frame as its own locals', () 
   assert.equal(frames[0].raw,true);
   assert.deepEqual(visibleBindings(frames[0]),[]);
 });
+
+test('the debugger follows Ember frames on a relocated stack', () => {
+  const {cpu, build} = pause(`asm fn launch() {
+    mov sp, 4096
+    mov f, 0
+    call worker
+    halt
+  }
+  fn worker() {
+    let x = 42
+    let y = x + 1
+  }
+  fn main() { launch() }`, 9);
+  const [worker] = sourceFrames(cpu, build);
+  assert.equal(worker.fn.node.text, 'worker');
+  assert.ok(worker.fp! < 4096);
+  const x = visibleBindings(worker).find(v => v.node.text === 'x')!;
+  assert.equal(cpu.memory_read(worker.fp! + x.offset), 42);
+});

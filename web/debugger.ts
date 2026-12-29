@@ -81,7 +81,7 @@ export function createDebugger(cpu: Cpu) {
 
   function createView(id: View) {
     const stack = id === 'stack';
-    let start = stack ? bottom : 0;
+    const start = 0;
     const pane = element('side-pane');
     const panel = element('panel-' + id);
     const grid = element(id + '-grid');
@@ -206,7 +206,7 @@ export function createDebugger(cpu: Cpu) {
         const classes = ['word'];
         if (reserved) classes.push(occupied ? 'occupied' : 'reserved');
         if (a === pc) classes.push('pc');
-        if (reserved && a === sp) classes.push('sp');
+        if (program?.stackEnabled && a === sp) classes.push('sp');
         if (a === selected) classes.push('selected');
         let until = flashUntil[a];
         for (let j=1;j<stride;j++) until = Math.max(until,flashUntil[a+j]);
@@ -217,7 +217,7 @@ export function createDebugger(cpu: Cpu) {
         const style = classes.join(' ');
         if (cell.className !== style) cell.className = style;
         text(cell, value);
-        const title = `${a} · ${value}${a === pc ? ' · PC' : ''}${reserved && a === sp ? ' · SP' : ''}`;
+        const title = `${a} · ${value}${a === pc ? ' · PC' : ''}${program?.stackEnabled && a === sp ? ' · SP' : ''}`;
         if (cell.title !== title) {
           cell.title = title;
           cell.setAttribute('aria-label', title);
@@ -236,7 +236,8 @@ export function createDebugger(cpu: Cpu) {
         grid.hidden = !program?.stackEnabled;
         const message = !program ? 'Load a program to inspect the stack.'
           : grid.hidden ? 'Stack disabled by @conf:noStack.'
-          : sp < bottom || sp > memoryTop || sp%4 ? `Invalid SP (${sp}). Expected ${bottom} to ${memoryTop}.`
+          : sp > memoryTop || sp%4 ? `Invalid SP (${sp}). Expected an aligned address from 0 to ${memoryTop}.`
+          : sp < bottom ? `SP ${sp} · outside boot stack`
           : `${sp === memoryTop ? 'Empty' : sp === bottom ? 'Full' : (memoryTop - sp)/4 + ' of ' + (memoryTop-bottom)/4 + ' words'} · ${bottom} to ${memoryTop - 1} · grows down`;
         text(element('stack-status'), message);
         if (grid.hidden) return;
@@ -302,7 +303,6 @@ export function createDebugger(cpu: Cpu) {
     return {
       draw,
       reset() {
-        start = stack ? bottom : 0;
         input.placeholder = (stack ? 'Stack address' : 'Address') + ' (' + start + ' to ' + (memoryTop-1) + ')';
         first = -1;
         columns = 0;
