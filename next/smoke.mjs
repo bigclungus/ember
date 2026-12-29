@@ -238,8 +238,74 @@ async function mobileToolbar() {
   await touch(22);
   assert.equal(await activityBar(), 'visible');
   console.log('Expanded mobile panels, switched tabs and returned by button and Escape');
+  await mobileBoard(touch);
   await send('Page.navigate', {url:'about:blank'});
   await send('Emulation.setTouchEmulationEnabled', {enabled:false});
+}
+
+async function mobileBoard(touch) {
+  // A private bank starts a real board worker without authorizing a TS device.
+  // Use a separate fork so the desktop smoke tests keep their original files.
+  await inPage(() => {
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const files = {
+      'main.s': 'mov a, 1\nhalt',
+      'board.toml': `version = 1
+base = 0xE0000
+hz = 50000
+parts = []
+[[banks]]
+name = "scratch"
+system = false
+bytes = 256
+latency = 1
+lanes = 1
+interval = 1
+policy = "round-robin"`,
+    };
+    localStorage.setItem('ember.ide.next.v1.fork.' + id, JSON.stringify({
+      files, dirs:[], active:'main.s', entry:'main.s', tabs:['main.s'],
+    }));
+    localStorage.setItem('ember.ide.next.activityBar','hidden');
+    history.replaceState(null, '', '#local=' + id);
+  });
+  await send('Page.reload');
+  await result('check');
+  await wait(1200);
+  await touch(322); // Debug holds the board at its first instruction.
+  await until(() => window.replies.some(r => r.ok && r.paused) && document.querySelector('#board-run')?.offsetHeight);
+  await inPage(() => { window.testBoard = document.querySelector('#board-run'); });
+  const bounds = () => inPage(() => {
+    const {left, top, right, bottom} = window.testBoard.getBoundingClientRect();
+    return {left, top, right, bottom};
+  });
+  const small = await bounds();
+  assert.ok(small.left >= 0 && small.right <= 390 && small.right - small.left >= 370 &&
+    small.top > 675 && small.bottom <= 819 && small.bottom - small.top >= 90, JSON.stringify(small));
+  await touch(63,63,743); // Open the live bank inspector.
+  await until(() => window.testBoard.querySelector('details')?.open);
+  await touch(85,85,675); // Output
+  await until(() => window.testBoard.isConnected && !window.testBoard.offsetHeight);
+  await touch(26,26,675); // Board
+  await until(() => window.testBoard === document.querySelector('#board-run') && window.testBoard.offsetHeight);
+  assert.equal(await inPage(() => window.testBoard.querySelector('details')?.open), true);
+  await touch(324,324,675); // Expand
+  const full = await bounds();
+  assert.ok(full.top > 23 && full.top < 65 && full.bottom >= 805 && full.bottom <= 844, JSON.stringify(full));
+  await touch(324);
+  assert.deepEqual(await bounds(), small);
+  await key('F1','F1',112);
+  await until(() => !window.testBoard.offsetHeight);
+  await key('Escape','Escape',27);
+  await until(() => window.testBoard.offsetHeight);
+  await touch(366,366,675); // Closing the panel keeps the board alive.
+  await until(() => window.testBoard.isConnected && !window.testBoard.offsetHeight);
+  await key('j','KeyJ',74,'',2);
+  await until(() => window.testBoard.offsetHeight);
+  await key('F5','F5',116,'',8);
+  await until(() => !window.testBoard.isConnected && !document.querySelector('#board-run'));
+  await inPage(() => localStorage.setItem('ember.ide.next.activityBar','visible'));
+  console.log('Mobile Board docked, hid, resumed and expanded without restarting its session');
 }
 
 let browserContextId;

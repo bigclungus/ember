@@ -70,7 +70,7 @@ Use **Go to memory address** to inspect a word or byte. Follow the program count
 
 ## Hardware
 
-The circuit board icon or **Configure hardware** opens the [hardware editor](hardware.md). Save to write board.toml and any new device definitions to this workspace. Run or debug an entry to use the board. Only approve TypeScript you trust. **Show running board** brings the device panel back.
+The circuit board icon or **Configure hardware** opens the [hardware editor](hardware.md). Save to write board.toml and any new device definitions to this workspace. Run or debug an entry to use the board. Only approve TypeScript you trust. The web IDE opens the **Board** tab beside Output when a board starts. Switch tabs or hide the panel without stopping the simulation. The expand button gives the devices the full screen. Use **Show running board** to return to the tab.
 
 ## Live collaboration
 

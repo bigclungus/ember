@@ -1,34 +1,40 @@
 import type { BoardSession } from '../web/board-session.js';
 import { createEngine, type BoardRun, type EngineRequest, type EngineResult, type OnInspector } from './engine.js';
 
+// GPUI reserves a rectangle in the active Board tab. Keep the device DOM
+// alive when the tab is hidden so workers, canvases and controls retain state.
 function panel() {
-  const root = document.createElement('aside');
+  const root = document.createElement('div');
   root.id = 'board-run';
-  const head = document.createElement('header');
-  const title = document.createElement('strong');
-  title.textContent = 'Board';
-  const toggle = document.createElement('button');
+  root.hidden = true;
+  root.setAttribute('role', 'tabpanel');
+  root.setAttribute('aria-label', 'Board');
   const devices = document.createElement('div');
   devices.id = 'devices';
   devices.className = 'hw-widgets';
-  const show = (visible: boolean) => {
-    devices.hidden = !visible;
-    toggle.textContent = visible ? 'Hide' : 'Show';
-    toggle.setAttribute('aria-expanded', String(visible));
-  };
-  toggle.setAttribute('aria-controls', devices.id);
-  toggle.onclick = () => show(devices.hidden);
-  head.append(title, toggle);
-  root.append(head, devices);
+  root.append(devices);
   for (const type of ['keydown','keyup','keypress']) root.addEventListener(type, e => e.stopPropagation());
   document.body.append(root);
-  show(true);
-  return {show:()=>show(true), close:()=>root.remove()};
+  let bounds = '';
+  return {
+    layout(next: string) {
+      if (bounds === next) return;
+      bounds = next;
+      if (!next) {
+        root.hidden = true;
+        return;
+      }
+      const [x, y, width, height] = JSON.parse(next) as number[];
+      Object.assign(root.style, {left:x+'px', top:y+'px', width:width+'px', height:height+'px'});
+      root.hidden = width <= 0 || height <= 0;
+    },
+    close: () => root.remove(),
+  };
 }
 
 // Only the interactive Run and Debug actions use this adapter. The simulator
 // and renderer stay in their own workers, with the original source prompt.
-export function createBoardEngine(callback: (result: EngineResult)=>void, inspect: OnInspector) {
+export function createBoardEngine(callback: (result: EngineResult)=>void, inspect: OnInspector, onBoard: (active:boolean)=>void) {
   let session: BoardSession | undefined;
   let view: ReturnType<typeof panel> | undefined;
   let id: number | undefined;
@@ -39,8 +45,11 @@ export function createBoardEngine(callback: (result: EngineResult)=>void, inspec
     id = undefined;
     session?.close();
     session = undefined;
-    view?.close();
-    view = undefined;
+    if (view) {
+      view.close();
+      view = undefined;
+      onBoard(false);
+    }
   }
 
   function fail(reason: unknown) {
@@ -73,6 +82,7 @@ export function createBoardEngine(callback: (result: EngineResult)=>void, inspec
           engine.control({action:'boardFrame',id,frame:{...frame,banks,devices:[],descriptions:[]}});
         },error=>{ if (session === current) fail(error); });
         session = current;
+        onBoard(true);
       }
       if (run.id !== id) return;
       if (!session) throw Error('Board disconnected. Stop and run again.');
@@ -89,7 +99,7 @@ export function createBoardEngine(callback: (result: EngineResult)=>void, inspec
   }
 
   return {
-    showBoard() { view?.show(); return !!view; },
+    layout(bounds: string) { view?.layout(bounds); },
     send(request: EngineRequest) {
       if (request.action === 'run' || request.action === 'debug') close();
       if (!['check','build','test'].includes(request.action)) {

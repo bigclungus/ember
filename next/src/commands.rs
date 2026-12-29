@@ -606,10 +606,10 @@ impl Ide {
                 self.status =
                     "Folder imports are snapshots. Import again to read disk changes.".into()
             }
-            Hardware | Board | Share | Recover => {
+            Board => self.panel = crate::Panel::Board,
+            Hardware | Share | Recover => {
                 let op = match a {
                     Hardware => "hardware",
-                    Board => "board",
                     Share => "share",
                     _ => "recover",
                 };
@@ -644,8 +644,9 @@ impl Ide {
                     self.toggle_panel_size(w, cx);
                 }
                 self.panel = if self.panel == crate::Panel::Hidden {
-                    crate::Panel::Output
+                    self.last_panel
                 } else {
+                    self.last_panel = self.panel;
                     crate::Panel::Hidden
                 }
             }

@@ -380,6 +380,51 @@ impl Ide {
         cx.notify();
     }
 
+    fn board_visible(&self, w: &Window) -> bool {
+        self.panel == Panel::Board
+            && self.board_active
+            && self.prompt.is_none()
+            && !self.history.visible()
+            && !(self.chat_open && content_size(w).0 < 730.)
+    }
+
+    fn board_panel(&self, w: &Window, cx: &mut Cx) -> Div {
+        if !self.board_active {
+            return col()
+                .p_3()
+                .gap_2()
+                .child("Run or debug a program to see this board’s devices.")
+                .child(
+                    row()
+                        .gap_2()
+                        .child(action("Run", Action::Run, cx))
+                        .child(action("Configure hardware", Action::Hardware, cx)),
+                );
+        }
+        // The worker's existing controls and display canvases are HTML. Let
+        // the layout engine measure the slot, including splitters and zoom.
+        div()
+            .size_full()
+            .overflow_hidden()
+            .when(self.board_visible(w), |d| {
+                d.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        |bounds, (), _, _| {
+                            let rect = [
+                                f32::from(bounds.origin.x),
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.width),
+                                f32::from(bounds.size.height),
+                            ];
+                            host("board-layout", &json!(rect).to_string());
+                        },
+                    )
+                    .size_full(),
+                )
+            })
+    }
+
     fn output_panel(&self, w: &Window, cx: &mut Cx) -> Div {
         let expanded = self.panel_expanded;
         let width = content_size(w).0;
@@ -397,12 +442,20 @@ impl Ide {
         } else {
             format!("Problems  {}", self.errors.len())
         };
+        let board = self.board_active
+            || self.panel == Panel::Board
+            || self.project.files.contains_key("board.toml")
+            || self.project.files.contains_key("board.json");
         for (id, label, tab) in [
+            ("board", "Board".into(), Panel::Board),
             ("output", "Output".into(), Panel::Output),
             ("problems", issues, Panel::Problems),
             ("memory", "Memory".into(), Panel::Memory),
             ("stack", "Stack".into(), Panel::Stack),
         ] {
+            if tab == Panel::Board && !board {
+                continue;
+            }
             tabs = tabs.child(
                 hit(id, cx, move |s, _, _| s.panel = tab)
                     .text_size(px(12.))
@@ -453,9 +506,11 @@ impl Ide {
             .gap_1()
             .text_size(px(13.))
             .font_family(MONO);
-        let mut memory = None;
-        if matches!(self.panel, Panel::Memory | Panel::Stack) {
-            memory = Some(self.memory_panel(cx, width));
+        let mut custom = None;
+        if self.panel == Panel::Board {
+            custom = Some(self.board_panel(w, cx));
+        } else if matches!(self.panel, Panel::Memory | Panel::Stack) {
+            custom = Some(self.memory_panel(cx, width));
         } else if self.panel == Panel::Problems {
             if self.errors.is_empty() {
                 body = body.child("No problems reported")
@@ -505,9 +560,10 @@ impl Ide {
             .min_h_0()
             .flex_none()
             .child(head)
-            .children(memory.map(|d| div().flex_1().min_h_0().child(d)))
-            .when(!matches!(self.panel, Panel::Memory | Panel::Stack), |b| {
-                b.child(body)
+            .child(if let Some(custom) = custom {
+                div().flex_1().min_h_0().child(custom).into_any_element()
+            } else {
+                body.into_any_element()
             })
     }
     fn footer(&self, cx: &mut Cx) -> Div {
@@ -605,6 +661,9 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.board_active && !self.board_visible(w) {
+            host("board-layout", "");
+        }
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);

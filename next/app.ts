@@ -18,7 +18,7 @@ const share = createShare({
   // Keep only the latest cursor event between UI ticks.
   peers: peers => { people = peers; },
 });
-const engine = createBoardEngine(result => pending.push({result}), event => pending.push(event));
+const engine = createBoardEngine(result => pending.push({result}), event => pending.push(event), board => pending.push({board}));
 const loading = document.querySelector<HTMLElement>('#loading')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const version = new URL(import.meta.url).search;
@@ -163,7 +163,7 @@ function host(command: string, data: string): string {
         }, error => pending.push({error}));
         break;
       }
-      case 'board': return engine.showBoard() ? '' : 'Run a workspace with board.toml to see its devices.';
+      case 'board-layout': engine.layout(data); break;
       case 'guest':return location.hash.startsWith('#share=') ? 'yes' : 'no';
       case 'touch':return navigator.maxTouchPoints > 0 ? 'yes' : 'no';
       case 'sharing':return share.active ? 'yes' : 'no';

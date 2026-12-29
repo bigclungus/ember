@@ -16,6 +16,7 @@ use gpui::ClipboardItem;
 #[derive(PartialEq, Eq, Copy, Clone)]
 enum Panel {
     Hidden,
+    Board,
     Output,
     Problems,
     Memory,
@@ -102,6 +103,7 @@ enum Message {
     Progress(Reply),
     Page(frame::Page),
     Chat(bool),
+    Board(bool),
     Edit(chat::Edit),
     EditHistory(bool),
     HistoryWarning(String),
@@ -175,6 +177,8 @@ struct Ide {
     output: String,
     errors: Vec<(Location, String)>,
     panel: Panel,
+    last_panel: Panel,
+    board_active: bool,
     status: String,
     storage_error: String,
     guest: bool,
@@ -254,6 +258,8 @@ impl Ide {
             output: String::new(),
             errors: vec![],
             panel: Panel::Output,
+            last_panel: Panel::Output,
+            board_active: false,
             status: String::new(),
             storage_error: String::new(),
             guest: host("guest", "") == "yes",
@@ -356,6 +362,10 @@ impl Ide {
         self.stop(cx);
         self.prompt = None;
         self.panel_expanded = false;
+        self.last_panel = Panel::Output;
+        if self.panel == Panel::Board {
+            self.panel = Panel::Output;
+        }
         self.rename_from.clear();
         host("reset-chat", "");
         self.chat_open = false;
@@ -572,7 +582,7 @@ impl Ide {
         self.generation = self.generation.wrapping_add(1);
         self.pending = self.session_edited.then(Instant::now);
         self.session_edited = false;
-        if self.job.take().is_some() || self.paused {
+        if self.job.take().is_some() || self.paused || self.board_active {
             host("stop", "");
             self.status = "Stopped".into();
         }
@@ -606,7 +616,7 @@ impl Ide {
             self.session_edited = false;
         }
         if action != "check" {
-            if !matches!(self.panel, Panel::Stack | Panel::Memory) || !self.paused {
+            if !matches!(self.panel, Panel::Stack | Panel::Memory | Panel::Board) || !self.paused {
                 self.panel = Panel::Output;
             }
         }
@@ -832,6 +842,14 @@ impl Ide {
                 }
             }
             Ok(Message::Chat(show)) => self.set_chat(show, cx),
+            Ok(Message::Board(active)) => {
+                self.board_active = active;
+                if active && self.panel == Panel::Output {
+                    self.panel = Panel::Board;
+                } else if !active && self.panel == Panel::Board {
+                    self.panel = Panel::Output;
+                }
+            }
             Ok(Message::Reveal(path)) => self.open(path.trim_start_matches('/'), None, w, cx),
             Ok(Message::EditHistory(redo)) => self.edit_history(redo, w, cx),
             Ok(Message::HistoryWarning(message)) => self.history.warning = message,

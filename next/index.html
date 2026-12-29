@@ -21,10 +21,12 @@ hr:after { display:block;content:"";width:44%;height:100%;background:#ff9366;ani
 @keyframes progress { from{transform:translateX(-45%)} to{transform:translateX(160%)} }
 @media(prefers-reduced-motion:reduce){ hr:after{animation:none} }
 .failed hr:after { animation:none;width:100%;background:#ff8088 }
-#board-run {position:fixed;right:12px;bottom:32px;z-index:2;max-width:calc(100vw - 24px);border:1px solid #3a4152;border-radius:6px;box-shadow:0 6px 20px #0006;background:#171b24;overflow:hidden}
-#board-run header {display:flex;align-items:center;justify-content:space-between;padding:4px 8px 4px 14px;gap:18px;font:13px system-ui}
-#board-run header button{color:#b5bfd1;cursor:pointer;font:inherit;padding:5px 8px;background:#262e3a;border-radius:4px;border:0}
-#board-run #devices:not([hidden]){display:grid;gap:6px;padding:4px 8px 8px;width:min(420px,85vw);max-height:55vh;overflow:auto}
+#board-run {position:absolute;z-index:1;overflow:auto;overscroll-behavior:contain;contain:strict;background:#13161d}
+#board-run #devices {display:grid;gap:6px;padding:6px 10px 10px}
+#board-run .hw-widget {width:100%;padding:9px;border-radius:4px}
+#board-run .hw-widget:first-child {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:0;border:0;background:none}
+#board-run .hw-widget:first-child .hw-info {margin:0}
+#board-run .hw-title {flex-wrap:wrap;overflow-wrap:anywhere}
 #board-run canvas {max-width:100%}
 </style>
 </head>
