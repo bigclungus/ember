@@ -1,5 +1,11 @@
 # Ember IDE changelog
 
+## 0.1.27
+
+- Ask can now list, search and read workspace files and look up Ember references through the same pi-rs loop as Agent. Only Agent can edit, build or run code.
+- Both modes start with a compact workspace index and fetch source as needed.
+- Match the top and bottom of the web editor, fullscreen chat and expanded panels to the browser background on iOS.
+
 ## 0.1.26
 
 - Run chat on the same pi-rs agent loop, OpenAI Responses stream parser and workspace tools on desktop and web.

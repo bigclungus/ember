@@ -43,8 +43,8 @@ async function key(key, code, windowsVirtualKeyCode, text = '', modifiers = 0) {
   await send('Input.dispatchKeyEvent', {type: 'keyUp', key, code, windowsVirtualKeyCode, modifiers});
 }
 
-async function inPage(fn) {
-  const reply = await send('Runtime.evaluate', { expression: '(' + fn + ')()', awaitPromise:true, returnByValue:true });
+async function inPage(fn, arg) {
+  const reply = await send('Runtime.evaluate', { expression: '(' + fn + ')(' + JSON.stringify(arg) + ')', awaitPromise:true, returnByValue:true });
   if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description ?? 'Page error');
   return reply.result.value;
 }
@@ -74,6 +74,10 @@ function connectAgent() {
       ['propose', {path:'/main.mbr',before:'Click a line number',after:'Select a line number'}],
       ['check', {language:'run',source:''}],
       ['propose', {path:'/src/created.mbr',before:'',after:'// hello'}],
+      null, // Agent finishes.
+      null, // Stopped stream.
+      ['search', {query:'hello'}],
+      ['read', {path:'src/created.mbr',line:'1'}],
     ][index];
     const text = call ? 'Interim '+index : 'Finished';
     const output = [{type:'message', role:'assistant', status:'completed', id:'msg_'+index,
@@ -140,6 +144,36 @@ async function result(action) {
   throw Error('Timed out waiting for ' + action);
 }
 
+// GPUI paints the window into a GPU canvas. Check the composited edges, not
+// just the CSS behind it. Leave room for individual controls and scrollbars.
+async function checkEdges(view) {
+  const {data} = await send('Page.captureScreenshot', {format:'png', captureBeyondViewport:false});
+  const colors = await inPage(async png => {
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type:'image/png'}));
+    const {width, height} = image;
+    const ctx = new OffscreenCanvas(width, height).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    const tint = document.querySelector('meta[name="theme-color"]').content;
+    const rgb = tint.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+    function matches(y) {
+      const row = ctx.getImageData(0, y, width, 1).data;
+      let count = 0;
+      for (let x = 0; x < width; ++x) {
+        if (rgb.every((c, i) => Math.abs(row[4*x+i] - c) <= 1)) count++;
+      }
+      return count / width;
+    }
+    return {tint, top:[matches(0), matches(3)], bottom:[matches(height-1), matches(height-4)]};
+  }, data);
+  for (const edge of ['top','bottom']) {
+    // At 390px the hover target and Run button span up to 29% of row 3.
+    const [outer, inner] = colors[edge];
+    assert.ok(outer > 0.85 && inner > 0.65, view + ' ' + edge + ' ' + JSON.stringify(colors));
+  }
+}
+
 // Use actual touch events on the canvas. A swipe must scroll without invoking
 // the button under the finger, including when the debugger expands the bar.
 async function mobileToolbar() {
@@ -164,10 +198,18 @@ async function mobileToolbar() {
     await dispatch('touchEnd');
     await wait(600);
   }
+  await checkEdges('editor');
+  await touch(21,21,110); // Chat takes the whole screen.
+  await checkEdges('chat');
+  await touch(338,338,17);
+  await checkEdges('chat settings');
+  await touch(368,368,17);
+  await checkEdges('back to editor');
   // Close the palette at its right edge. A clipped popup would intercept
   // the next touch on the activity bar toggle.
   await key('F1', 'F1', 112);
   await wait(500);
+  await checkEdges('palette');
   await touch(355);
   await wait(300);
   const activityBar = () => inPage(() => localStorage.getItem('ember.ide.next.activityBar'));
@@ -207,6 +249,7 @@ async function mobileToolbar() {
   // The editor undo stack was cleared by reload. The revision browser
   // still has the edit, and applying it creates a fresh undoable action.
   await touch(368,368,64);
+  await checkEdges('history');
   assert.equal(await source(), original);
   await touch(334,334,819);
   assert.equal(await source(), '// mobile undo');
@@ -236,6 +279,7 @@ async function mobileToolbar() {
   // Expand at the bottom, switch tabs across the top, then restore. While
   // expanded, the Output tab occupies the activity toggle's old position.
   await touch(324,324,675);
+  await checkEdges('expanded output');
   await touch(22);
   assert.equal(await activityBar(), 'visible');
   await touch(90);
@@ -329,6 +373,7 @@ policy = "round-robin"`,
   await touch(26,26,675); // Board
   await until(() => window.boardProbe.offset === 128);
   await touch(324,324,675); // Expand
+  await checkEdges('expanded board');
   await touch(225,225,111); // Previous page, now near the top.
   await until(() => window.boardProbe.offset === 0);
   await touch(324);
@@ -349,6 +394,7 @@ policy = "round-robin"`,
   await wait(300);
   await touch(90,90,111);
   await wait(600);
+  await checkEdges('expanded setup');
   await touch(56,56,65); // Add device in expanded Setup
   await touch(65,65,354); // Counter
   await until(() => {
@@ -464,14 +510,26 @@ try {
   await click(1265,683); // Stop while the browser is reading a partial SSE response.
   await until(() => window.stopped);
   await wait(350);
-  await click(969,684); // Ask must send no tools.
+  await click(969,684); // Switch back to Ask after an Agent turn.
   await wait(300);
   await click(993,635);
   await send('Input.insertText',{text:'Explain this.'});
   await wait(400);
   await click(1265,683);
-  await until(() => window.requests.length === 7);
-  assert.equal(await inPage(() => window.requests[6].tools?.length ?? 0), 0);
+  await until(() => window.requests.length === 9);
+  const ask = await inPage(() => ({
+    initial: JSON.stringify(window.requests[6].input),
+    tools: window.requests.slice(6).map(r => r.tools.map(t => t.name).sort()),
+    results: window.requests[8].input.filter(i => i.type === 'function_call_output').map(i => i.output),
+    files: JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
+  }));
+  assert.match(ask.initial, /open_tabs/);
+  assert.doesNotMatch(ask.initial, /triangular|\/\/ hello/);
+  assert.deepEqual(ask.tools, Array(3).fill(['read','reference','search']));
+  assert.equal(ask.results.length, 2);
+  for (const result of ask.results) assert.match(result, /created.mbr:1 \/\/ hello/);
+  assert.deepEqual(ask.files, report.files);
+  console.log('Ask searched and read through Pi with read-only tools on every turn');
   await wait(500);
   await click(1279,64);
   await wait(600);

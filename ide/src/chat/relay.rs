@@ -7,7 +7,7 @@ mod tools;
 #[cfg(target_family = "wasm")]
 pub(super) use super::browser::{Job, Relay};
 pub(super) use super::context::Reply;
-use super::context::{AGENT_SYSTEM, ASK_SYSTEM, Attachment, Prompt, clip};
+use super::context::{Attachment, Prompt, clip, system, tool_names};
 #[cfg(all(test, not(target_family = "wasm")))]
 use super::context::{defaults, workspace_context};
 use anyhow::{Context, Result, bail, ensure};
@@ -140,7 +140,7 @@ fn rejection(body: Value) -> String {
             "Set reasoning effort to Auto or try a different model."
         }
         (Some("tools" | "tool_choice" | "parallel_tool_calls"), _) => {
-            "Choose a model with tool support or switch to Ask."
+            "Choose a model with tool support."
         }
         (Some("model"), _) => "Choose a model from the dropdown.",
         (_, Some("context_length_exceeded")) => "Start a new chat or shorten your question.",
@@ -299,6 +299,16 @@ async fn lookup(job: &Job, query: &str, limit: usize) -> Result<String> {
         .await;
     #[cfg(not(target_family = "wasm"))]
     Ok(reference(query, limit))
+}
+
+// Validate the entire response before Pi dispatches a batch, then enforce
+// the same policy at the point of use, including direct calls to Prompt::tool.
+fn validate_tool(agent: bool, name: &str) -> Result<()> {
+    ensure!(
+        tool_names(agent).contains(&name),
+        "Tool unavailable in this mode"
+    );
+    Ok(())
 }
 
 impl Prompt {
@@ -472,6 +482,7 @@ impl Prompt {
 
     async fn tool(&mut self, name: &str, args: &Value, job: &Job) -> Result<String> {
         job.check()?;
+        validate_tool(self.agent, name)?;
         let arg = |key: &str| args[key].as_str().context("Invalid arguments");
         match name {
             "check" => {
@@ -600,29 +611,6 @@ impl Prompt {
             _ => bail!("Unsupported tool"),
         }
     }
-
-    async fn system(&self, job: &Job) -> String {
-        if self.agent {
-            return AGENT_SYSTEM.into();
-        }
-        let code = self.files.first().map_or("", |f| f.code.as_str());
-        let query = format!("{} {}", self.question, clip(code, 600));
-        let docs = lookup(job, &query, 7000).await.unwrap_or_default();
-        #[cfg(not(target_family = "wasm"))]
-        let memory = format!(
-            " Memory {} bytes. Stack bottom {}.",
-            ember_cpu::MEMORY_BYTES,
-            ember_cpu::STACK_BOTTOM,
-        );
-        #[cfg(target_family = "wasm")]
-        let memory = "";
-        format!(
-            "{ASK_SYSTEM} Keywords {}. Registers {:?}. Operations {:?}.{memory}\n{docs}",
-            ember_compiler::KEYWORDS,
-            ember_asm::REGS,
-            ember_asm::OPS,
-        )
-    }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -687,32 +675,58 @@ mod tests {
     }
 
     #[test]
-    fn workspace_shares_multiple_files_and_bounds_utf8_payloads() {
+    fn both_modes_share_bounded_metadata_without_file_contents() {
         let mut files = vec![
-            file("src/lib.mbr", "fn value() { 123 }"),
+            file("src/lib.mbr", &"字".repeat(6000)),
             file("src/main.mbr", "fn main() { value() }"),
         ];
-        let data = workspace_context(&files, "src/main.mbr", "invalid return", &[], false);
-        assert_eq!(data["files"][0]["path"], "src/lib.mbr");
-        assert_eq!(data["files"][1]["code"], files[1].code);
-        assert_eq!(data["files"][1]["truncated"], false);
-        assert_eq!(data["diagnostics"], "invalid return");
-        assert_eq!(data["entry"], "src/main.mbr");
-        files[0] = file("src/lib.mbr", &"字".repeat(6000));
         files.extend((0..125).map(|i| file(&format!("{i}.mbr"), &"😀".repeat(100))));
-        let data = workspace_context(&files, "src/main.mbr", &"message".repeat(1000), &[], false);
-        let rows = data["files"].as_array().unwrap();
-        assert_eq!(rows.len(), 120);
-        assert_eq!(data["omitted_files"], 7);
-        assert_eq!(data["diagnostics"].as_str().unwrap().len(), 2400);
-        assert_eq!(rows[0]["truncated"], true);
-        assert_eq!(rows[1]["code"], files[1].code);
-        assert!(
-            rows.iter()
-                .map(|f| f["code"].as_str().unwrap().len())
-                .sum::<usize>()
-                <= 12_000
-        );
+        for agent in [false, true] {
+            let data = workspace_context(&files, "src/main.mbr", &"😀".repeat(1000), &[], agent);
+            let rows = data["files"].as_array().unwrap();
+            assert_eq!(rows.len(), 120);
+            assert_eq!(data["entry"], "src/main.mbr");
+            assert_eq!(data["omitted_files"], 7);
+            assert_eq!(data["diagnostics"].as_str().unwrap().len(), 2400);
+            assert_eq!(data["tools"], json!(tool_names(agent)));
+            assert_eq!(rows[0]["path"], "src/lib.mbr");
+            assert_eq!(rows[0]["bytes"], files[0].code.len());
+            assert_eq!(rows[1]["editable"], agent);
+            assert!(
+                rows.iter()
+                    .all(|f| f["elided"] == true && f.get("code").is_none())
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ask_rejects_direct_writes_and_execution_even_on_editable_files() {
+        let mut p = example();
+        p.agent = false;
+        p.files.push(file("main.asm", "halt"));
+        let (tx, _) = std::sync::mpsc::channel();
+        let job = Job {
+            tx,
+            cancelled: Default::default(),
+        };
+        for (name, args) in [
+            (
+                "propose",
+                json!({"path":"main.asm","before":"halt","after":"nop"}),
+            ),
+            (
+                "propose",
+                json!({"path":"new.asm","before":"","after":"halt"}),
+            ),
+            ("check", json!({"language":"run","source":"main.asm"})),
+            ("check", json!({"language":"asm","source":"halt"})),
+            ("unknown", json!({})),
+        ] {
+            let error = p.tool(name, &args, &job).await.unwrap_err();
+            assert_eq!(error.to_string(), "Tool unavailable in this mode");
+        }
+        assert_eq!(p.files.len(), 1);
+        assert_eq!(p.files[0].code, "halt");
     }
 
     #[tokio::test(flavor = "current_thread")]

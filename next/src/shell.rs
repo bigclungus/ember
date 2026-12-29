@@ -152,7 +152,6 @@ impl Ide {
             .h(px(46.))
             .w_full()
             .flex_none()
-            .bg(rgb(BAR))
             .border_b_1()
             .border_color(rgb(EDGE));
         let strip = row()
@@ -527,10 +526,11 @@ impl Ide {
             body = body.child(output_text(0, self.output.clone(), &self.focus));
         }
         col()
-            .bg(rgb(SIDE))
             .when(expanded, |b| b.size_full())
             .when(!expanded, |b| {
-                b.h(px(self.panel_height)).max_h(gpui::relative(0.55))
+                b.bg(rgb(SIDE))
+                    .h(px(self.panel_height))
+                    .max_h(gpui::relative(0.55))
             })
             .min_h_0()
             .flex_none()
@@ -550,7 +550,6 @@ impl Ide {
             .gap_2()
             .border_t_1()
             .border_color(rgb(EDGE))
-            .bg(rgb(BASE))
             .text_size(px(12.))
             .text_color(rgb(MUTED))
             .child(
@@ -639,9 +638,12 @@ impl Render for Ide {
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);
+        // Paint the outer surface once. Toolbars, status bars and fullscreen
+        // views inherit it so the canvas meets Safari at the same color on
+        // both edges. Docked panels can still paint their own backgrounds.
         let root = col()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(BAR))
             .text_color(rgb(TEXT))
             .font_family("DejaVu Sans")
             .text_size(px(13.))
@@ -680,11 +682,13 @@ impl Render for Ide {
         // drawing them behind the panel or changing the saved divider height.
         if self.chat_open && content_size(w).0 < 730. {
             return root
-                .child(self.chat_panel(cx).size_full())
+                .child(self.chat_screen(cx).size_full())
                 .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
         }
         if self.panel_expanded {
+            // Keep scrolling rows and hardware displays clear of the bottom edge.
             return root
+                .pb(px(6.))
                 .child(self.output_panel(w, cx))
                 .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
                 .when(self.history.visible(), |b| {

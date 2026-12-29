@@ -96,6 +96,13 @@ fn run(prompt: Prompt, responses: Vec<Response>) -> (anyhow::Result<()>, Vec<Rep
         requests
     });
     let (tx, rx) = mpsc::channel();
+    // A stray write would wait forever for an editor acknowledgement.
+    // Fail as soon as it arrives and drop its response channel.
+    let replies = std::thread::spawn(move || {
+        rx.into_iter()
+            .inspect(|r| assert!(!matches!(r, Reply::Write(..)), "unexpected editor write"))
+            .collect::<Vec<_>>()
+    });
     let result = prompt.ask(
         relay,
         &Job {
@@ -104,7 +111,12 @@ fn run(prompt: Prompt, responses: Vec<Response>) -> (anyhow::Result<()>, Vec<Rep
         },
     );
     drop(TcpStream::connect(addr));
-    (result, rx.try_iter().collect(), server.join().unwrap())
+    (result, replies.join().unwrap(), server.join().unwrap())
+}
+
+fn call(id: &str, name: &str, args: Value) -> Value {
+    json!({"type":"function_call","name":name,"id":format!("fc_{id}"),
+        "call_id":format!("call_{id}"),"status":"completed","arguments":args.to_string()})
 }
 
 fn message() -> Value {
@@ -202,14 +214,55 @@ fn stateless_agent_replays_encrypted_reasoning_and_interleaved_calls() {
 }
 
 #[test]
-fn ask_accepts_json_output_without_exposing_tools() {
-    let body = json!({"id":"resp_3","status":"completed","output":[message()]});
-    let (result, replies, requests) = run(
-        prompt(false),
-        vec![("200 OK", "application/json", body.to_string())],
-    );
+fn ask_discovers_and_reads_files_through_the_shared_loop() {
+    let discover = json!({"id":"resp_1","status":"completed","output":[
+        call("list","read",json!({"path":"","line":"1"})),
+        call("find","search",json!({"query":"fn main"}))
+    ]});
+    let inspect = json!({"id":"resp_2","status":"completed","output":[
+        call("read","read",json!({"path":"main.mbr","line":"1"})),
+        call("docs","reference",json!({"query":"Ember"}))
+    ]});
+    let answer = json!({"id":"resp_3","status":"completed","output":[message()]});
+    let responses = vec![
+        ("200 OK", "application/json", discover.to_string()),
+        sse(&[json!({"type":"response.completed","response":inspect})]),
+        ("200 OK", "application/json", answer.to_string()),
+    ];
+    let (result, replies, requests) = run(prompt(false), responses);
     result.unwrap();
-    assert!(requests[0].get("tools").is_none());
+    for request in &requests {
+        let mut tools: Vec<_> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        tools.sort_unstable();
+        assert_eq!(tools, ["read", "reference", "search"]);
+        assert_eq!(request["reasoning"]["summary"], "auto");
+    }
+    assert!(!requests[0]["input"].to_string().contains("fn main()"));
+    let receipt = |turn: usize, id: &str| {
+        let item = requests[turn]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["type"] == "function_call_output" && v["call_id"] == id)
+            .unwrap();
+        item["output"].as_str().unwrap().trim()
+    };
+    assert_eq!(receipt(1, "call_list"), "1 main.mbr");
+    assert_eq!(receipt(1, "call_find"), "main.mbr:1 fn main() {}");
+    assert_eq!(receipt(2, "call_read"), "main.mbr:1 fn main() {}");
+    assert!(receipt(2, "call_docs").to_lowercase().contains("ember"));
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r, Reply::ToolEnd(_, true)))
+            .count(),
+        4
+    );
     assert!(matches!(replies.last(), Some(Reply::Answer(_, answer)) if answer == "Checked."));
 }
 
@@ -232,23 +285,34 @@ fn confirmed_stream_without_final_output_uses_completed_items() {
 }
 
 #[test]
-fn ask_rejects_a_tool_call_before_dispatch_for_both_formats() {
-    let response = json!({"status":"completed","output":[{
-        "type":"function_call","name":"read","id":"fc_a","call_id":"call_a",
-        "arguments":r#"{"path":"main.mbr","line":"1"}"#
-    }]});
-    for reply in [
-        ("200 OK", "application/json", response.to_string()),
-        sse(&[json!({"type":"response.completed","response":response})]),
+fn ask_rejects_unavailable_tools_before_dispatch_for_both_formats() {
+    for forbidden in [
+        call(
+            "write",
+            "propose",
+            json!({"path":"main.mbr","before":"fn main() {}","after":"fn main() { 1 }"}),
+        ),
+        call("run", "check", json!({"language":"run","source":""})),
+        call("build", "check", json!({"language":"build","source":""})),
+        call("unknown", "unknown", json!({})),
     ] {
-        let (result, replies, _) = run(prompt(false), vec![reply]);
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("Tools are disabled"), "{error}");
-        assert!(
-            replies
-                .iter()
-                .all(|r| matches!(r, Reply::Turn | Reply::Progress(_)))
-        );
+        // A valid read earlier in the same batch must not bypass preflight.
+        let response = json!({"status":"completed","output":[
+            call("read","read",json!({"path":"main.mbr","line":"1"})), forbidden
+        ]});
+        for reply in [
+            ("200 OK", "application/json", response.to_string()),
+            sse(&[json!({"type":"response.completed","response":response})]),
+        ] {
+            let (result, replies, _) = run(prompt(false), vec![reply]);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("Tool unavailable in this mode"), "{error}");
+            assert!(
+                replies
+                    .iter()
+                    .all(|r| matches!(r, Reply::Turn | Reply::Progress(_)))
+            );
+        }
     }
 }
 

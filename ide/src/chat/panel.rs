@@ -116,7 +116,6 @@ impl Ide {
             .h(px(36.))
             .px_2()
             .gap_1()
-            .bg(rgb(BASE))
             .border_b_1()
             .border_color(rgb(EDGE));
         if detail {
@@ -367,7 +366,7 @@ impl Ide {
                         "Agent sees open tabs and the workspace file list. It can read source, run programs and edit files directly. Local folder changes are saved to disk."
                     }
                 } else {
-                    "Ask includes the excerpts below and recent messages. No tools run."
+                    "Ask sees open tabs and the workspace file list. It can read and search files and look up references. It cannot edit, build or run code."
                 }));
         if let Some(entry) = context["entry"].as_str().filter(|s| !s.is_empty()) {
             body = body
@@ -412,52 +411,20 @@ impl Ide {
             }
             for file in files {
                 let path = file["path"].as_str().unwrap_or_default();
-                if file["elided"] == true || file["code"].is_null() {
-                    let bytes = file["bytes"].as_u64().unwrap_or(0);
-                    body = body.child(
-                        row()
-                            .flex_none()
-                            .gap_2()
-                            .child(glyph("file-code", 14., MUTED))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(MONO)
-                                    .child(path.to_owned()),
-                            )
-                            .child(div().text_color(rgb(MUTED)).child(format!("{bytes} B"))),
-                    );
-                    continue;
-                }
-                let code = file["code"].as_str().unwrap_or_default();
-                let mut heading = row()
-                    .gap_2()
-                    .px_2()
-                    .h(px(29.))
-                    .bg(rgb(ACTIVE))
-                    .child(glyph("file-code", 14., MUTED))
-                    .child(div().flex_1().min_w_0().truncate().child(path.to_string()));
-                if file["truncated"] == true {
-                    heading = heading.child(caption("EXCERPT"));
-                }
+                let bytes = file["bytes"].as_u64().unwrap_or(0);
                 body = body.child(
-                    col()
-                        .w_full()
+                    row()
                         .flex_none()
-                        .rounded(px(5.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .bg(rgb(BASE))
-                        .child(heading)
+                        .gap_2()
+                        .child(glyph("file-code", 14., MUTED))
                         .child(
                             div()
-                                .p_2()
+                                .flex_1()
+                                .min_w_0()
                                 .font_family(MONO)
-                                .line_height(px(18.))
-                                .child(code.to_string()),
-                        ),
+                                .child(path.to_owned()),
+                        )
+                        .child(div().text_color(rgb(MUTED)).child(format!("{bytes} B"))),
                 );
             }
         }
@@ -525,7 +492,7 @@ impl Ide {
                     .child(if self.chat.agent {
                         "Agent can read, create and edit workspace files directly. Use Ask for read-only help."
                     } else {
-                        "Ask a question or choose a starting point."
+                        "Ask can read and search your workspace."
                     }),
             );
         for (icon, label, prompt) in starters {
@@ -589,7 +556,7 @@ impl Ide {
                 .tooltip(tip(if agent {
                     "Read, run and write workspace files directly"
                 } else {
-                    "Read-only help without tools"
+                    "Read files, search the workspace and look up references"
                 }))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if s.chat.running.is_none() {
@@ -720,7 +687,7 @@ impl Ide {
                     .child(div().min_w_0().flex_1().truncate().child(if c.agent {
                         "Agent writes directly to files"
                     } else {
-                        "Workspace included"
+                        "Read-only workspace access"
                     }))
                     .child(glyph("eye", 14., MUTED))
                     .child("Preview")
@@ -735,15 +702,23 @@ impl Ide {
     }
 
     pub(crate) fn chat_panel(&self, cx: &mut Cx) -> Div {
+        let pane = col().bg(rgb(BG)).child(self.chat_header(cx).bg(rgb(BASE)));
+        self.chat_content(pane, cx)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn chat_screen(&self, cx: &mut Cx) -> Div {
+        self.chat_content(col().child(self.chat_header(cx)), cx)
+    }
+
+    fn chat_content(&self, pane: Div, cx: &mut Cx) -> Div {
         let c = &self.chat;
-        let pane = col()
+        let pane = pane
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(BG))
             .text_color(rgb(TEXT))
-            .text_size(px(12.))
-            .child(self.chat_header(cx));
+            .text_size(px(12.));
         if c.config {
             return pane.child(self.chat_settings(cx));
         }

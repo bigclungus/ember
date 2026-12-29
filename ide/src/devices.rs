@@ -204,10 +204,11 @@ fn panel(controls: Stateful<Div>) -> Div {
         .size_full()
         .min_h_0()
         .min_w_0()
-        .when(!cfg!(target_family = "wasm"), |p| p.min_w(px(368.)))
+        .when(!cfg!(target_family = "wasm"), |p| {
+            p.min_w(px(368.)).bg(rgb(BG))
+        })
         .text_color(rgb(TEXT))
         .text_size(px(12.))
-        .bg(rgb(BG))
         .child(controls)
 }
 

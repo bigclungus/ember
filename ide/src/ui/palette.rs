@@ -202,7 +202,7 @@ impl Ide {
             .occlude()
             .items_center()
             .pt(px(top))
-            .bg(rgba(0x05080d80))
+            .bg(backdrop(0x80))
             .child(popup)
     }
 }

@@ -259,7 +259,7 @@ export function createShare(host: Host) {
   dialog.innerHTML = `
     <style>
       #sharing { color:#dce2ee; background:#171b24; border:1px solid #394152; border-radius:8px; padding:18px; width:min(390px,84vw); font:14px/1.5 system-ui,sans-serif }
-      #sharing::backdrop { background:#0007 }
+      #sharing::backdrop { background:color-mix(in srgb, var(--shell) 47%, transparent) }
       #sharing h2 { font-size:16px; margin:0 0 12px }
       #sharing :is(input,button) { color:inherit; border:1px solid #394152; background:#222936; padding:7px 10px; font:inherit; border-radius:4px }
       #sharing input { background:#10141d; width:100%; box-sizing:border-box; margin:5px 0 }

@@ -311,6 +311,7 @@ impl Ide {
         let (width, height) = content_size(w);
         let phone = width < 660.;
         let gap = if phone { 0. } else { 24. };
+        let fullscreen = phone && cfg!(target_family = "wasm");
         let stale = self.project.files.get(&v.path) != v.snapshot.current.as_ref();
         let can_restore = v.text.is_some() && v.text != v.snapshot.current;
         let head = row()
@@ -319,7 +320,7 @@ impl Ide {
             .px_2()
             .flex_none()
             .gap_2()
-            .bg(rgb(BASE))
+            .when(!fullscreen, |b| b.bg(rgb(BASE)))
             .border_b_1()
             .border_color(rgb(EDGE))
             .child(glyph("history", 17., ORANGE))
@@ -365,7 +366,7 @@ impl Ide {
             } else {
                 (height - gap * 2.).clamp(1., 740.)
             }))
-            .bg(rgb(BG))
+            .bg(rgb(if fullscreen { BAR } else { BG }))
             .occlude()
             .overflow_hidden()
             .when(!phone, |b| {
@@ -478,7 +479,7 @@ impl Ide {
                 .gap_1()
                 .flex_none()
                 .h(px(48.))
-                .bg(rgb(BASE))
+                .when(!fullscreen, |b| b.bg(rgb(BASE)))
                 .px_2()
                 .border_t_1()
                 .border_color(rgb(EDGE))
@@ -566,7 +567,7 @@ impl Ide {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x05080db0))
+            .bg(backdrop(0xb0))
             .items_center()
             .justify_center()
             .child(body)

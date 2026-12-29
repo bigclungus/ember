@@ -25,6 +25,7 @@ pub const ACTIVE: u32 = 0x2b3445;
 pub const GREEN: u32 = 0x76ddba;
 pub const ORANGE: u32 = 0xff9366;
 pub const RED: u32 = 0xff8088;
+// The web build derives the page background and Safari tint from this color.
 const BAR: u32 = 0x101319;
 const SIDE: u32 = 0x12151d;
 const HOVER: u32 = 0x222936;
@@ -55,6 +56,17 @@ fn output_text(id: usize, text: String, focus: &FocusHandle) -> Div {
                 .font_family(MONO),
         )
 }
+// A translucent overlay must leave the web window background unchanged
+// where the canvas meets the browser. Only the foreground should dim there.
+fn backdrop(alpha: u8) -> gpui::Rgba {
+    let color = if cfg!(target_family = "wasm") {
+        BAR
+    } else {
+        0x05080d
+    };
+    rgba((color << 8) | u32::from(alpha))
+}
+
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }

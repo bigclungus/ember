@@ -18,7 +18,10 @@ import {brotliCompressSync,constants} from 'node:zlib';
 import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const out = process.argv[2]+'/';
-const page=readFileSync('next/index.html','utf8');
+// Match the document to the GPUI window before Wasm (or even JS) loads.
+const bar = readFileSync('ide/src/ui.rs','utf8').match(/^const BAR: u32 = 0x([0-9a-f]{6});$/im);
+if (!bar) throw Error('Missing GPUI window color in ide/src/ui.rs');
+const page=readFileSync('next/index.html','utf8').replaceAll('SHELL_COLOR','#'+bar[1]);
 const version = createHash('sha256').update(page);
 // Cache changes to shared workers, relay resources and the manual together.
 for(const file of readdirSync('dist').sort()) {

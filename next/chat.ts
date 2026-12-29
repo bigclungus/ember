@@ -16,7 +16,7 @@ type IO = Check | {action: 'reference'; query: string; limit: number}
 interface Job {
   id: number;
   controller: AbortController;
-  agent: boolean;
+  isTurn: boolean;
   reply?: Reply;
   stream?: RelayBody;
   reading?: boolean;
@@ -204,7 +204,7 @@ export function createDock() {
 
   async function io(id: number, data: string): Promise<string> {
     const job = current;
-    if (job?.id !== id || !job.agent) throw Error('Relay request stopped.');
+    if (job?.id !== id || !job.isTurn) throw Error('Relay request stopped.');
     const signal = job.controller.signal;
     const request: IO = JSON.parse(data);
     if (request.action === 'check') return check(request, signal);
@@ -259,7 +259,7 @@ export function createDock() {
         return '';
       }
       cancel();
-      const job: Job = {id: ++serial, controller: new AbortController(), agent: command.action === 'begin'};
+      const job: Job = {id: ++serial, controller: new AbortController(), isTurn: command.action === 'begin'};
       current = job;
       if (command.action !== 'begin') {
         void connect(command, job.controller.signal).then(reply => { job.reply = reply; }, error => {

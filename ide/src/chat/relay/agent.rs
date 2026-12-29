@@ -52,10 +52,7 @@ fn fit_request(body: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn payload(model: &Model, mut context: PiContext, effort: &str, tools: bool) -> Result<Value> {
-    if !tools {
-        context.tools = None;
-    }
+fn payload(model: &Model, context: PiContext, effort: &str) -> Result<Value> {
     let options = StreamOptions {
         max_tokens: Some(4096),
         cache_retention: Some(CacheRetention::None),
@@ -69,7 +66,7 @@ fn payload(model: &Model, mut context: PiContext, effort: &str, tools: bool) -> 
     fields.remove("reasoning");
     if !effort.is_empty() {
         let mut reasoning = json!({"effort":effort});
-        if tools && effort != "none" {
+        if effort != "none" {
             reasoning["summary"] = json!("auto");
         }
         fields.insert("reasoning".into(), reasoning);
@@ -256,7 +253,7 @@ fn to_events(
     mut response: Value,
     sent: bool,
     model: Model,
-    allow_tools: bool,
+    agent: bool,
     job: Job,
 ) -> Result<Events> {
     let items = response["output"]
@@ -272,7 +269,7 @@ fn to_events(
         match item["type"].as_str() {
             Some("message" | "reasoning") => {}
             Some("function_call") => {
-                ensure!(allow_tools, "Tools are disabled in Ask mode");
+                validate_tool(agent, item["name"].as_str().context("Missing tool name")?)?;
                 let id = item["call_id"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains('|'))
@@ -359,7 +356,7 @@ impl Relay {
         job.check()?;
         job.emit(Reply::Turn)?;
         job.emit(Reply::Progress("Waiting for response…".into()))?;
-        let data = payload(&model, context, effort, agent)?;
+        let data = payload(&model, context, effort)?;
         job.check()?;
         #[cfg(not(target_family = "wasm"))]
         let body = self.request("responses", Some(data), 180)?;
@@ -395,7 +392,7 @@ impl Prompt {
         config.tool_execution = ToolExecutionMode::Sequential;
         let prompt = self;
         let mut context = AgentContext {
-            system_prompt: prompt.system(job).await,
+            system_prompt: system(prompt.agent),
             ..AgentContext::default()
         };
         for (question, answer) in &prompt.history {
@@ -415,9 +412,7 @@ impl Prompt {
         let question = prompt.question.clone();
         let effort = prompt.effort.clone();
         let agent = prompt.agent;
-        if agent {
-            context.tools = tools::registered(prompt, job.clone());
-        }
+        context.tools = tools::registered(prompt, job.clone());
         let stream: pi_core::StreamFn = {
             let relay = Arc::new(relay);
             let job = job.clone();

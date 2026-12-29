@@ -1,6 +1,6 @@
 //! Pi validates arguments and dispatches these five Ember tools. They operate
 //! on the request snapshot and never use the execution environment.
-use super::{Job, Prompt, Reply, clip, workspace_path};
+use super::{Job, Prompt, Reply, clip, tool_names, workspace_path};
 use pi_agent::{AgentTool, AgentToolRef, ToolContext, ToolExecutionMode, ToolResult};
 use pi_core::AbortSignal;
 use pi_tools::ToolError;
@@ -17,42 +17,44 @@ struct EmberTool {
 }
 
 pub(super) fn registered(prompt: Prompt, job: Job) -> Vec<AgentToolRef> {
-    let prompt = Arc::new(Mutex::new(prompt));
-    let tool = |name: &'static str,
-                description: &'static str,
-                args: &'static [&'static str]|
-     -> AgentToolRef {
-        Arc::new(EmberTool {
-            name,
-            description,
-            args,
-            prompt: prompt.clone(),
-            job: job.clone(),
-        })
-    };
-    vec![
-        tool(
+    const SCHEMAS: &[(&str, &str, &[&str])] = &[
+        (
             "reference",
             "Search the Ember manual, libraries and examples.",
             &["query"],
         ),
-        tool(
+        (
             "read",
             "Read an attached file from line, or list workspace paths from line when path is empty.",
             &["path", "line"],
         ),
-        tool("search", "Find literal text in the workspace.", &["query"]),
-        tool(
+        ("search", "Find literal text in the workspace.", &["query"]),
+        (
             "check",
             "For workspace builds or isolated CPU runs, use language 'build' or 'run' and source equal to the entry path (empty for current). For scratch checks use language 'ember' or 'asm' and literal source. No peripheral execution.",
             &["language", "source"],
         ),
-        tool(
+        (
             "propose",
             "Write one exact, unique snippet replacement immediately. For a new or empty file use empty before and full contents in after.",
             &["path", "before", "after"],
         ),
-    ]
+    ];
+    let names = tool_names(prompt.agent);
+    let prompt = Arc::new(Mutex::new(prompt));
+    SCHEMAS
+        .iter()
+        .filter(|(name, _, _)| names.contains(name))
+        .map(|&(name, description, args)| {
+            Arc::new(EmberTool {
+                name,
+                description,
+                args,
+                prompt: prompt.clone(),
+                job: job.clone(),
+            }) as AgentToolRef
+        })
+        .collect()
 }
 
 fn bounded(text: &str) -> &str {
