@@ -214,6 +214,45 @@ fn ask_accepts_json_output_without_exposing_tools() {
 }
 
 #[test]
+fn confirmed_stream_without_final_output_uses_completed_items() {
+    let response = sse(&[
+        json!({"type":"response.output_item.done","output_index":0,"item":message()}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ]);
+    let (result, replies, _) = run(prompt(false), vec![response]);
+    result.unwrap();
+    assert!(matches!(replies.last(), Some(Reply::Answer(_, answer)) if answer == "Checked."));
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r, Reply::Text(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ask_rejects_a_tool_call_before_dispatch_for_both_formats() {
+    let response = json!({"status":"completed","output":[{
+        "type":"function_call","name":"read","id":"fc_a","call_id":"call_a",
+        "arguments":r#"{"path":"main.mbr","line":"1"}"#
+    }]});
+    for reply in [
+        ("200 OK", "application/json", response.to_string()),
+        sse(&[json!({"type":"response.completed","response":response})]),
+    ] {
+        let (result, replies, _) = run(prompt(false), vec![reply]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Tools are disabled"), "{error}");
+        assert!(
+            replies
+                .iter()
+                .all(|r| matches!(r, Reply::Turn | Reply::Progress(_)))
+        );
+    }
+}
+
+#[test]
 fn bad_request_is_terminal_and_does_not_echo_relay_data() {
     let body = json!({"error":{"param":"tools","message":"private-source synthetic-key"}});
     let (result, replies, _) = run(
@@ -245,56 +284,40 @@ fn interrupted_stream_never_dispatches_unconfirmed_tools() {
 }
 
 #[test]
-fn agent_tool_schemas_match_the_web_ide() {
-    // Import the web declarations directly with the same Node used by build.rs.
-    // Keep the desktop tool allowlist explicit even if the web client adds tools.
-    let output = std::process::Command::new("node")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "--input-type=module",
-            "-e",
-            r#"
-            import { tools } from "../web/ide-relay.ts";
-            console.log(JSON.stringify(tools.map(t => t.function)));
-        "#,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let browser: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+fn shared_agent_exposes_only_the_workspace_tool_schemas() {
     let reply = json!({"status":"completed","output":[message()]});
     let (result, _, requests) = run(
         prompt(true),
         vec![("200 OK", "application/json", reply.to_string())],
     );
     result.unwrap();
-    fn schemas(tools: &[Value]) -> Value {
-        let mut schemas = json!({});
-        for tool in tools {
-            let mut parameters = tool["parameters"].clone();
-            for property in parameters["properties"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-            {
-                property.as_object_mut().unwrap().remove("description");
-            }
-            parameters["required"]
-                .as_array_mut()
-                .unwrap()
-                .sort_by_key(Value::to_string);
-            schemas[tool["name"].as_str().unwrap()] = parameters;
+
+    // Both hosts now use these Rust declarations. Pin the actual wire schema
+    // so changing the local tool set cannot accidentally expand model access.
+    let expected: [(&str, &[&str]); 5] = [
+        ("reference", &["query"]),
+        ("read", &["path", "line"]),
+        ("search", &["query"]),
+        ("check", &["language", "source"]),
+        ("propose", &["path", "before", "after"]),
+    ];
+    let tools = requests[0]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), expected.len());
+    for (name, args) in expected {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(tool["type"], "function");
+        let params = &tool["parameters"];
+        assert_eq!(params["type"], "object");
+        assert_eq!(params["additionalProperties"], false);
+        let props = params["properties"].as_object().unwrap();
+        let required = params["required"].as_array().unwrap();
+        assert_eq!(props.len(), args.len());
+        assert_eq!(required.len(), args.len());
+        for &key in args {
+            assert_eq!(props[key]["type"], "string");
+            assert!(required.iter().any(|arg| arg == key));
         }
-        schemas
     }
-    assert_eq!(
-        schemas(requests[0]["tools"].as_array().unwrap()),
-        schemas(&browser)
-    );
 }
 
 #[test]

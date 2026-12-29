@@ -66,6 +66,7 @@ function connectAgent() {
   frame.fetch = async (url, opts) => {
     if (!String(url).startsWith('http://127.0.0.1:29422/')) return get(url, opts);
     if (!opts.body) return frame.Response.json({data:[{id:'sol-6.2'}]});
+    if (!String(url).endsWith('/v1/responses')) throw Error("Wrong relay endpoint");
     const index = window.requests.push(JSON.parse(opts.body)) - 1;
     if (index === 3) await new Promise(resolve => { window.allowCreation = resolve; });
     const call = [
@@ -74,10 +75,26 @@ function connectAgent() {
       ['check', {language:'run',source:''}],
       ['propose', {path:'/src/created.mbr',before:'',after:'// hello'}],
     ][index];
-    const message = {role:'assistant', content:call ? 'Interim '+index : 'Finished'};
-    if (call) message.tool_calls=[{type:'function',id:'call_'+index,
-      function:{name:call[0],arguments:JSON.stringify(call[1])}}];
-    return frame.Response.json({choices:[{message, finish_reason:call?'tool_calls':'stop'}]});
+    const text = call ? 'Interim '+index : 'Finished';
+    const output = [{type:'message', role:'assistant', status:'completed', id:'msg_'+index,
+      content:[{type:'output_text',text,annotations:[]}]}];
+    if (call) output.push({type:'function_call', id:'fc_'+index, call_id:'call_'+index,
+      status:'completed', name:call[0],arguments:JSON.stringify(call[1])});
+    const response = {id:'resp_'+index,status:'completed',output};
+    if (index === 5) {
+      opts.signal.addEventListener('abort', () => { window.stopped = true; }, {once:true});
+      return new Response(new ReadableStream({start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"partial"}\n\n'));
+      }}), {headers:{'content-type':'text/event-stream'}});
+    }
+    if (index % 2) return Response.json(response);
+    const events = [
+      {type:'response.output_text.delta',output_index:0,delta:text},
+      ...output.map((item, output_index)=>({type:'response.output_item.done',output_index,item})),
+      {type:'response.completed',response:{...response,output:[]}},
+    ];
+    return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),
+      {headers:{'content-type':'text/event-stream'}});
   };
 }
 
@@ -428,17 +445,34 @@ try {
   await wait(350);
   await click(1265,683);
   await until(() => window.requests.length === 6);
-  assert.match(await inPage(() => window.requests[5].messages.at(-1).content), /follow up/);
+  assert.match(await inPage(() => JSON.stringify(window.requests[5].input.at(-1))), /follow up/);
   const report = await inPage(() => ({
-    initial:window.requests[0].messages.at(-1).content,
-    messages:JSON.stringify(window.requests[4].messages),
+    initial:JSON.stringify(window.requests[0].input),
+    tools:window.requests[0].tools.map(t=>t.name),
+    replay:window.requests[4].input.filter(i=>i.type==="function_call_output").map(i=>i.call_id),
+    messages:JSON.stringify(window.requests[4].input),
     files:JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
   }));
+  assert.deepEqual(report.tools.sort(), ['check','propose','read','reference','search']);
+  assert.deepEqual(report.replay, ['call_0','call_1','call_2','call_3']);
   assert.match(report.initial, /open_tabs/);
   assert.doesNotMatch(report.initial,/triangular/);
   assert.match(report.messages, /Program halted/);
   assert.match(report.files['main.mbr'], /Select a line number/);
   assert.equal(report.files['src/created.mbr'], '// hello');
+  await wait(550);
+  await click(1265,683); // Stop while the browser is reading a partial SSE response.
+  await until(() => window.stopped);
+  await wait(350);
+  await click(969,684); // Ask must send no tools.
+  await wait(300);
+  await click(993,635);
+  await send('Input.insertText',{text:'Explain this.'});
+  await wait(400);
+  await click(1265,683);
+  await until(() => window.requests.length === 7);
+  assert.equal(await inPage(() => window.requests[6].tools?.length ?? 0), 0);
+  await wait(500);
   await click(1279,64);
   await wait(600);
   await click(357,61);

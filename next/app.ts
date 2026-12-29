@@ -8,7 +8,7 @@ import {load, loadLegacy, save, openFolder, openZip, downloadZip, listLocalWorks
 const pending: unknown[] = [];
 const revisions = createHistoryStore(location.hash, historywarning => pending.push({historywarning}));
 let archive = '';
-const dock=createDock(message=>pending.push(message));
+const dock=createDock();
 let current: Workspace;
 let people: unknown;
 const share = createShare({
@@ -96,8 +96,6 @@ function host(command: string, data: string): string {
         share.select(selection);
         break;
       }
-      case 'valid':return dock.valid(Number(data))?'yes':'no';
-      case 'written':dock.result(JSON.parse(data));break;
       case 'references': return JSON.stringify(references);
       case 'activity-bar':
         if (data) localStorage.setItem(activityBarKey, data);
@@ -198,7 +196,7 @@ function bind_editor(replace: (selected: string, text: string) => boolean, flush
   document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   window.addEventListener('pagehide', flush);
 }
-Object.assign(globalThis,{EmberNext:{host, bind_editor, boardPicture:engine.picture}});
+Object.assign(globalThis,{EmberNext:{host, chatIO:dock.io, bind_editor, boardPicture:engine.picture}});
 
 async function boot() {
   const historyReady = revisions.load().then(value => { archive = value; });

@@ -1,11 +1,12 @@
 //! Pi validates arguments and dispatches these five Ember tools. They operate
 //! on the request snapshot and never use the execution environment.
-use super::{Job, Prompt, Reply, clip};
+use super::{Job, Prompt, Reply, clip, workspace_path};
 use pi_agent::{AgentTool, AgentToolRef, ToolContext, ToolExecutionMode, ToolResult};
 use pi_core::AbortSignal;
 use pi_tools::ToolError;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 struct EmberTool {
     name: &'static str,
@@ -70,7 +71,7 @@ impl EmberTool {
             prompt
                 .files
                 .iter()
-                .find(|f| Some(f.path.as_str()) == args["path"].as_str())
+                .find(|f| Some(f.path.as_str()) == args["path"].as_str().map(workspace_path))
                 .and_then(|f| f.path.rsplit('/').next())
                 .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
                 .map_or("file", |name| clip(name, 80))
@@ -105,6 +106,9 @@ impl EmberTool {
             "check"
                 if [
                     "Compiled\n",
+                    "Compiled. EmberASM excerpt",
+                    "Isolated CPU (no peripherals) · Program halted",
+                    "Isolated CPU (no peripherals) · Program finished",
                     "Assembled ",
                     "Checked library ",
                     "Built ",
@@ -161,11 +165,11 @@ impl AgentTool for EmberTool {
         if cancelled() {
             return Err(ToolError::Aborted);
         }
-        let mut prompt = self.prompt.lock().map_err(|_| ToolError::Aborted)?;
+        let mut prompt = self.prompt.lock().await;
         self.job
             .emit(Reply::ToolStart(self.label(&args, &prompt)))
             .map_err(|_| ToolError::Aborted)?;
-        let result = prompt.tool(self.name, &args, &self.job);
+        let result = prompt.tool(self.name, &args, &self.job).await;
         if cancelled() {
             return Err(ToolError::Aborted);
         }
@@ -179,7 +183,7 @@ impl AgentTool for EmberTool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use std::sync::{

@@ -30,6 +30,15 @@ indexmap = {version="2",features=["serde"]}
 ember-asm = { path = "../asm" }
 ember-compiler = { path = "../compiler" }
 
+sha2 = "0.10"
+async-trait = "0.1"
+pi-agent = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-core = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-provider-openai = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-tools = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+wasm-bindgen-futures = "0.4"
+tokio = { version = "1", features = ["sync"] }
+
 [profile.release]
 opt-level = 1
 debug = false

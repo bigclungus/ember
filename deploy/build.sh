@@ -20,7 +20,7 @@ cp node_modules/typescript/LICENSE.txt dist/typescript-license.txt
 cp node_modules/typescript/lib/typescript.js build/web/sdk-typescript.js
 printf '\nexport default ts;\n' >>build/web/sdk-typescript.js
 cp build/web/sdk-typescript.js dist/
-modules=(template-sources.js device-files.js sdk.js sdk-loader.js bus.js machine.js text720.js board-render.js board-worker.js board.js ide-relay.js ide-check.js runtime.js ide-files.js github.js value.js types.js toolchain.js analysis.js language.js compiler.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
+modules=(template-sources.js device-files.js sdk.js sdk-loader.js bus.js machine.js text720.js board-render.js board-worker.js board.js ide-check.js runtime.js ide-files.js github.js value.js types.js toolchain.js analysis.js language.js compiler.js debugger.js assembler.js program-storage.js cpu.js ember_cpu_web.wasm)
 cp deploy/start deploy/app-index.json build/deploy/{server,rooms}.mjs "${modules[@]/#/build/web/}" dist/
 cp node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2 dist/mono.woff2
 cp node_modules/@fontsource/jetbrains-mono/LICENSE dist/mono-license.txt

@@ -1,6 +1,6 @@
 [package]
 name = "ember-ide"
-version = "0.1.25"
+version = "0.1.26"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -42,11 +42,11 @@ ureq = { version = "~3.5.2", features = ["json"] }
 hex = "0.4"
 url = "2"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt", "time"] }
-pi-agent = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
-pi-core = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
-pi-provider-openai = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
-pi-tools = { git = "https://github.com/jhead/pi-rs", rev = "08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b" }
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+pi-agent = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-core = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-provider-openai = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
+pi-tools = { git = "https://github.com/jhead/pi-rs", rev = "95072d9c3717e0db3d2ac762014f7819a4653b8e" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.16"

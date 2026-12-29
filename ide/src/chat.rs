@@ -1,13 +1,13 @@
 //! RelayPool chat. Credentials, drafts, history and tool requests belong only to
 //! this window. Switching workspaces drops the session and cancels its job.
+#[cfg(target_family = "wasm")]
+#[path = "chat/browser.rs"]
+mod browser;
 #[path = "chat/context.rs"]
 mod context;
 #[cfg(not(target_family = "wasm"))]
 mod login;
-#[cfg(not(target_family = "wasm"))]
-mod relay;
-#[cfg(target_family = "wasm")]
-#[path = "chat/browser.rs"]
+#[path = "chat/relay.rs"]
 mod relay;
 use crate::{
     Cx, Ide,
@@ -16,7 +16,6 @@ use crate::{
         tip, tool,
     },
 };
-#[cfg(not(target_family = "wasm"))]
 use anyhow::Result;
 use context::{Attachment, Prompt, Reply};
 use gpui::{
@@ -28,10 +27,9 @@ use gpui_component::{
     select::{SearchableVec, Select, SelectState},
     text::TextView,
 };
-use relay::Relay;
 #[cfg(not(target_family = "wasm"))]
-use relay::{Job, Patch};
-#[cfg(not(target_family = "wasm"))]
+use relay::Job;
+use relay::{Patch, Relay};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::{
@@ -218,7 +216,7 @@ impl Activity {
 #[cfg(not(target_family = "wasm"))]
 type Running = (Receiver<Reply>, Arc<AtomicBool>);
 #[cfg(target_family = "wasm")]
-type Running = relay::Running;
+type Running = browser::Running;
 
 pub(crate) struct Chat {
     base: Field,
@@ -235,8 +233,7 @@ pub(crate) struct Chat {
     prompt: String,
     activity: Activity,
     last: String,
-    #[cfg(not(target_family = "wasm"))]
-    write: Option<(Patch, mpsc::Sender<Result<(), String>>)>,
+    write: Option<(Patch, tokio::sync::oneshot::Sender<Result<(), String>>)>,
     preview: Option<serde_json::Value>,
     scroll: ScrollHandle,
 }
@@ -275,7 +272,6 @@ impl Chat {
             prompt: String::new(),
             activity: Activity::default(),
             last: String::new(),
-            #[cfg(not(target_family = "wasm"))]
             write: None,
             preview: None,
             scroll: ScrollHandle::new(),
@@ -283,15 +279,12 @@ impl Chat {
     }
 
     fn cancel(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.write = None;
-        }
+        self.write = None;
         if let Some(job) = self.running.take() {
             #[cfg(not(target_family = "wasm"))]
             job.1.store(true, Ordering::Relaxed);
             #[cfg(target_family = "wasm")]
-            job.cancel();
+            drop(job);
             self.status = "Stopped".into();
         }
     }
@@ -427,7 +420,6 @@ impl Chat {
                     self.activity.end_tool(detail, success);
                     self.scroll.scroll_to_bottom();
                 }
-                #[cfg(not(target_family = "wasm"))]
                 Reply::Write(patch, ack) => {
                     self.write = Some((patch, ack));
                     break;
@@ -537,11 +529,9 @@ impl Ide {
             .map(|(path, code)| Attachment {
                 path: path.clone(),
                 line: 1,
-                #[cfg(not(target_family = "wasm"))]
                 start: 0,
                 code: code.clone(),
                 editable: true,
-                #[cfg(not(target_family = "wasm"))]
                 version: Sha256::digest(code.as_bytes()).into(),
             })
             .collect()
@@ -568,7 +558,6 @@ impl Ide {
         let Some(connection) = &self.chat.connection else {
             return;
         };
-        #[cfg(not(target_family = "wasm"))]
         let relay = connection.relay.clone();
         let (model, effort) = connection.selection(cx);
         let question = self.chat.question.read(cx).value().trim().to_owned();
@@ -602,7 +591,7 @@ impl Ide {
         #[cfg(not(target_family = "wasm"))]
         self.chat.spawn(move |job| prompt.ask(relay, job));
         #[cfg(target_family = "wasm")]
-        self.chat.request(prompt);
+        self.chat.request(prompt, relay);
         self.chat.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -611,7 +600,6 @@ impl Ide {
     // edit. The relay worker cannot race ahead with a stale file snapshot.
     pub(crate) fn poll_chat(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         let changed = self.chat.poll(w, cx);
-        #[cfg(not(target_family = "wasm"))]
         if let Some((patch, ack)) = self.chat.write.take() {
             let result = self.write_chat(patch, w, cx);
             if let Err(e) = &result {
@@ -624,7 +612,6 @@ impl Ide {
         changed
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn write_chat(&mut self, patch: Patch, w: &mut Window, cx: &mut Cx) -> Result<()> {
         let path = &patch.path;
         anyhow::ensure!(
@@ -632,7 +619,15 @@ impl Ide {
             "Read-only request or invalid path"
         );
         let old = if patch.create {
+            #[cfg(not(target_family = "wasm"))]
             self.project.validate_new_file(path)?;
+            #[cfg(target_family = "wasm")]
+            {
+                anyhow::ensure!(
+                    !self.project.files.contains_key(path),
+                    "File already exists"
+                );
+            }
             anyhow::ensure!(
                 patch.start == 0 && patch.before.is_empty() && patch.after.len() <= 1_000_000,
                 "Invalid new file"
@@ -662,49 +657,84 @@ impl Ide {
 
         // Use the same checked, atomic save and no-clobber create paths as
         // the editor. A disk conflict must leave the open buffer untouched.
-        if patch.create && self.project.root.is_some() {
-            self.project.create_local(path, &next)?;
-        } else {
-            self.project.files.insert(path.clone(), next.clone());
-            let result = if self.project.root.is_some() {
-                self.project.save(path)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if patch.create && self.project.root.is_some() {
+                self.project.create_local(path, &next)?;
             } else {
-                self.project.autosave()
-            };
-            if patch.create {
-                self.project.files.remove(path);
-            } else {
-                self.project.files.insert(path.clone(), old.clone());
+                self.project.files.insert(path.clone(), next.clone());
+                let result = if self.project.root.is_some() {
+                    self.project.save(path)
+                } else {
+                    self.project.autosave()
+                };
+                if patch.create {
+                    self.project.files.remove(path);
+                } else {
+                    self.project.files.insert(path.clone(), old.clone());
+                }
+                result?;
             }
-            result?;
+            if self.project.root.is_some() {
+                self.folders.cancel_scan();
+            }
         }
-        if self.project.root.is_some() {
-            self.folders.cancel_scan();
+        #[cfg(target_family = "wasm")]
+        {
+            let total: usize = self.project.files.values().map(String::len).sum();
+            anyhow::ensure!(
+                total - old.len() + next.len() <= 8_000_000,
+                "Workspace size limit reached"
+            );
+            if patch.create {
+                anyhow::ensure!(
+                    self.project.files.len() < 512 && path.split('/').count() <= 32,
+                    "Workspace file limit reached"
+                );
+                self.project.dirs = self.project.checked_dirs(Some(path), None)?;
+            }
         }
         if patch.create {
             self.project.files.insert(path.clone(), old);
         }
+        #[cfg(not(target_family = "wasm"))]
         let focus = w.focused(cx);
         if !self.editors.contains_key(path) {
+            #[cfg(target_family = "wasm")]
+            self.open_background(path, w, cx);
+            #[cfg(not(target_family = "wasm"))]
             self.open(path, None, w, cx);
         }
         self.editors[path].update(cx, |ed, cx| {
             ed.set_selected_range(range, cx);
             ed.replace(patch.after, w, cx);
         });
+        #[cfg(not(target_family = "wasm"))]
         if let Some(handle) = focus {
             handle.focus(w, cx);
         }
         self.project.files.insert(path.clone(), next);
         if patch.create {
+            #[cfg(not(target_family = "wasm"))]
             if path == crate::project::WORKSPACE {
                 self.project.entry = crate::project::primary(&self.project.files);
             }
             self.project.normalize();
         }
         self.pending_symbols.insert(path.clone());
-        self.modified_by("Agent", cx);
-        self.breakpoints(cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.modified_by("Agent", cx);
+            self.breakpoints(cx);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.edited_by("Agent", cx);
+            anyhow::ensure!(
+                self.storage_error.is_empty(),
+                "Edited in memory only. Download a ZIP before reloading."
+            );
+        }
         self.status = format!("Agent wrote {path}");
         Ok(())
     }
@@ -929,7 +959,7 @@ fn agent_writes_acknowledge_editor_and_disk_or_reject_conflicts(cx: &mut gpui::T
             s.chat.agent = true;
             let (tx, rx) = mpsc::channel();
             s.chat.running = Some((rx, Arc::new(AtomicBool::new(false))));
-            let (ack, done) = mpsc::channel();
+            let (ack, mut done) = tokio::sync::oneshot::channel();
             assert!(tx.send(Reply::Write(edit("// one", "// two"), ack)).is_ok());
             assert!(s.poll_chat(w, cx));
             assert!(done.try_recv().unwrap().is_ok());

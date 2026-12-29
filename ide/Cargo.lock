@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ide"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -6356,7 +6356,7 @@ dependencies = [
 [[package]]
 name = "pi-agent"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "futures",
@@ -6374,34 +6374,39 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "tokio-stream",
+ "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
 name = "pi-core"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "futures-core",
  "futures-util",
+ "getrandom 0.2.17",
  "rand 0.8.8",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
  "tokio-stream",
+ "web-time",
 ]
 
 [[package]]
 name = "pi-http"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "bytes",
  "chrono",
  "futures",
  "futures-core",
  "futures-util",
+ "getrandom 0.3.4",
  "jsonschema",
  "once_cell",
  "percent-encoding",
@@ -6421,7 +6426,7 @@ dependencies = [
 [[package]]
 name = "pi-provider-common"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "pi-core",
  "pi-http",
@@ -6433,7 +6438,7 @@ dependencies = [
 [[package]]
 name = "pi-provider-openai"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6454,7 +6459,7 @@ dependencies = [
 [[package]]
 name = "pi-session"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6470,7 +6475,7 @@ dependencies = [
 [[package]]
 name = "pi-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "parking_lot",
@@ -6483,7 +6488,7 @@ dependencies = [
 [[package]]
 name = "pi-tools"
 version = "0.1.0"
-source = "git+https://github.com/jhead/pi-rs?rev=08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b#08c67ea3d05b0485eb3b5c7e900a885e5eb8c75b"
+source = "git+https://github.com/jhead/pi-rs?rev=95072d9c3717e0db3d2ac762014f7819a4653b8e#95072d9c3717e0db3d2ac762014f7819a4653b8e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

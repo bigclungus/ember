@@ -86,7 +86,7 @@ The server holds temporary signaling messages and encrypted relay packets in mem
 
 Select Ember or assembly in either editor and press Ctrl+I or tap the sparkle icon. Choose **Sign in with Pocket ID** and confirm the connection in the dashboard tab. Users with dashboard access receive a separate chat session for up to one hour. The RelayPool key stays on the server. Connection settings and conversation stay in memory until reload. Disconnect clears them and revokes the hosted session.
 
-The chat settings gear also lets you connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint.
+The chat settings gear also lets you connect your own trusted RelayPool API base (including `/v1`) and token. For a custom relay, enable the OpenAI-compatible `/models` and `/responses` endpoints. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint.
 
 On phones, chat occupies the screen. The model and reasoning controls are below the message box. Chat selects Sol 6.2 with medium reasoning when the relay advertises it. Otherwise both choices default to auto.
 

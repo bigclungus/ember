@@ -118,3 +118,48 @@ impl Ide {
         cursors
     }
 }
+impl Ide {
+    pub(crate) fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.chat_open = false;
+        self.dismiss(w, cx);
+    }
+    pub(crate) fn chat_diagnostics(&self) -> String {
+        self.errors
+            .iter()
+            .take(40)
+            .map(|(at, m)| format!("{}:{}:{} {m}", at.path, at.line, at.col))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn sync_selection(&mut self, cx: &Cx) {
+        if self.share_label == "Share" {
+            return;
+        }
+        let path = &self.project.active;
+        let range = self
+            .current()
+            .map(|e| e.read(cx).selected_range())
+            .unwrap_or(0..0);
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|(p, r)| p == path && r == &range)
+        {
+            return;
+        }
+        let text = self
+            .project
+            .files
+            .get(path)
+            .map(String::as_str)
+            .unwrap_or("");
+        let offset = |i| text.get(..i).unwrap_or("").encode_utf16().count();
+        host(
+            "select",
+            &json!({"path": path, "start":offset(range.start), "end":offset(range.end)})
+                .to_string(),
+        );
+        self.selection = Some((path.clone(), range));
+    }
+}

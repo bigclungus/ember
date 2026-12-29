@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.26
+
+- Run chat on the same pi-rs agent loop, OpenAI Responses stream parser and workspace tools on desktop and web.
+
 ## 0.1.25
 
 - Share the GPUI chat, hardware editor and live device views across the desktop and browser.

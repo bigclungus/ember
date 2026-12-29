@@ -1,6 +1,6 @@
 //! Pi drives the loop and encodes Responses transcripts, including paired
-//! function IDs and encrypted reasoning. Ember owns HTTP so credentials,
-//! cancellation, redirects and size limits work the same as model discovery.
+//! function IDs and encrypted reasoning. Only HTTP and scheduling depend on
+//! the host. Both clients share request construction, validation and tools.
 use super::*;
 use pi_agent::{AgentContext, AgentLoopConfig, AgentMessage, ToolExecutionMode};
 use pi_core::{
@@ -12,6 +12,9 @@ use pi_provider_openai::{
     openai_responses::build_body_for, openai_responses_shared::ResponsesStreamProcessor,
 };
 use std::collections::{BTreeMap, HashSet};
+#[cfg(not(target_family = "wasm"))]
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
 
 // The relay bounds each request, not the number of times an agent can
 // call tools. Evict complete exchanges only, never half of a call batch.
@@ -132,16 +135,43 @@ impl Summaries {
 
 // Stream text directly to the UI. Only completed output items can drive Pi's
 // tools. Some gateways omit the final output array, others send only that array.
-fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
+async fn read_response(
+    #[cfg(not(target_family = "wasm"))] mut body: ureq::Body,
+    #[cfg(target_family = "wasm")] body: String,
+    job: &Job,
+) -> Result<(Value, bool)> {
+    const MAX_BYTES: usize = 2_000_000;
+    #[cfg(not(target_family = "wasm"))]
+    let streaming = body.mime_type() == Some("text/event-stream");
+    #[cfg(target_family = "wasm")]
+    let streaming = body == "sse";
     let mut sent = false;
     let mut summaries = Summaries::default();
     let mut completed = BTreeMap::new();
-    let mut response = if body.mime_type() == Some("text/event-stream") {
-        let reader = BufReader::new(body.with_config().limit(2_000_000).reader());
+    let mut response = if streaming {
+        #[cfg(not(target_family = "wasm"))]
+        let mut lines = BufReader::new(body.with_config().limit(MAX_BYTES as u64).reader()).lines();
         let mut terminal = None;
-        for line in reader.lines() {
+        loop {
             job.check()?;
-            let line = line.context("Interrupted relay stream")?;
+            #[cfg(not(target_family = "wasm"))]
+            let Some(line) = lines
+                .next()
+                .transpose()
+                .context("Interrupted relay stream")?
+            else {
+                break;
+            };
+            #[cfg(target_family = "wasm")]
+            let line = {
+                // Browser transport skips blank lines and reports EOF as "".
+                let line = job.io(json!({"action":"line"})).await?;
+                if line.is_empty() {
+                    break;
+                }
+                line
+            };
+            job.check()?;
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
@@ -196,10 +226,16 @@ fn read_response(mut body: ureq::Body, job: &Job) -> Result<(Value, bool)> {
         }
         terminal.context("Relay stream ended prematurely")?
     } else {
-        body.with_config()
-            .limit(2_000_000)
-            .read_json::<Value>()
-            .context("Malformed relay response")?
+        #[cfg(not(target_family = "wasm"))]
+        let bytes = body
+            .with_config()
+            .limit(MAX_BYTES as u64)
+            .read_to_vec()
+            .context("Interrupted relay response")?;
+        #[cfg(target_family = "wasm")]
+        let bytes = body.into_bytes();
+        ensure!(bytes.len() <= MAX_BYTES, "Relay response too large");
+        serde_json::from_slice::<Value>(&bytes).context("Malformed relay response")?
     };
     job.check()?;
     ensure!(
@@ -254,7 +290,7 @@ fn to_events(
         }
     }
     let (sink, stream) = Events::channel(4);
-    tokio::spawn(async move {
+    let produce = async move {
         let mut output = AssistantMessage::pending(model.api.as_str(), &model.provider, &model.id);
         let mut processor = ResponsesStreamProcessor::new(Default::default());
         let result: Result<DoneReason> = async {
@@ -303,15 +339,19 @@ fn to_events(
             }
         };
         sink.send(terminal).await;
-    });
+    };
+    #[cfg(not(target_family = "wasm"))]
+    tokio::spawn(produce);
+    #[cfg(target_family = "wasm")]
+    wasm_bindgen_futures::spawn_local(produce);
     Ok(stream)
 }
 
-impl Prompt {
-    fn step(
+impl Relay {
+    async fn step(
+        &self,
         agent: bool,
         effort: &str,
-        relay: &Relay,
         model: Model,
         context: PiContext,
         job: &Job,
@@ -321,11 +361,26 @@ impl Prompt {
         job.emit(Reply::Progress("Waiting for response…".into()))?;
         let data = payload(&model, context, effort, agent)?;
         job.check()?;
-        let body = relay.request("responses", Some(data), 180)?;
-        let (response, sent) = read_response(body, job)?;
+        #[cfg(not(target_family = "wasm"))]
+        let body = self.request("responses", Some(data), 180)?;
+        #[cfg(target_family = "wasm")]
+        let body = job.io(json!({"action":"responses","body":data})).await?;
+        let (response, sent) = read_response(body, job).await?;
         to_events(response, sent, model, agent, job.clone())
     }
+}
+
+impl Prompt {
+    // Native transport is synchronous and bounded, on a dedicated worker.
+    #[cfg(not(target_family = "wasm"))]
     pub(in crate::chat) fn ask(self, relay: Relay, job: &Job) -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()?
+            .block_on(self.ask_async(relay, job))
+    }
+
+    pub(in crate::chat) async fn ask_async(self, relay: Relay, job: &Job) -> Result<()> {
         job.check()?;
         // Pi pairs call_id and fc_* IDs only for its OpenAI provider.
         let mut model = Model::new(
@@ -340,7 +395,7 @@ impl Prompt {
         config.tool_execution = ToolExecutionMode::Sequential;
         let prompt = self;
         let mut context = AgentContext {
-            system_prompt: prompt.system(),
+            system_prompt: prompt.system(job).await,
             ..AgentContext::default()
         };
         for (question, answer) in &prompt.history {
@@ -364,26 +419,34 @@ impl Prompt {
             context.tools = tools::registered(prompt, job.clone());
         }
         let stream: pi_core::StreamFn = {
+            let relay = Arc::new(relay);
             let job = job.clone();
             Arc::new(move |model, context, _| {
-                // Synchronous, bounded transport runs on Ember's dedicated worker,
-                // so neither a UI thread nor a shared Tokio executor is blocked.
-                let result = Self::step(agent, &effort, &relay, model, context, &job)
-                    .map_err(|e| AiError::other(e.to_string()));
-                Box::pin(std::future::ready(result))
+                let relay = relay.clone();
+                let job = job.clone();
+                let effort = effort.clone();
+                Box::pin(async move {
+                    relay
+                        .step(agent, &effort, model, context, &job)
+                        .await
+                        .map_err(|e| AiError::other(e.to_string()))
+                })
             })
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()?;
-        let transcript = runtime.block_on(pi_agent::run_agent_loop(
+        #[cfg(not(target_family = "wasm"))]
+        let signal = None;
+        #[cfg(target_family = "wasm")]
+        let signal = Some(job.signal.clone());
+        let transcript = pi_agent::run_agent_loop(
             vec![input],
             context,
             config,
             Arc::new(|_| Box::pin(std::future::ready(()))),
-            None,
+            signal,
             stream,
-        ))?;
+        )
+        .await?;
+        job.check()?;
         let Some(AgentMessage::Assistant(final_message)) = transcript.last() else {
             bail!("No final answer")
         };

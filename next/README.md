@@ -2,7 +2,7 @@
 
 [Open Ember](https://apps.clung.us/ember/) in a desktop browser with WebGPU or WebGL2. Earlier browser workspaces migrate on first use. Press F1 for **Recover earlier browser workspace** if you already used both editors. Old bookmarks, invitations and local fork links open the same editor.
 
-The browser runs the GPUI editor, Explorer, chat, hardware setup, live device panels, symbol index, language services, diagnostics, themes and workspace model from `ide/src`. The browser window and commands are in `next/src`. A dedicated worker runs the existing web compiler, assembler and CPU. An independent worker handles checks and tests while debugging.
+The browser runs the GPUI editor, Explorer, chat, hardware setup, live device panels, symbol index, language services, diagnostics, themes and workspace model from `ide/src`. Chat runs the same pi-rs agent loop, Responses parser, workspace tools and edit acknowledgements as desktop. The browser supplies fetch, sign-in and the isolated compiler worker. The browser window and commands are in `next/src`. A dedicated worker runs the existing web compiler, assembler and CPU. An independent worker handles checks and tests while debugging.
 
 - Press F1 for commands, Ctrl or Command + P to open a file, F5 to run, F9 to toggle a breakpoint, F10 to step over, F11 to step into and Shift + F11 to step out. Use the toolbar when a browser reserves a key.
 - Use the top-left activity bar button to hide or restore the column of icons. On phones it stays in place while you swipe through the other toolbar buttons. The browser remembers this choice. Ctrl+B or Cmd+B toggles Explorer separately.

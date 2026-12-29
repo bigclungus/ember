@@ -3,7 +3,6 @@
 mod browser;
 #[path = "../../ide/src/chat.rs"]
 mod chat;
-mod chat_edits;
 mod commands;
 #[path = "../../ide/src/devices.rs"]
 mod devices;
@@ -116,7 +115,6 @@ enum Message {
     Page(frame::Page),
     Board(bool),
     BoardChecked(String),
-    Edit(chat_edits::Edit),
     EditHistory(bool),
     HistoryWarning(String),
     Reveal(String),
@@ -927,7 +925,6 @@ impl Ide {
             Ok(Message::Reveal(path)) => self.open(path.trim_start_matches('/'), None, w, cx),
             Ok(Message::EditHistory(redo)) => self.edit_history(redo, w, cx),
             Ok(Message::HistoryWarning(message)) => self.history.warning = message,
-            Ok(Message::Edit(edit)) => self.agent_edit(edit, w, cx),
             Ok(Message::Page(page)) => {
                 if let Some(frame) = &mut self.frame {
                     frame.accept(page)

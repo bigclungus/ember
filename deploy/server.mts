@@ -30,7 +30,6 @@ const files: Record<string, [string, string]> = {
   '/ide-reference.json': ['ide-reference.json', 'application/json; charset=utf-8'],
   '/ide-stdlib.json': ['ide-stdlib.json', 'application/json; charset=utf-8'],
   '/ide-check.js': ['ide-check.js', 'text/javascript; charset=utf-8'],
-  '/ide-relay.js': ['ide-relay.js', 'text/javascript; charset=utf-8'],
   '/collab-license.txt': ['collab-license.txt', 'text/plain; charset=utf-8'],
   '/fflate-license.txt': ['fflate-license.txt', 'text/plain; charset=utf-8'],
   '/ide-files.js': ['ide-files.js', 'text/javascript; charset=utf-8'],

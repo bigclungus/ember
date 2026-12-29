@@ -1,16 +1,20 @@
 //! No editor handles or filesystem/network tools are exposed to the model.
 //! Pi drives the agent loop. The only tools are scoped to the in-memory snapshot.
+#[path = "relay/agent.rs"]
 mod agent;
+#[path = "relay/tools.rs"]
 mod tools;
+#[cfg(target_family = "wasm")]
+pub(super) use super::browser::{Job, Relay};
 pub(super) use super::context::Reply;
 use super::context::{AGENT_SYSTEM, ASK_SYSTEM, Attachment, Prompt, clip};
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 use super::context::{defaults, workspace_context};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(not(target_family = "wasm"))]
 use std::{
-    io::{BufRead, BufReader},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,12 +23,14 @@ use std::{
     time::Duration,
 };
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub(super) struct Relay {
     pub base: String,
     token: String,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Relay {
     pub fn new(raw: &str, token: String) -> Result<Self> {
         let mut url = url::Url::parse(raw.trim()).context("Enter a valid relay URL")?;
@@ -126,6 +132,7 @@ impl Relay {
 }
 
 /// Never display raw error bodies. They may echo authorization headers or source code.
+#[cfg(not(target_family = "wasm"))]
 fn rejection(body: Value) -> String {
     let error = &body["error"];
     let why = match (error["param"].as_str(), error["code"].as_str()) {
@@ -179,6 +186,7 @@ impl Patch {
             && current.get(self.start..self.start + self.before.len()) == Some(self.before.as_str())
             && current.len() - self.before.len() + self.after.len() <= 1_000_000
     }
+    #[cfg(test)]
     pub fn diff(&self) -> String {
         similar::TextDiff::from_lines(&self.before, &self.after)
             .unified_diff()
@@ -187,12 +195,14 @@ impl Patch {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub(super) struct Job {
     pub tx: Sender<Reply>,
     pub cancelled: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Job {
     fn check(&self) -> Result<()> {
         ensure!(!self.cancelled.load(Ordering::Relaxed), "Cancelled");
@@ -204,6 +214,7 @@ impl Job {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn reference(query: &str, limit: usize) -> String {
     let words: std::collections::BTreeSet<String> = query
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -270,9 +281,30 @@ fn reference(query: &str, limit: usize) -> String {
     out
 }
 
+// GPUI uses workspace-relative paths. Browser tools may still receive the
+// leading slash used by the web compiler. Always resolve inside the snapshot.
+fn workspace_path(path: &str) -> &str {
+    if cfg!(target_family = "wasm") {
+        path.strip_prefix('/').unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+async fn lookup(job: &Job, query: &str, limit: usize) -> Result<String> {
+    job.check()?;
+    #[cfg(target_family = "wasm")]
+    return job
+        .io(json!({"action":"reference","query":query,"limit":limit}))
+        .await;
+    #[cfg(not(target_family = "wasm"))]
+    Ok(reference(query, limit))
+}
+
 impl Prompt {
     // Compile from the same snapshot the user shared. Resolve local workspace
     // overrides, but never fetch external packages or execute board scripts.
+    #[cfg(not(target_family = "wasm"))]
     fn workspace_program(&self, path: &str, run: bool, job: &Job) -> Result<String> {
         use crate::project;
         use ember_cpu::{Cpu, Session};
@@ -399,6 +431,7 @@ impl Prompt {
         bail!("Simulation stopped after one million CPU steps")
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn scratch(&self, src: &str, lang: &str) -> Result<String> {
         ensure!(src.len() <= 50000, "Scratch program too large");
         if lang.to_ascii_lowercase().contains("asm") {
@@ -437,16 +470,35 @@ impl Prompt {
         ))
     }
 
-    fn tool(&mut self, name: &str, args: &Value, job: &Job) -> Result<String> {
+    async fn tool(&mut self, name: &str, args: &Value, job: &Job) -> Result<String> {
         job.check()?;
         let arg = |key: &str| args[key].as_str().context("Invalid arguments");
         match name {
-            "check" if matches!(arg("language")?, "build" | "run") => {
-                self.workspace_program(arg("source")?, arg("language")? == "run", job)
+            "check" => {
+                let language = arg("language")?;
+                let source = arg("source")?;
+                let project = matches!(language, "build" | "run");
+                let source = if project {
+                    workspace_path(source)
+                } else {
+                    source
+                };
+                #[cfg(target_family = "wasm")]
+                return job
+                    .io(json!({
+                        "action":"check", "language":language, "source":source,
+                        "files":self.files, "entry":self.entry,
+                    }))
+                    .await;
+                #[cfg(not(target_family = "wasm"))]
+                if project {
+                    self.workspace_program(source, language == "run", job)
+                } else {
+                    self.scratch(source, language)
+                }
             }
-            "check" => self.scratch(arg("source")?, arg("language")?),
-            "reference" => Ok(reference(arg("query")?, 4500)),
-            "read" if arg("path")?.is_empty() => {
+            "reference" => lookup(job, arg("query")?, 4500).await,
+            "read" if workspace_path(arg("path")?).is_empty() => {
                 let start = arg("line")?.parse::<usize>().unwrap_or(1).max(1);
                 let mut listing = String::new();
                 for (i, f) in self.files.iter().enumerate().skip(start - 1).take(80) {
@@ -464,7 +516,7 @@ impl Prompt {
                 let needle = args["query"].as_str().unwrap_or("").to_lowercase();
                 for f in &self.files {
                     job.check()?;
-                    if name == "read" && f.path != arg("path")? {
+                    if name == "read" && f.path != workspace_path(arg("path")?) {
                         continue;
                     }
                     let start = args["line"]
@@ -491,7 +543,7 @@ impl Prompt {
                 Ok(output)
             }
             "propose" => {
-                let path = arg("path")?;
+                let path = workspace_path(arg("path")?);
                 let before = arg("before")?;
                 let after = arg("after")?;
                 let patch = if let Some(file) = self.files.iter().find(|f| f.path == path) {
@@ -518,21 +570,12 @@ impl Prompt {
                 // for its acknowledgement before making writes visible to any
                 // subsequent tool in this agent's workspace.
                 let start = patch.start;
-                let (tx, rx) = std::sync::mpsc::channel();
+                let (tx, rx) = tokio::sync::oneshot::channel();
                 job.emit(Reply::Write(patch, tx))?;
-                loop {
-                    job.check()?;
-                    match rx.recv_timeout(Duration::from_millis(50)) {
-                        Ok(Ok(())) => break,
-                        Ok(Err(_)) => {
-                            bail!("Editor rejected this write. The file may have changed.")
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            bail!("Editor closed")
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                }
+                rx.await.context("Editor closed")?.map_err(|_| {
+                    anyhow::anyhow!("Editor rejected this write. The file may have changed.")
+                })?;
+                job.check()?;
                 if let Some(file) = self.files.iter_mut().find(|f| f.path == path) {
                     let pos = start - file.start;
                     file.code.replace_range(pos..pos + before.len(), after);
@@ -558,25 +601,31 @@ impl Prompt {
         }
     }
 
-    fn system(&self) -> String {
+    async fn system(&self, job: &Job) -> String {
         if self.agent {
             return AGENT_SYSTEM.into();
         }
         let code = self.files.first().map_or("", |f| f.code.as_str());
-        let docs = reference(&format!("{} {}", self.question, clip(code, 600)), 7000);
+        let query = format!("{} {}", self.question, clip(code, 600));
+        let docs = lookup(job, &query, 7000).await.unwrap_or_default();
+        #[cfg(not(target_family = "wasm"))]
+        let memory = format!(
+            " Memory {} bytes. Stack bottom {}.",
+            ember_cpu::MEMORY_BYTES,
+            ember_cpu::STACK_BOTTOM,
+        );
+        #[cfg(target_family = "wasm")]
+        let memory = "";
         format!(
-            "{ASK_SYSTEM} Keywords {}. Registers {:?}. Operations {:?}. Memory {} bytes. Stack bottom {}.\n{}",
+            "{ASK_SYSTEM} Keywords {}. Registers {:?}. Operations {:?}.{memory}\n{docs}",
             ember_compiler::KEYWORDS,
             ember_asm::REGS,
             ember_asm::OPS,
-            ember_cpu::MEMORY_BYTES,
-            ember_cpu::STACK_BOTTOM,
-            docs
         )
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
 
@@ -666,8 +715,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn agent_lists_open_tabs_then_reads_only_from_attached_files() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn agent_lists_open_tabs_then_reads_only_from_attached_files() {
         let mut p = example();
         p.open_tabs = vec!["main.mbr".into(), "not-shared.mbr".into()];
         p.entry = "main.mbr".into();
@@ -685,23 +734,26 @@ mod tests {
         };
         assert!(
             p.tool("read", &json!({"path":"","line":"121"}), &job)
+                .await
                 .unwrap()
                 .contains("src/149.mbr")
         );
         assert!(
             p.tool("read", &json!({"path":"main.mbr","line":"1"}), &job)
+                .await
                 .unwrap()
                 .contains("let x")
         );
         assert!(
             p.tool("check", &json!({"language":"build","source":""}), &job)
+                .await
                 .unwrap()
                 .starts_with("Built ")
         );
     }
 
-    #[test]
-    fn only_acknowledged_edits_affect_later_reads_and_cpu_runs() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_acknowledged_edits_affect_later_reads_and_cpu_runs() {
         let mut p = example();
         let (tx, rx) = std::sync::mpsc::channel();
         let job = Job {
@@ -709,7 +761,7 @@ mod tests {
             cancelled: Default::default(),
         };
         let editor = std::thread::spawn(move || {
-            for i in 0..3 {
+            for i in 0..4 {
                 let Reply::Write(patch, reply) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
                 else {
                     panic!("missing update")
@@ -719,8 +771,12 @@ mod tests {
                 if i == 1 {
                     assert!(patch.valid("mov a, 1\nhalt"))
                 }
-                if i == 2 {
+                if i >= 2 {
                     assert!(patch.valid("mov a, 2\nhalt"))
+                }
+                if i == 3 {
+                    // Closing the editor drops its acknowledgement.
+                    break;
                 }
                 reply
                     .send(if i == 2 {
@@ -737,21 +793,33 @@ mod tests {
                 &json!({"path":"../outside.asm","before":"","after":"halt"}),
                 &job
             )
+            .await
             .is_err()
         );
         let write =
             |before: &str, after: &str| json!({"path":"sum.asm","before":before,"after":after});
         p.tool("propose", &write("", "mov a, 1\nhalt"), &job)
+            .await
             .unwrap();
-        p.tool("propose", &write("1", "2"), &job).unwrap();
-        assert!(p.tool("propose", &write("2", "3"), &job).is_err());
+        p.tool("propose", &write("1", "2"), &job).await.unwrap();
+        assert!(p.tool("propose", &write("2", "3"), &job).await.is_err());
+        assert_eq!(
+            p.tool("propose", &write("2", "4"), &job)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Editor closed"
+        );
         editor.join().unwrap();
-        let text = p.tool("search", &json!({"query":"mov"}), &job).unwrap();
+        let text = p
+            .tool("search", &json!({"query":"mov"}), &job)
+            .await
+            .unwrap();
         assert_eq!(text.trim(), "sum.asm:1 mov a, 2");
         let run = json!({"language":"run","source":""});
-        assert!(p.tool("check", &run, &job).unwrap().contains("A=2 "));
+        assert!(p.tool("check", &run, &job).await.unwrap().contains("A=2 "));
         job.cancelled.store(true, Ordering::Relaxed);
-        assert!(p.tool("check", &run, &job).is_err());
+        assert!(p.tool("check", &run, &job).await.is_err());
     }
 
     #[test]
@@ -784,5 +852,6 @@ mod tests {
         assert_eq!(p.scratch("halt", "asm").unwrap(), "Assembled 1 words");
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "relay/response_tests.rs"]
 mod response_tests;

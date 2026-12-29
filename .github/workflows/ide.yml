@@ -23,7 +23,6 @@ on:
       - 'web/device-files.ts'
       - 'web/board-example.ts'
       - 'web/ide-files.ts'
-      - 'web/ide-relay.ts'
       - 'web/ide-toml-schema.json'
       - 'web/machine.ts'
       - 'web/sdk-loader.ts'
