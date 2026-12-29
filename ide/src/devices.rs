@@ -5,6 +5,12 @@ use crate::ui::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
+#[cfg(target_family = "wasm")]
+use {
+    anyhow::Result,
+    gpui::{Bounds, Keystroke},
+    std::rc::Rc,
+};
 
 const RAIL: u32 = 0x141820;
 const FIELD: u32 = 0x10131a;
@@ -25,6 +31,8 @@ pub(super) struct HardwareUi {
     page: Page,
     // Use the address so changing the board order keeps the same selection.
     live: Option<u64>,
+    // Index and byte offset in an immutable snapshot, including private VRAM.
+    pub(super) live_bank: Option<(usize, usize)>,
 }
 
 fn caption(text: impl Into<SharedString>) -> Div {
@@ -103,6 +111,7 @@ fn choice(
     icon: (&str, u32),
     label: String,
     selected: bool,
+    compact: bool,
     cx: &mut Cx,
     f: impl Fn(&mut Ide) + 'static,
 ) -> Stateful<Div> {
@@ -110,6 +119,10 @@ fn choice(
         .id(id.into())
         .w_full()
         .h(px(27.))
+        .when(compact, |b| {
+            b.w(px((label.chars().count() as f32 * 7.5 + 45.).min(170.)))
+                .h(px(36.))
+        })
         .flex_none()
         .px_2()
         .gap_2()
@@ -129,6 +142,18 @@ fn choice(
 }
 
 fn rail(id: &'static str, width: f32) -> Stateful<Div> {
+    if width == 0. {
+        return row()
+            .id(id)
+            .min_w_0()
+            .w_full()
+            .flex_none()
+            .h(px(40.))
+            .px_1()
+            .gap_1()
+            .bg(rgb(RAIL))
+            .overflow_x_scroll();
+    }
     col()
         .id(id)
         .flex_none()
@@ -174,22 +199,26 @@ fn detail(id: impl Into<SharedString>) -> Stateful<Div> {
         .gap_2()
 }
 
-fn panel(controls: Div) -> Div {
+fn panel(controls: Stateful<Div>) -> Div {
     col()
         .size_full()
         .min_h_0()
-        .min_w(px(368.))
+        .min_w_0()
+        .when(!cfg!(target_family = "wasm"), |p| p.min_w(px(368.)))
         .text_color(rgb(TEXT))
         .text_size(px(12.))
         .bg(rgb(BG))
         .child(controls)
 }
 
-fn toolbar() -> Div {
+fn toolbar(compact: bool) -> Stateful<Div> {
     row()
+        .id("hardware-tools")
+        .overflow_x_scroll()
+        .min_w_0()
         .w_full()
         .flex_none()
-        .h(px(37.))
+        .h(px(if compact { 42. } else { 37. }))
         .px_2()
         .gap_1()
         .bg(rgb(BASE))
@@ -218,6 +247,7 @@ impl Field {
     pub fn title(self) -> &'static str {
         match self.key {
             "hz" => "Board clock · Hz",
+            "bank_offset" => "Memory bank offset · hex or decimal bytes",
             "base" => "Base address · hex or decimal bytes",
             "bytes" => "Size · bytes, multiple of four",
             "irq" => "Interrupt · 0 to 255, blank for polling",
@@ -275,7 +305,11 @@ impl Field {
         if let Some(options) = options {
             let mut selector = row()
                 .w_full()
-                .h(px(28.))
+                .h(px(if cfg!(target_family = "wasm") {
+                    35.
+                } else {
+                    28.
+                }))
                 .p(px(2.))
                 .gap(px(2.))
                 .rounded(px(4.))
@@ -310,7 +344,7 @@ impl Field {
                                         };
                                         s.ask(Prompt::Board(Field { key, ..self }), "", w, cx);
                                     } else if let Err(e) = s.edit_board(self, option, w, cx) {
-                                        s.error(e);
+                                        s.error(e.to_string());
                                     }
                                     cx.notify();
                                 }))
@@ -356,7 +390,11 @@ impl Field {
         let control = row()
             .id(format!("field-{}-{}-{key}", self.section, self.index))
             .w_full()
-            .h(px(28.))
+            .h(px(if cfg!(target_family = "wasm") {
+                35.
+            } else {
+                28.
+            }))
             .px_2()
             .gap_1()
             .rounded(px(4.))
@@ -398,7 +436,53 @@ fn field_value(field: Field, text: &str) -> Result<Value> {
     })
 }
 
+fn show(panel: Panel) -> Action {
+    #[cfg(target_family = "wasm")]
+    {
+        Action::Show(panel)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        Action::Panel(panel)
+    }
+}
+
 impl Ide {
+    fn hardware_width(&self, w: &Window) -> f32 {
+        #[cfg(target_family = "wasm")]
+        {
+            if self.panel_expanded {
+                f32::from(w.viewport_size().width)
+            } else {
+                self.center_width(w)
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.center_width(w).max(368.)
+        }
+    }
+
+    fn board_data(&self) -> Option<&Value> {
+        #[cfg(target_family = "wasm")]
+        {
+            self.live_hardware
+                .is_object()
+                .then_some(&self.live_hardware)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.frame.as_ref().map(|f| &f.hardware)
+        }
+    }
+
+    fn device_input(&self, index: usize, value: u32) {
+        #[cfg(target_family = "wasm")]
+        host("board-input", &json!([index, value]).to_string());
+        #[cfg(not(target_family = "wasm"))]
+        self.engine.send(Command::Input(index, value));
+    }
+
     pub(crate) fn reveal_added_device(&mut self, template: &str) {
         self.hardware_ui = HardwareUi::default();
         let section = match template {
@@ -421,6 +505,18 @@ impl Ide {
         w: &mut Window,
         cx: &mut Cx,
     ) -> Result<()> {
+        if field.key == "bank_offset" {
+            let offset = field_value(field, text)?.as_u64().unwrap_or_default();
+            let len = self
+                .board_data()
+                .and_then(|d| d["banks"][field.index]["bytes"].as_u64());
+            ensure!(
+                len.is_some_and(|n| offset < n),
+                "Offset outside memory bank"
+            );
+            self.hardware_ui.live_bank = Some((field.index, offset as usize));
+            return Ok(());
+        }
         let mut board = hardware::board(&self.project.files)
             .map_err(anyhow::Error::msg)?
             .ok_or_else(|| anyhow!("Open or create a board first"))?;
@@ -471,12 +567,18 @@ impl Ide {
             }
         }
         let toml = hardware::configure(&self.project.files, board).map_err(anyhow::Error::msg)?;
-        self.put("board.toml".into(), toml, w, cx);
-        self.modified(w, cx);
+        #[cfg(target_family = "wasm")]
+        self.apply_hardware(Files::from([("board.toml".into(), toml)]), w, cx)?;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.put("board.toml".into(), toml, w, cx);
+            self.modified(w, cx);
+        }
         self.panel = Panel::Board;
         Ok(())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn load_demo(&mut self, kind: &'static str, w: &mut Window, cx: &mut Cx) {
         let answer=w.prompt(PromptLevel::Warning,"Replace the current board configuration?",
             Some("This updates board.toml and creates new files for the demo. Existing source files stay in the workspace."),&["Cancel","Load demo"],cx);
@@ -532,19 +634,21 @@ impl Ide {
     }
 
     pub(crate) fn board(&self, w: &Window, cx: &mut Cx) -> Div {
-        let width = self.center_width(w).max(368.);
+        let width = self.hardware_width(w);
+        let compact = width < 530. && cfg!(target_family = "wasm");
         let file = if self.project.files.contains_key("board.toml") {
             "board.toml"
         } else {
             "board.json"
         };
         let attached = self.project.files.contains_key(file);
-        let mut controls = toolbar()
+        let mut controls = toolbar(compact)
             .child(
                 command("add-device", "add", "Add device", cx, |s, w, cx| {
                     s.act(Action::Ask(Prompt::Device), w, cx)
                 })
                 .bg(rgb(0x422d26))
+                .when(compact, |b| b.h(px(36.)))
                 .border_color(rgb(0x704836))
                 .text_color(rgb(0xffb99b)),
             )
@@ -576,6 +680,9 @@ impl Ide {
                     cx,
                     |s, _, cx| {
                         match hardware::validate(&s.project.files) {
+                            #[cfg(target_family = "wasm")]
+                            Ok(()) => s.status = "Checking board layout and TypeScript…".into(),
+                            #[cfg(not(target_family = "wasm"))]
                             Ok(()) => s.log("Board layout and TypeScript syntax checked"),
                             Err(e) => s.error(e),
                         }
@@ -604,7 +711,7 @@ impl Ide {
                 "device-desktop",
                 "Open live devices",
                 cx,
-                |s, w, cx| s.act(Action::Panel(Panel::Devices), w, cx),
+                |s, w, cx| s.act(show(Panel::Devices), w, cx),
             ));
         let root = panel(controls);
         let board = match hardware::board(&self.project.files) {
@@ -634,28 +741,41 @@ impl Ide {
             Page::Component(section, i) if board[section].get(i).is_none() => Page::Overview,
             page => page,
         };
-        let mut nav = rail("board-rail", if width < 610. { 124. } else { 162. })
-            .child(choice(
-                "overview",
-                ("circuit-board", ORANGE),
-                "Overview".into(),
-                page == Page::Overview,
-                cx,
-                |s| s.hardware_ui.page = Page::Overview,
-            ))
-            .child(choice(
-                "examples",
-                ("beaker", MUTED),
-                "Examples".into(),
-                page == Page::Examples,
-                cx,
-                |s| s.hardware_ui.page = Page::Examples,
-            ));
+        let mut nav = rail(
+            "board-rail",
+            if compact {
+                0.
+            } else if width < 610. {
+                124.
+            } else {
+                162.
+            },
+        )
+        .child(choice(
+            "overview",
+            ("circuit-board", ORANGE),
+            "Overview".into(),
+            page == Page::Overview,
+            compact,
+            cx,
+            |s| s.hardware_ui.page = Page::Overview,
+        ))
+        .child(choice(
+            "examples",
+            ("beaker", MUTED),
+            "Examples".into(),
+            page == Page::Examples,
+            compact,
+            cx,
+            |s| s.hardware_ui.page = Page::Examples,
+        ));
         for (key, label, items) in [("nodes", "DEVICES", nodes), ("banks", "MEMORY", banks)] {
             if items.is_empty() {
                 continue;
             }
-            nav = nav.child(section(format!("{label}   {}", items.len())));
+            if !compact {
+                nav = nav.child(section(format!("{label}   {}", items.len())));
+            }
             for (idx, item) in items.iter().enumerate() {
                 let next = Page::Component(key, idx);
                 let label = name(item);
@@ -669,12 +789,17 @@ impl Ide {
                     icon,
                     label,
                     page == next,
+                    compact,
                     cx,
                     move |s| s.hardware_ui.page = next,
                 ));
             }
         }
-        let mut body = row().w_full().flex_1().min_h_0().items_start().child(nav);
+        let mut body = (if compact { col() } else { row().items_start() })
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(nav);
         body = match page {
             Page::Examples => body.child(detail("board-examples").child(self.examples(cx))),
             Page::Overview => {
@@ -693,7 +818,11 @@ impl Ide {
                     pane = pane.child(command(
                         "convert-board",
                         "replace-all",
-                        "Convert legacy devices to TypeScript",
+                        if compact {
+                            "Convert legacy devices"
+                        } else {
+                            "Convert legacy devices to TypeScript"
+                        },
                         cx,
                         |s, w, cx| s.act(Action::Device(String::new()), w, cx),
                     ));
@@ -746,7 +875,7 @@ impl Ide {
                                 .gap_2()
                                 .px_2()
                                 .w_full()
-                                .h(px(29.))
+                                .h(px(if compact { 36. } else { 29. }))
                                 .flex_none()
                                 .border_t_1()
                                 .border_color(rgb(EDGE))
@@ -937,6 +1066,22 @@ impl Ide {
         demos
     }
 
+    #[cfg(target_family = "wasm")]
+    fn confirm_detach(&mut self, field: Field, title: &str, w: &mut Window, cx: &mut Cx) {
+        if host(
+            "confirm",
+            &format!("{title} Source files will stay in your project."),
+        ) == "yes"
+        {
+            match self.edit_board(field, "", w, cx) {
+                Ok(()) => self.hardware_ui = HardwareUi::default(),
+                Err(e) => self.error(e.to_string()),
+            }
+            cx.notify();
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn confirm_detach(&mut self, field: Field, title: &str, w: &mut Window, cx: &mut Cx) {
         let original = self.project.files.get("board.toml").cloned();
         let legacy = self.project.files.get("board.json").cloned();
@@ -970,10 +1115,17 @@ impl Ide {
         .detach();
     }
 
+    pub(crate) fn capturing_keyboard(&mut self, w: &Window) -> bool {
+        // A text field can take focus while the running board stays visible.
+        if self.keyboard.is_some() && !self.focus.is_focused(w) {
+            self.release_keyboard();
+        }
+        self.keyboard.is_some()
+    }
     pub(crate) fn release_keyboard(&mut self) {
         if let Some(i) = self.keyboard.take() {
             for code in std::mem::take(&mut self.pressed) {
-                self.engine.send(Command::Input(i, code | 256));
+                self.device_input(i, code | 256);
             }
         }
     }
@@ -994,7 +1146,7 @@ impl Ide {
             self.pressed.insert(code);
         }
         let m = key.modifiers;
-        self.engine.send(Command::Input(
+        self.device_input(
             i,
             code | ((release as u32) << 8)
                 | ((m.shift as u32) << 9)
@@ -1002,17 +1154,26 @@ impl Ide {
                 | ((m.alt as u32) << 11)
                 | ((m.platform as u32) << 12)
                 | ((repeat as u32) << 13),
-        ));
+        );
     }
 
     pub(crate) fn devices(&self, w: &Window, cx: &mut Cx) -> Div {
-        let width = self.center_width(w).max(368.);
-        let Some((frame, devices)) = self.frame.as_ref().and_then(|f| {
-            f.hardware["devices"]
-                .as_array()
-                .filter(|v| !v.is_empty())
-                .map(|v| (f, v))
-        }) else {
+        let width = self.hardware_width(w);
+        let compact = width < 530. && cfg!(target_family = "wasm");
+        let data = self.board_data();
+        let devices = data
+            .and_then(|d| d["devices"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let banks = data
+            .and_then(|d| d["banks"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if devices.is_empty() && banks.is_empty() {
+            #[cfg(target_family = "wasm")]
+            let shared = self.guest || host("sharing", "") == "yes";
+            #[cfg(not(target_family = "wasm"))]
+            let shared = self.project.guest || self.session.is_some();
             let has_board = ["board.toml", "board.json"]
                 .iter()
                 .any(|k| self.project.files.contains_key(*k));
@@ -1043,19 +1204,19 @@ impl Ide {
                 "circuit-board",
                 "Configure board",
                 cx,
-                |s, w, cx| s.act(Action::Panel(Panel::Board), w, cx),
+                |s, w, cx| s.act(show(Panel::Board), w, cx),
             ));
-            return col().w_full().min_h_0().p_3().gap_2().text_size(px(12.))
+            return col().size_full().min_h_0().child(detail("no-devices").text_size(px(12.))
                 .child(row().gap_2().child(glyph("device-desktop",17.,BLUE))
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label)))
-                .child(div().text_color(rgb(MUTED)).child(if self.project.guest||self.session.is_some() {
+                .child(div().text_color(rgb(MUTED)).child(if shared {
                     "Review shared TypeScript files before running this project."
                 }else if has_board&&self.frame.is_none(){
                     "Load the board at the first instruction or run with F5."
                 }else{
                     "Attach a TypeScript peripheral in Board to view its registers and controls."
                 }))
-                .child(actions);
+                .child(actions));
         };
         let i = self
             .hardware_ui
@@ -1067,29 +1228,102 @@ impl Ide {
             })
             .or_else(|| devices.iter().position(|d| d["canvas"].is_object()))
             .unwrap_or(0);
-        let selected = &devices[i];
-        let mut bar = toolbar()
+        let bank = self
+            .hardware_ui
+            .live_bank
+            .filter(|(idx, _)| *idx < banks.len())
+            .or_else(|| devices.is_empty().then_some((0, 0)));
+        let selected = devices.get(i);
+        #[cfg(target_family = "wasm")]
+        let (running, finished, cycles) = {
+            let d = &self.live_hardware;
+            (
+                d["running"] == true,
+                d["finished"] == true,
+                d["cycles"].as_u64().unwrap_or(0),
+            )
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let (running, finished, cycles) = self
+            .frame
+            .as_ref()
+            .map(|f| (f.running, f.finished, f.cycles))
+            .unwrap_or_default();
+        let rail_w = if compact {
+            0.
+        } else if width < 610. {
+            124.
+        } else {
+            162.
+        };
+        let mut bar = toolbar(compact);
+        let mut nav = rail("device-rail", rail_w).when(!devices.is_empty(), |nav| {
+            nav.child(section(format!("DEVICES   {}", devices.len())))
+        });
+        for (idx, device) in devices.iter().enumerate() {
+            let label = name(device);
+            let addr = device["base"].as_u64();
+            let entry = choice(
+                format!("device-{idx}"),
+                mark(&label),
+                label,
+                bank.is_none() && i == idx,
+                compact,
+                cx,
+                move |s| {
+                    s.hardware_ui.live_bank = None;
+                    s.hardware_ui.live = addr;
+                },
+            );
+            if compact {
+                bar = bar.child(entry);
+            } else {
+                nav = nav.child(entry);
+            }
+        }
+        if !banks.is_empty() && !compact {
+            nav = nav.child(section(format!("MEMORY   {}", banks.len())));
+        }
+        for (idx, item) in banks.iter().enumerate() {
+            let entry = choice(
+                format!("live-bank-{idx}"),
+                ("database", BLUE),
+                name(item),
+                bank.is_some_and(|(index, _)| index == idx),
+                compact,
+                cx,
+                move |s| {
+                    s.release_keyboard();
+                    s.hardware_ui.live_bank = Some((idx, 0));
+                },
+            );
+            if compact {
+                bar = bar.child(entry);
+            } else {
+                nav = nav.child(entry);
+            }
+        }
+        bar = bar
             .child(chip(
-                if frame.running {
+                if running {
                     "Running"
-                } else if frame.finished {
+                } else if finished {
                     "Halted"
                 } else {
                     "Paused"
                 },
-                if frame.running { GREEN } else { ORANGE },
+                if running { GREEN } else { ORANGE },
             ))
             .when(width >= 660., |b| {
                 b.child(
-                    mono(format!("  {} cycles", frame.cycles), MUTED)
+                    mono(format!("  {cycles} cycles"), MUTED)
                         .min_w_0()
                         .truncate(),
                 )
             })
             .child(div().flex_1());
-        if let Some(keyboard) = selected["controls"]["keyboard"]
-            .as_bool()
-            .filter(|v| *v)
+        if let Some(keyboard) = selected
+            .filter(|d| d["controls"]["keyboard"] == true)
             .map(|_| i)
             .or_else(|| {
                 devices
@@ -1135,6 +1369,9 @@ impl Ide {
                 cx,
                 |s, _, _| {
                     s.muted = !s.muted;
+                    #[cfg(target_family = "wasm")]
+                    host("board-audio", if s.muted { "no" } else { "yes" });
+                    #[cfg(not(target_family = "wasm"))]
                     if let Some(f) = &s.frame {
                         s.sound.update(
                             f.hardware["devices"]
@@ -1167,24 +1404,28 @@ impl Ide {
                 "circuit-board",
                 "Configure board",
                 cx,
-                |s, w, cx| s.act(Action::Panel(Panel::Board), w, cx),
+                |s, w, cx| s.act(show(Panel::Board), w, cx),
             ));
-        let rail_w = if width < 610. { 124. } else { 162. };
-        let mut nav =
-            rail("device-rail", rail_w).child(section(format!("DEVICES   {}", devices.len())));
-        for (idx, device) in devices.iter().enumerate() {
-            let label = name(device);
-            let addr = device["base"].as_u64();
-            nav = nav.child(choice(
-                format!("device-{idx}"),
-                mark(&label),
-                label,
-                i == idx,
-                cx,
-                move |s| s.hardware_ui.live = addr,
-            ));
-        }
         let room = (width - rail_w - 32.).max(160.);
+        let body = row()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_start()
+            .when(!compact, |b| b.child(nav));
+        #[cfg(target_family = "wasm")]
+        if let Some((idx, offset)) = bank {
+            return panel(bar).child(body.child(self.bank_page(
+                idx,
+                &banks[idx],
+                offset,
+                room,
+                cx,
+            )));
+        }
+        let Some(selected) = selected else {
+            return panel(bar);
+        };
         let mut header = row()
             .flex_none()
             .w_full()
@@ -1260,7 +1501,7 @@ impl Ide {
                             let pos = event.position() - b.origin;
                             let x = (pos.x / b.size.width * width).min(width - 1.) as u32;
                             let y = (pos.y / b.size.height * height).min(height - 1.) as u32;
-                            s.engine.send(Command::Input(i, (y << 16) | x));
+                            s.device_input(i, (y << 16) | x);
                         })),
                 )
                 .child(mono(
@@ -1287,7 +1528,7 @@ impl Ide {
                     let mut pin = row()
                         .id(format!("gpio-{i}-{bit}"))
                         .justify_center()
-                        .h(px(26.))
+                        .h(px(if compact { 36. } else { 26. }))
                         .min_w_0()
                         .flex_1()
                         .font_family(MONO)
@@ -1311,7 +1552,7 @@ impl Ide {
                             .cursor_pointer()
                             .hover(|b| b.border_color(rgb(BLUE)))
                             .on_click(cx.listener(move |s, _, _, _| {
-                                s.engine.send(Command::Input(i, (pins & !direction) ^ mask))
+                                s.device_input(i, (pins & !direction) ^ mask)
                             }));
                     }
                     line = line.child(pin);
@@ -1348,15 +1589,115 @@ impl Ide {
             }
             pane = pane.child(regs);
         }
-        panel(bar).child(
-            row()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_start()
-                .child(nav)
-                .child(pane),
-        )
+        panel(bar).child(body.child(pane))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn bank_page(
+        &self,
+        index: usize,
+        bank: &Value,
+        offset: usize,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        const PAGE: usize = 128;
+        let len = bank["bytes"].as_u64().unwrap_or_default() as usize;
+        let start = offset.min(len.saturating_sub(1)) / PAGE * PAGE;
+        let prev = start.saturating_sub(PAGE);
+        let next = if start + PAGE < len {
+            start + PAGE
+        } else {
+            start
+        };
+        let controls = row()
+            .flex_none()
+            .w_full()
+            .gap_1()
+            .child(div().flex_1().min_w_0().truncate().child(format!(
+                "{} · {}",
+                address(bank),
+                bytes(bank)
+            )))
+            .child(
+                tool(
+                    "bank-prev",
+                    "chevron-left",
+                    "Previous 128 bytes",
+                    cx,
+                    move |s, _, _| {
+                        s.hardware_ui.live_bank = Some((index, prev));
+                    },
+                )
+                .size(px(34.))
+                .when(prev == start, |b| b.opacity(0.4)),
+            )
+            .child(
+                command(
+                    "bank-offset",
+                    "go-to-file",
+                    format!("0x{offset:05X}"),
+                    cx,
+                    move |s, w, cx| {
+                        s.release_keyboard();
+                        let field = Field {
+                            section: "banks",
+                            index,
+                            key: "bank_offset",
+                        };
+                        s.ask(Prompt::Board(field), &format!("0x{offset:X}"), w, cx);
+                    },
+                )
+                .h(px(34.)),
+            )
+            .child(
+                tool(
+                    "bank-next",
+                    "chevron-right",
+                    "Next 128 bytes",
+                    cx,
+                    move |s, _, _| {
+                        s.hardware_ui.live_bank = Some((index, next));
+                    },
+                )
+                .size(px(34.))
+                .when(next == start, |b| b.opacity(0.4)),
+            );
+        let page = host("board-bank", &json!([index, start]).to_string());
+        let bytes = serde_json::from_str::<Vec<u8>>(&page).unwrap_or_default();
+        let columns = if width >= 440. {
+            16
+        } else if width >= 250. {
+            8
+        } else {
+            4
+        };
+        let pane = detail(format!("bank-{index}-{start}")).child(controls);
+        if bytes.is_empty() {
+            return pane.child(message("database", "Waiting for memory snapshot", MUTED));
+        }
+        let mut table = group();
+        for (r, line) in bytes.chunks(columns).enumerate() {
+            let first = start + r * columns;
+            let text = line
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            table = table.child(
+                row()
+                    .h(px(24.))
+                    .px_2()
+                    .gap_2()
+                    .flex_none()
+                    .when((first..first + line.len()).contains(&offset), |b| {
+                        b.bg(rgb(SELECTED))
+                    })
+                    .child(mono(format!("+{first:05X}"), BLUE))
+                    .child(mono(text, TEXT)),
+            );
+        }
+        pane.child(table)
     }
 
     fn registers(&self, i: usize, d: &Value, width: f32, cx: &mut Cx) -> Div {
@@ -1431,9 +1772,8 @@ impl Ide {
 
     fn save_bindings(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(text) = self
-            .frame
-            .as_ref()
-            .and_then(|f| f.hardware["driver"].as_str())
+            .board_data()
+            .and_then(|d| d["driver"].as_str())
             .map(str::to_owned)
         else {
             return;
@@ -1454,8 +1794,15 @@ impl Ide {
                     .any(|k| k.eq_ignore_ascii_case(name))
             })
             .unwrap();
+        #[cfg(target_family = "wasm")]
+        if let Err(e) = self.apply_hardware(Files::from([(file.clone(), text)]), w, cx) {
+            self.error(e.to_string());
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
         self.put(file.clone(), text, w, cx);
         self.open(&file, None, w, cx);
+        #[cfg(not(target_family = "wasm"))]
         self.modified(w, cx);
     }
 }
@@ -1533,7 +1880,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "ui-tests"))]
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
 #[gpui::test]
 fn board_navigation_and_configuration(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);

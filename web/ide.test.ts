@@ -217,13 +217,14 @@ test('IDE local save checks original content and refuses collisions and unsafe p
 
 test('browser tools, debugger and assembler load from the same release', async () => {
   const dist = new URL('../../dist/', import.meta.url);
-  const src = await readFile(new URL('ide-chat.js', dist), 'utf8');
-  const key = src.match(/ide-check\.js\?v=(\w+)/)?.[1];
+  const src = await readFile(new URL('ide-check.js', dist), 'utf8');
+  const key = src.match(/compiler\.js\?v=(\w+)/)?.[1];
   assert.ok(key);
   const entry = 'board-worker.js?v=' + key;
+  for (const file of ['ide-chat.js','ide.css','hardware.css']) await assert.rejects(readFile(new URL(file, dist)), {code:'ENOENT'});
   await assert.rejects(readFile(new URL('ide.js', dist)), {code:'ENOENT'});
   await assert.rejects(readFile(new URL('vs/loader.js', dist)), {code:'ENOENT'});
-  for (const file of ['codicon.ttf','ide.css','hardware.css','sdk-typescript.js'])
+  for (const file of ['codicon.ttf','sdk-typescript.js','ide-check.js'])
     assert.ok((await readFile(new URL(file, dist))).length > 0);
   const url = new URL(entry, dist);
   const imports = new Set([url.href]);

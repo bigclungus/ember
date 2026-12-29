@@ -28,18 +28,21 @@ fn byte_offset(text: &str, offset: usize) -> Option<usize> {
 }
 
 impl Ide {
-    pub fn set_chat(&mut self, show: bool, cx: &mut Cx) {
-        self.chat_open = show;
-        self.selection = None;
-        if show {
-            self.panel_expanded = false;
-            self.sync_selection(cx);
-        }
-        host("chat", if show { "open" } else { "close" });
-        cx.notify()
+    pub(crate) fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.chat_open = false;
+        self.dismiss(w, cx);
     }
+    pub(crate) fn chat_diagnostics(&self) -> String {
+        self.errors
+            .iter()
+            .take(40)
+            .map(|(at, m)| format!("{}:{}:{} {m}", at.path, at.line, at.col))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn sync_selection(&mut self, cx: &Cx) {
-        if !self.chat_open && self.share_label == "Share" {
+        if self.share_label == "Share" {
             return;
         }
         let path = &self.project.active;
@@ -61,14 +64,11 @@ impl Ide {
             .map(String::as_str)
             .unwrap_or("");
         let offset = |i| text.get(..i).unwrap_or("").encode_utf16().count();
-        let diagnostics = self
-            .errors
-            .iter()
-            .take(40)
-            .map(|(at, m)| format!("{}:{} {m}", at.path, at.line))
-            .collect::<Vec<_>>()
-            .join("\n");
-        host("select",&json!({"path": path, "start":offset(range.start), "end":offset(range.end), "diagnostics":diagnostics}).to_string());
+        host(
+            "select",
+            &json!({"path": path, "start":offset(range.start), "end":offset(range.end)})
+                .to_string(),
+        );
         self.selection = Some((path.clone(), range));
     }
 
@@ -112,7 +112,7 @@ impl Ide {
             self.project.normalize();
         }
         if !self.editors.contains_key(path) {
-            self.open(path, None, w, cx);
+            self.open_background(path, w, cx);
         }
         let ed = self
             .editors

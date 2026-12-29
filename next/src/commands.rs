@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
     Commands,
+    Device,
+    Board(crate::devices::Field),
     Files,
     Workspace,
     Open,
@@ -21,12 +23,20 @@ impl Prompt {
     pub fn list(self) -> bool {
         !matches!(
             self,
-            Self::New | Self::NewFolder | Self::Rename | Self::Line | Self::Address | Self::Speed
+            Self::Board(_)
+                | Self::New
+                | Self::NewFolder
+                | Self::Rename
+                | Self::Line
+                | Self::Address
+                | Self::Speed
         )
     }
     pub fn title(self) -> &'static str {
         match self {
             Self::Commands => "Command palette",
+            Self::Device => "Attach peripheral or memory",
+            Self::Board(field) => field.title(),
             Self::Files => "File and workspace actions",
             Self::Workspace => "Browser workspace",
             Self::Open => "Quick open",
@@ -79,6 +89,8 @@ pub enum Action {
     Explorer,
     Panel,
     Hardware,
+    Device(String),
+    Show(crate::Panel),
     Board,
     Share,
     History,
@@ -120,7 +132,7 @@ impl Action {
             ToggleActivityBar => "layout-activitybar-left",
             Explorer => "files",
             Share => "link",
-            Hardware | Board => "circuit-board",
+            Hardware | Board | Show(_) | Device(_) | Ask(Prompt::Device) => "circuit-board",
             History | Recover => "history",
             Local(_) => "folder-opened",
             Theme(_) | Ask(Prompt::Theme) => "settings-gear",
@@ -310,6 +322,7 @@ impl Ide {
                     ("Share workspace", Share),
                     ("Configure hardware", Hardware),
                     ("Show running board", Board),
+                    ("Attach device", Ask(Prompt::Device)),
                 ] {
                     add(name.into(), a)
                 }
@@ -354,6 +367,14 @@ impl Ide {
                     ] {
                         add(name.into(), a)
                     }
+                }
+            }
+            Some(Prompt::Device) => {
+                for name in hardware::TEMPLATES {
+                    add(name.to_string(), Action::Device(name.to_string()));
+                }
+                for name in self.project.files.keys().filter(|p| p.ends_with(".ts")) {
+                    add(name.clone(), Action::Device(format!("/{name}")));
                 }
             }
             Some(Prompt::Entry) => {
@@ -432,6 +453,13 @@ impl Ide {
             return;
         }
         self.dismiss(w, cx);
+        if let Prompt::Board(field) = p {
+            if let Err(e) = self.edit_board(field, &value, w, cx) {
+                self.error(e.to_string());
+            }
+            cx.notify();
+            return;
+        }
         if p == Prompt::Speed {
             if let Ok(speed) = value.parse::<u32>() {
                 self.speed = speed;
@@ -544,6 +572,7 @@ impl Ide {
 
     pub fn act(&mut self, a: Action, w: &mut Window, cx: &mut Cx) {
         use Action::*;
+        self.release_keyboard();
         let active = self.project.active.clone();
         if matches!(a, Folder | Import | Empty | Example | Recover | Local(_))
             && host("sharing", "") == "yes"
@@ -606,10 +635,24 @@ impl Ide {
                 self.status =
                     "Folder imports are snapshots. Import again to read disk changes.".into()
             }
-            Board => self.panel = crate::Panel::Board,
-            Hardware | Share | Recover => {
+            Board => self.panel = crate::Panel::Devices,
+            Hardware | Show(crate::Panel::Board) => {
+                self.panel = crate::Panel::Board;
+                if self.chat_open {
+                    self.close_chat(w, cx);
+                }
+                if !self.panel_expanded && f32::from(w.viewport_size().width) <= 720. {
+                    self.toggle_panel_size(w, cx);
+                }
+            }
+            Device(name) => {
+                if let Err(e) = self.add_device(&name, w, cx) {
+                    self.error(e.to_string());
+                }
+            }
+            Show(panel) => self.panel = panel,
+            Share | Recover => {
                 let op = match a {
-                    Hardware => "hardware",
                     Share => "share",
                     _ => "recover",
                 };
@@ -633,9 +676,13 @@ impl Ide {
                 );
             }
             Explorer => self.explorer = !self.explorer,
-            Chat => self.set_chat(!self.chat_open, cx),
+            Chat if self.chat_open => self.close_chat(w, cx),
+            Chat => {
+                self.panel_expanded = false;
+                self.start_chat(w, cx);
+            }
             Inspector if self.chat_open => {
-                self.set_chat(false, cx);
+                self.close_chat(w, cx);
                 self.inspector = true;
             }
             Inspector => self.inspector = !self.inspector,

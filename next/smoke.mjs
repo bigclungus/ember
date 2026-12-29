@@ -60,14 +60,14 @@ async function until(fn) {
 // Only the model responses are synthetic. Exercise the real chat view, GPUI
 // document, browser persistence and simulator, with no account or credentials.
 function connectAgent() {
-  const frame = document.querySelector('iframe').contentWindow;
-  const field = window.field = id => frame.document.getElementById(id);
+  const frame = window;
   window.requests = [];
   const get = frame.fetch.bind(frame);
   frame.fetch = async (url, opts) => {
     if (!String(url).startsWith('http://127.0.0.1:29422/')) return get(url, opts);
     if (!opts.body) return frame.Response.json({data:[{id:'sol-6.2'}]});
     const index = window.requests.push(JSON.parse(opts.body)) - 1;
+    if (index === 3) await new Promise(resolve => { window.allowCreation = resolve; });
     const call = [
       ['read', {path:'/main.mbr',line:'1'}],
       ['propose', {path:'/main.mbr',before:'Click a line number',after:'Select a line number'}],
@@ -79,9 +79,6 @@ function connectAgent() {
       function:{name:call[0],arguments:JSON.stringify(call[1])}}];
     return frame.Response.json({choices:[{message, finish_reason:call?'tool_calls':'stop'}]});
   };
-  field('manual').click();
-  field('relay-url').value='http://127.0.0.1:29422/v1';
-  field('connect-chat').click();
 }
 
 // Observe the real compiler responses. No test hooks or mock CPU in the app.
@@ -272,40 +269,78 @@ policy = "round-robin"`,
   await send('Page.reload');
   await result('check');
   await wait(1200);
-  await touch(322); // Debug holds the board at its first instruction.
-  await until(() => window.replies.some(r => r.ok && r.paused) && document.querySelector('#board-run')?.offsetHeight);
-  await inPage(() => { window.testBoard = document.querySelector('#board-run'); });
-  const bounds = () => inPage(() => {
-    const {left, top, right, bottom} = window.testBoard.getBoundingClientRect();
-    return {left, top, right, bottom};
+  // GPUI paints into a single canvas. Observe its pulls from the board
+  // worker and verify the controls by touching their actual positions.
+  await inPage(() => {
+    const probe = window.boardProbe = {started:0, stopped:0, polls:0};
+    const host = EmberNext.host;
+    EmberNext.host = (op, data) => {
+      const result = host(op, data);
+      if (op === 'board-frame') probe.polls++;
+      if (op === 'board-bank') {
+        probe.offset = JSON.parse(data)[1];
+        probe.bytes = JSON.parse(result).length;
+      }
+      return result;
+    };
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        if (args[1]?.name === 'Ember board') {
+          probe.started++;
+          this.terminate = () => { probe.stopped++; super.terminate(); };
+        }
+      }
+    };
   });
-  const small = await bounds();
-  assert.ok(small.left >= 0 && small.right <= 390 && small.right - small.left >= 370 &&
-    small.top > 675 && small.bottom <= 819 && small.bottom - small.top >= 90, JSON.stringify(small));
-  await touch(63,63,743); // Open the live bank inspector.
-  await until(() => window.testBoard.querySelector('details')?.open);
+  async function hidden() {
+    const before = await inPage(() => window.boardProbe.polls);
+    await wait(400);
+    const state = await inPage(() => window.boardProbe);
+    assert.equal(state.polls, before, 'Hidden devices must stop polling');
+    assert.equal(state.stopped, 0, 'Switching panels must keep the board alive');
+  }
+  await touch(322); // Debug holds the board at its first instruction.
+  await until(() => window.replies.some(r => r.ok && r.paused) && window.boardProbe.offset === 0);
+  assert.equal(await inPage(() => window.boardProbe.bytes), 128);
+  assert.equal(await inPage(() => document.querySelector('#board-run') === null), true);
+  await touch(359,359,764); // Next page in the docked bank inspector.
+  await until(() => window.boardProbe.offset === 128 && window.boardProbe.bytes === 128);
   await touch(85,85,675); // Output
-  await until(() => window.testBoard.isConnected && !window.testBoard.offsetHeight);
+  await hidden();
+  await inPage(() => { delete window.boardProbe.offset; });
   await touch(26,26,675); // Board
-  await until(() => window.testBoard === document.querySelector('#board-run') && window.testBoard.offsetHeight);
-  assert.equal(await inPage(() => window.testBoard.querySelector('details')?.open), true);
+  await until(() => window.boardProbe.offset === 128);
   await touch(324,324,675); // Expand
-  const full = await bounds();
-  assert.ok(full.top > 23 && full.top < 65 && full.bottom >= 805 && full.bottom <= 844, JSON.stringify(full));
+  await touch(225,225,111); // Previous page, now near the top.
+  await until(() => window.boardProbe.offset === 0);
   await touch(324);
-  assert.deepEqual(await bounds(), small);
-  await key('F1','F1',112);
-  await until(() => !window.testBoard.offsetHeight);
-  await key('Escape','Escape',27);
-  await until(() => window.testBoard.offsetHeight);
+  await touch(359,359,764);
+  await until(() => window.boardProbe.offset === 128);
   await touch(366,366,675); // Closing the panel keeps the board alive.
-  await until(() => window.testBoard.isConnected && !window.testBoard.offsetHeight);
+  await hidden();
+  await inPage(() => { delete window.boardProbe.offset; });
   await key('j','KeyJ',74,'',2);
-  await until(() => window.testBoard.offsetHeight);
+  await until(() => window.boardProbe.offset === 128);
+  assert.equal(await inPage(() => window.boardProbe.started), 1);
   await key('F5','F5',116,'',8);
-  await until(() => !window.testBoard.isConnected && !document.querySelector('#board-run'));
+  await until(() => window.boardProbe.stopped === 1);
+  // Attach an editable template through the shared Setup panel. Never run it.
+  await key('F1','F1',112);
+  await wait(500);
+  await send('Input.insertText', {text:'Configure hardware'});
+  await wait(300);
+  await touch(90,90,111);
+  await wait(600);
+  await touch(56,56,65); // Add device in expanded Setup
+  await touch(65,65,354); // Counter
+  await until(() => {
+    const key = 'ember.ide.next.v1.fork.' + location.hash.slice('#local='.length);
+    const {files} = JSON.parse(localStorage.getItem(key));
+    return files['counter.ts'] && files['board.toml'].includes('/counter.ts') && files['board.toml'].includes('scratch');
+  });
   await inPage(() => localStorage.setItem('ember.ide.next.activityBar','visible'));
-  console.log('Mobile Board docked, hid, resumed and expanded without restarting its session');
+  console.log('Mobile GPUI Board paged private RAM, hid, resumed, expanded and attached a Counter');
 }
 
 let browserContextId;
@@ -362,28 +397,49 @@ try {
   console.log('Edited source survived reload');
   await wait(800);
   await key('i','KeyI',73,'',2);
-  await until(() => !!document.querySelector('iframe')?.contentWindow.document.querySelector('#messages .welcome'));
+  await wait(700);
+  assert.equal(await inPage(() => document.querySelector('iframe') === null), true);
   await inPage(connectAgent);
-  await until(() => window.field('connect-status').textContent.includes('1 models'));
-  assert.equal(await inPage(() => {
-    const mode = window.field('chat-mode');
-    mode.value='Agent';
-    mode.onchange();
-    window.field('question').value='Change my comment, run, then create a file.';
-    window.field('send').click();
-    return window.field('scope').value;
-  }), 'workspace');
-  await until(() => window.field('messages').innerText.includes('Finished'));
+  await click(1248,65); // Chat settings
+  await wait(450);
+  await click(1014,192);
+  await wait(200);
+  await send('Input.insertText', {text:'http://127.0.0.1:29422/v1'});
+  await wait(350);
+  await click(1080,280); // Connect
+  await wait(950);
+  await click(1033,684); // Agent
+  await wait(350);
+  await click(993,635);
+  await wait(250);
+  await send('Input.insertText', {text:'Change my comment, run, then create a file.'});
+  await wait(350);
+  await click(1265,683);
+  // A background file creation must leave focus in the chat composer.
+  await until(() => !!window.allowCreation);
+  await click(999,635);
+  await wait(300);
+  await send('Input.insertText',{text:'follow'});
+  await inPage(() => { window.allowCreation(); });
+  await until(() => window.requests.length >= 5 &&
+    JSON.parse(localStorage.getItem('ember.ide.next.v1')).files['src/created.mbr']);
+  await wait(800);
+  await send('Input.insertText',{text:' up'});
+  await wait(350);
+  await click(1265,683);
+  await until(() => window.requests.length === 6);
+  assert.match(await inPage(() => window.requests[5].messages.at(-1).content), /follow up/);
   const report = await inPage(() => ({
-    initial: window.requests[0].messages.at(-1).content, messages:window.field('messages').innerText,
+    initial:window.requests[0].messages.at(-1).content,
+    messages:JSON.stringify(window.requests[4].messages),
     files:JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
   }));
-  assert.match(report.initial, /openTabs/);
+  assert.match(report.initial, /open_tabs/);
   assert.doesNotMatch(report.initial,/triangular/);
   assert.match(report.messages, /Program halted/);
   assert.match(report.files['main.mbr'], /Select a line number/);
   assert.equal(report.files['src/created.mbr'], '// hello');
-  await inPage(() => window.field('close-chat').click());
+  await click(1279,64);
   await wait(600);
   await click(357,61);
   await wait(500);

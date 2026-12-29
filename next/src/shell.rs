@@ -44,6 +44,12 @@ impl Ide {
             return;
         }
         let key = &event.keystroke;
+        if self.capturing_keyboard(w) && self.prompt.is_none() {
+            self.device_key(key, false, event.is_held, cx);
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let cmd = key.modifiers.control || key.modifiers.platform;
         let shift = key.modifiers.shift;
         if self.panel_expanded && self.prompt.is_none() && key.key == "escape" {
@@ -114,7 +120,11 @@ impl Ide {
     }
     fn right_space(&self, w: &Window) -> f32 {
         if self.chat_open {
-            if content_size(w).0 < 730. { 0. } else { 415. }
+            if content_size(w).0 < 730. {
+                content_size(w).0
+            } else {
+                self.chat_width.min(content_size(w).0 * 0.5)
+            }
         } else {
             self.cpu_space(w)
         }
@@ -371,58 +381,13 @@ impl Ide {
         self.panel_expanded = !self.panel_expanded;
         if self.panel_expanded {
             if self.chat_open {
-                self.set_chat(false, cx);
+                self.close_chat(w, cx);
             }
             self.focus.focus(w, cx);
         } else {
             self.dismiss(w, cx);
         }
         cx.notify();
-    }
-
-    fn board_visible(&self, w: &Window) -> bool {
-        self.panel == Panel::Board
-            && self.board_active
-            && self.prompt.is_none()
-            && !self.history.visible()
-            && !(self.chat_open && content_size(w).0 < 730.)
-    }
-
-    fn board_panel(&self, w: &Window, cx: &mut Cx) -> Div {
-        if !self.board_active {
-            return col()
-                .p_3()
-                .gap_2()
-                .child("Run or debug a program to see this board’s devices.")
-                .child(
-                    row()
-                        .gap_2()
-                        .child(action("Run", Action::Run, cx))
-                        .child(action("Configure hardware", Action::Hardware, cx)),
-                );
-        }
-        // The worker's existing controls and display canvases are HTML. Let
-        // the layout engine measure the slot, including splitters and zoom.
-        div()
-            .size_full()
-            .overflow_hidden()
-            .when(self.board_visible(w), |d| {
-                d.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        |bounds, (), _, _| {
-                            let rect = [
-                                f32::from(bounds.origin.x),
-                                f32::from(bounds.origin.y),
-                                f32::from(bounds.size.width),
-                                f32::from(bounds.size.height),
-                            ];
-                            host("board-layout", &json!(rect).to_string());
-                        },
-                    )
-                    .size_full(),
-                )
-            })
     }
 
     fn output_panel(&self, w: &Window, cx: &mut Cx) -> Div {
@@ -443,29 +408,37 @@ impl Ide {
             format!("Problems  {}", self.errors.len())
         };
         let board = self.board_active
-            || self.panel == Panel::Board
+            || matches!(self.panel, Panel::Board | Panel::Devices)
             || self.project.files.contains_key("board.toml")
             || self.project.files.contains_key("board.json");
         for (id, label, tab) in [
-            ("board", "Board".into(), Panel::Board),
+            ("devices", "Board".into(), Panel::Devices),
             ("output", "Output".into(), Panel::Output),
             ("problems", issues, Panel::Problems),
             ("memory", "Memory".into(), Panel::Memory),
             ("stack", "Stack".into(), Panel::Stack),
+            ("setup", "Setup".into(), Panel::Board),
         ] {
-            if tab == Panel::Board && !board {
+            if matches!(tab, Panel::Board | Panel::Devices) && !board {
                 continue;
             }
             tabs = tabs.child(
-                hit(id, cx, move |s, _, _| s.panel = tab)
-                    .text_size(px(12.))
-                    .h_full()
-                    .px(px(if compact { 5. } else { 8. }))
-                    .text_color(rgb(if self.panel == tab { TEXT } else { MUTED }))
-                    .when(self.panel == tab, |b| {
-                        b.border_b_2().border_color(rgb(ORANGE))
-                    })
-                    .child(label),
+                hit(id, cx, move |s, w, cx| {
+                    if tab == Panel::Board {
+                        s.act(Action::Hardware, w, cx);
+                    } else {
+                        s.release_keyboard();
+                        s.panel = tab;
+                    }
+                })
+                .text_size(px(12.))
+                .h_full()
+                .px(px(if compact { 5. } else { 8. }))
+                .text_color(rgb(if self.panel == tab { TEXT } else { MUTED }))
+                .when(self.panel == tab, |b| {
+                    b.border_b_2().border_color(rgb(ORANGE))
+                })
+                .child(label),
             );
         }
         // Keep both controls reachable even if the tab strip needs to scroll.
@@ -508,7 +481,9 @@ impl Ide {
             .font_family(MONO);
         let mut custom = None;
         if self.panel == Panel::Board {
-            custom = Some(self.board_panel(w, cx));
+            custom = Some(self.board(w, cx));
+        } else if self.panel == Panel::Devices {
+            custom = Some(self.devices(w, cx));
         } else if matches!(self.panel, Panel::Memory | Panel::Stack) {
             custom = Some(self.memory_panel(cx, width));
         } else if self.panel == Panel::Problems {
@@ -661,9 +636,6 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        if self.board_active && !self.board_visible(w) {
-            host("board-layout", "");
-        }
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);
@@ -675,12 +647,23 @@ impl Render for Ide {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .capture_key_up(cx.listener(|s, e: &gpui::KeyUpEvent, w, cx| {
+                if s.capturing_keyboard(w) {
+                    s.device_key(&e.keystroke, true, false, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            }))
             .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, w, cx| {
                 if e.pressed_button != Some(MouseButton::Left) {
                     s.dragging = None
                 }
                 if let Some(which) = s.dragging {
-                    if which == Divider::Cpu {
+                    if which == Divider::Chat {
+                        let width = content_size(w).0;
+                        s.chat_width = (width - f32::from(e.position.x))
+                            .clamp(320., (width * 0.5).clamp(320., 720.));
+                    } else if which == Divider::Cpu {
                         s.cpu_width =
                             (content_size(w).0 - f32::from(e.position.x)).clamp(252., 480.);
                     } else if which == Divider::Files {
@@ -695,6 +678,11 @@ impl Render for Ide {
             }));
         // Use the whole viewport. Keep the editor and debugger alive, without
         // drawing them behind the panel or changing the saved divider height.
+        if self.chat_open && content_size(w).0 < 730. {
+            return root
+                .child(self.chat_panel(cx).size_full())
+                .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
+        }
         if self.panel_expanded {
             return root
                 .child(self.output_panel(w, cx))
@@ -726,7 +714,12 @@ impl Render for Ide {
                             }),
                     )
                     .when(self.chat_open, |b| {
-                        b.child(div().w(px(self.right_space(w))).h_full().flex_none())
+                        b.child(divider(Divider::Chat, cx)).child(
+                            self.chat_panel(cx)
+                                .w(px(self.right_space(w)))
+                                .h_full()
+                                .flex_none(),
+                        )
                     })
                     .when(cpu > 0., |b| {
                         b.child(divider(Divider::Cpu, cx))

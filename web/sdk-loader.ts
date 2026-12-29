@@ -7,26 +7,33 @@ async function compiler(): Promise<typeof import('typescript')> {
   url.search = new URL(import.meta.url).search;
   return (await import(url.href)).default;
 }
+
+// The board editor shares the syntax check without executing peripheral code.
+export function transpileDevice(ts: typeof import('typescript'), source: string, code: string) {
+  const result = ts.transpileModule(code, {
+    fileName: source,
+    reportDiagnostics: true,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const err = result.diagnostics?.find((d) => d.category === ts.DiagnosticCategory.Error);
+  if (err) {
+    const at = err.file?.getLineAndCharacterOfPosition(err.start ?? 0);
+    throw Error(
+      source + ':' + ((at?.line ?? 0) + 1) + ' ' + ts.flattenDiagnosticMessageText(err.messageText, ' '),
+    );
+  }
+  return result.outputText;
+}
+
 export async function definitions(board: Board, sources: Map<string, string>) {
   const specs: DeviceSpec[] = [];
   for (const { source, settings } of board.nodes ?? []) {
     const code = sources.get(source);
     if (code === undefined) throw Error('Missing workspace peripheral ' + source);
     const ts = await compiler();
-    const result = ts.transpileModule(code, {
-      fileName: source,
-      reportDiagnostics: true,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    });
-    const err = result.diagnostics?.find((d) => d.category === ts.DiagnosticCategory.Error);
-    if (err) {
-      const at = err.file?.getLineAndCharacterOfPosition(err.start ?? 0);
-      throw Error(
-        source + ':' + ((at?.line ?? 0) + 1) + ' ' + ts.flattenDiagnosticMessageText(err.messageText, ' '),
-      );
-    }
+    const output = transpileDevice(ts, source, code);
     const exports: { default?: DeviceSpec } = {};
-    new Function('exports', 'require', result.outputText)(exports, (name: string) => {
+    new Function('exports', 'require', output)(exports, (name: string) => {
       if (!/^\.\/sdk(?:\.js)?$/.test(name)) throw Error('Import only from ./sdk');
       return { ...sdk, settings: Object.freeze({ ...settings }) };
     });

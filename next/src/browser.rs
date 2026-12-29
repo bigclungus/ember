@@ -45,7 +45,7 @@ impl Ide {
         }
         self.project = p;
         if self.project.active != active {
-            self.open(&self.project.active.clone(), None, w, cx);
+            self.open_background(&self.project.active.clone(), w, cx);
         }
         self.edited_by(
             if self.share_label == "Share" {

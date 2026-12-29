@@ -47,7 +47,7 @@ test('GPUI is the only editor, including on older bookmarks', async t => {
     assert.equal(new URL(script,base).href,mount+'next/app.js?v='+key);
   }
   assert.equal((await get('/classic/?from=ide')).headers.location, '../?from=ide');
-  for (const file of ['/ide.js','/ide-frames.js','/vs/loader.js','/vs/editor/editor.main.js']) {
+  for (const file of ['/ide.js','/ide-frames.js','/vs/loader.js','/vs/editor/editor.main.js','/next/chat.html','/next/chat.js','/ide-chat.js','/next/hardware.css','/hardware.js','/ide.css']) {
     assert.equal((await get(file)).status,404,file);
   }
   assert.equal((await get('/next/signal')).status,403);
@@ -55,8 +55,7 @@ test('GPUI is the only editor, including on older bookmarks', async t => {
   assert.equal((await get('/signal')).status,403);
   assert.equal((await get('/relay/models')).status,401);
   assert.equal((await get('/connected')).status,200);
-  assert.match((await get('/next/chat.html')).body.toString(), new RegExp('chat\\.js\\?v='+key));
-  for (const file of ['app.js','worker.js','chat.html','chat.js','ember_next.js','ember.png','font-license.txt']) {
+  for (const file of ['app.js','worker.js','ember_next.js','ember.png','font-license.txt']) {
     assert.equal((await get('/next/'+file)).status,200,file);
   }
   assert.equal((await get('/next/Cargo.toml')).status,404);

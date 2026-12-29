@@ -2,7 +2,7 @@
 
 [Open the IDE](https://apps.clung.us/ember/) · [Files](#workspaces-and-files) · [Live assembly](#live-assembly) · [Debugger](#debugger) · [Hardware](hardware.md) · [Sharing](#live-collaboration) · [Chat](#optional-relaypool-chat)
 
-The web IDE uses the same GPUI editor, Explorer and CPU inspector as the [desktop IDE](../ide/README.md). Right-click a file or folder in Explorer to create, rename or delete items or copy a path. You can also set the build entry from a file's menu. Imported folders are snapshots. Changes stay in this browser until you export a ZIP.
+The web IDE uses the same GPUI editor, Explorer, chat, hardware panels and CPU inspector as the [desktop IDE](../ide/README.md). Right-click a file or folder in Explorer to create, rename or delete items or copy a path. You can also set the build entry from a file's menu. Imported folders are snapshots. Changes stay in this browser until you export a ZIP.
 
 The first time you open a workspace, the editor copies any earlier browser files into a new storage slot. If you already used the GPUI editor, press F1 and choose **Recover earlier browser workspace** to import the old copy. Download your current workspace first if you want to keep both. Old fork links continue to open a separate workspace.
 
@@ -70,13 +70,13 @@ Use **Go to memory address** to inspect a word or byte. Follow the program count
 
 ## Hardware
 
-The circuit board icon or **Configure hardware** opens the [hardware editor](hardware.md). Save to write board.toml and any new device definitions to this workspace. Run or debug an entry to use the board. Only approve TypeScript you trust. The web IDE opens the **Board** tab beside Output when a board starts. Switch tabs or hide the panel without stopping the simulation. The expand button gives the devices the full screen. Use **Show running board** to return to the tab.
+The circuit board icon or **Configure hardware** opens the [hardware editor](hardware.md) in **Setup**. On small screens it opens full screen. **Add device** creates an editable TypeScript file for a peripheral. The visual editor updates `board.toml` as you make changes. Edit the file in the source editor to preserve comments. Run or debug an entry to use the board. Only approve TypeScript you trust. The web IDE opens the **Board** tab beside Output when a board starts. Switch tabs or hide the panel without stopping the simulation. The expand button gives the devices the full screen. Use **Show running board** to return to the tab.
 
 ## Live collaboration
 
 Choose **Share → Start sharing → Copy link**. Anyone with the link can edit all IDE workspace files, including unsaved buffers. Share it only with trusted people. Guests open a separate in-memory workspace. Their browser files stay private. The host's browser workspace autosaves as usual.
 
-Up to eight people can join. Change your display name in Share. Colored carets and highlights show where other people are editing. Undo and redo target your own typing. Save Hardware to publish the board and new peripherals together. Draft board forms, debugger state, breakpoints and AI chat stay local. Review shared TypeScript before running it.
+Up to eight people can join. Change your display name in Share. Colored carets and highlights show where other people are editing. Undo and redo target your own typing. Board configuration and new peripheral files are shared like other workspace files. Draft board forms, debugger state, breakpoints and AI chat stay local. Review shared TypeScript before running it.
 
 **Stop sharing** revokes the link. Guests can choose **Share → Fork locally** to save the current files in a separate browser workspace and leave the session. The fork action remains available after sharing ends until the guest closes the tab. Press F1 and type **Switch to** to open another saved workspace. Download a ZIP for a portable copy.
 
@@ -86,10 +86,12 @@ The server holds temporary signaling messages and encrypted relay packets in mem
 
 Select Ember or assembly in either editor and press Ctrl+I or tap the sparkle icon. Choose **Sign in with Pocket ID** and confirm the connection in the dashboard tab. Users with dashboard access receive a separate chat session for up to one hour. The RelayPool key stays on the server. Connection settings and conversation stay in memory until reload. Disconnect clears them and revokes the hosted session.
 
-You can also connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint.
+The chat settings gear also lets you connect your own trusted RelayPool API base (including `/v1`) and token. The endpoint must accept browser requests from the IDE origin, including authorization and JSON headers. Use HTTPS or a local loopback endpoint.
 
-On phones, chat occupies the screen and the gear opens model settings.
+On phones, chat occupies the screen. The model and reasoning controls are below the message box. Chat selects Sol 6.2 with medium reasoning when the relay advertises it. Otherwise both choices default to auto.
 
-`Load models` queries `/models`. Chat selects Sol 6.2 with medium reasoning when the relay advertises it. Otherwise both choices default to auto. You can select another model or a custom pool ID and choose a reasoning effort supported by that route. Ask sends the prompt, recent turns, reference excerpts and the indicated code context to `/chat/completions`. Review the scope before sending. Docs only shares no new code. New chat clears earlier turns. Agent uses tools until it finishes or you press Stop. With Workspace selected it starts with open tab names and a short file list, then reads or searches files on demand. The activity feed shows interim replies, public reasoning summaries when available, and tool results. It can build and run the shared project on a separate CPU without peripheral scripts. Edits take effect immediately in the shared scope. Undo in the affected editor to roll back an edit.
+Use **Preview** to check the context before sending. **Ask** is read-only. It sends the prompt, recent turns, reference excerpts and the indicated code context. Start a new chat to clear earlier turns.
+
+**Agent** starts with open tab names and a limited file listing. It reads and searches files on demand and can build and run the project on a separate CPU without peripheral scripts. Expand **Activity** to see interim replies, public reasoning summaries when available, and tool results. Edits take effect immediately, including in shared workspaces. Use **Stop** to interrupt a request. Use Undo or History in the affected editor to roll back a change.
 
 Each build indexes the user guides, language and assembly references, and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.

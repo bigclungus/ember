@@ -1,6 +1,13 @@
 //! RelayPool chat. Credentials, drafts, history and tool requests belong only to
 //! this window. Switching workspaces drops the session and cancels its job.
+#[path = "chat/context.rs"]
+mod context;
+#[cfg(not(target_family = "wasm"))]
 mod login;
+#[cfg(not(target_family = "wasm"))]
+mod relay;
+#[cfg(target_family = "wasm")]
+#[path = "chat/browser.rs"]
 mod relay;
 use crate::{
     Cx, Ide,
@@ -9,7 +16,9 @@ use crate::{
         tip, tool,
     },
 };
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Result;
+use context::{Attachment, Prompt, Reply};
 use gpui::{
     ClipboardItem, Div, Entity, FontWeight, ScrollHandle, Window, div, prelude::*, px, rgb,
 };
@@ -19,8 +28,12 @@ use gpui_component::{
     select::{SearchableVec, Select, SelectState},
     text::TextView,
 };
-use relay::{Attachment, Job, Patch, Prompt, Relay, Reply};
+use relay::Relay;
+#[cfg(not(target_family = "wasm"))]
+use relay::{Job, Patch};
+#[cfg(not(target_family = "wasm"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_family = "wasm"))]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -45,7 +58,7 @@ struct Connection {
 
 impl Connection {
     fn new(relay: Relay, mut models: Vec<String>, w: &mut Window, cx: &mut Cx) -> Self {
-        let (model, effort) = relay::defaults(&models);
+        let (model, effort) = context::defaults(&models);
         models.retain(|m| m != "auto");
         models.sort();
         models.dedup();
@@ -202,6 +215,11 @@ impl Activity {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+type Running = (Receiver<Reply>, Arc<AtomicBool>);
+#[cfg(target_family = "wasm")]
+type Running = relay::Running;
+
 pub(crate) struct Chat {
     base: Field,
     key: Field,
@@ -210,13 +228,14 @@ pub(crate) struct Chat {
     connection: Option<Connection>,
     config: bool,
     agent: bool,
-    running: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
+    running: Option<Running>,
     status: String,
     failure: Option<String>,
     history: Vec<Exchange>,
     prompt: String,
     activity: Activity,
     last: String,
+    #[cfg(not(target_family = "wasm"))]
     write: Option<(Patch, mpsc::Sender<Result<(), String>>)>,
     preview: Option<serde_json::Value>,
     scroll: ScrollHandle,
@@ -256,6 +275,7 @@ impl Chat {
             prompt: String::new(),
             activity: Activity::default(),
             last: String::new(),
+            #[cfg(not(target_family = "wasm"))]
             write: None,
             preview: None,
             scroll: ScrollHandle::new(),
@@ -263,9 +283,15 @@ impl Chat {
     }
 
     fn cancel(&mut self) {
-        self.write = None;
-        if let Some((_, cancel)) = self.running.take() {
-            cancel.store(true, Ordering::Relaxed);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.write = None;
+        }
+        if let Some(job) = self.running.take() {
+            #[cfg(not(target_family = "wasm"))]
+            job.1.store(true, Ordering::Relaxed);
+            #[cfg(target_family = "wasm")]
+            job.cancel();
             self.status = "Stopped".into();
         }
     }
@@ -285,6 +311,7 @@ impl Chat {
         self.activity = Activity::default();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn spawn(&mut self, task: impl FnOnce(&Job) -> Result<()> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -307,6 +334,7 @@ impl Chat {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn sign_in(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.running.is_some() {
             return;
@@ -324,6 +352,7 @@ impl Chat {
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn connect(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.running.is_some() {
             return;
@@ -350,19 +379,25 @@ impl Chat {
         cx.notify();
     }
 
+    fn next_reply(&self) -> Option<Reply> {
+        #[cfg(target_family = "wasm")]
+        return self.running.as_ref()?.poll();
+        #[cfg(not(target_family = "wasm"))]
+        match self.running.as_ref()?.0.try_recv() {
+            Ok(reply) => Some(reply),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Reply::Failure("Relay worker stopped".into()))
+            }
+        }
+    }
+
     pub(crate) fn poll(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         let mut changed = false;
         // Yield to input and painting even when the relay is continuously
         // streaming. Stop stays responsive on long runs.
         for _ in 0..512 {
-            let Some((rx, _)) = &self.running else { break };
-            let msg = match rx.try_recv() {
-                Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Reply::Failure("Relay worker stopped".into())
-                }
-            };
+            let Some(msg) = self.next_reply() else { break };
             changed = true;
             match msg {
                 Reply::Connected(relay, models) => {
@@ -392,6 +427,7 @@ impl Chat {
                     self.activity.end_tool(detail, success);
                     self.scroll.scroll_to_bottom();
                 }
+                #[cfg(not(target_family = "wasm"))]
                 Reply::Write(patch, ack) => {
                     self.write = Some((patch, ack));
                     break;
@@ -464,6 +500,7 @@ impl Drop for Chat {
     }
 }
 
+#[path = "chat/panel.rs"]
 mod panel;
 
 impl Ide {
@@ -500,14 +537,17 @@ impl Ide {
             .map(|(path, code)| Attachment {
                 path: path.clone(),
                 line: 1,
+                #[cfg(not(target_family = "wasm"))]
                 start: 0,
                 code: code.clone(),
                 editable: true,
+                #[cfg(not(target_family = "wasm"))]
                 version: Sha256::digest(code.as_bytes()).into(),
             })
             .collect()
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn chat_diagnostics(&self) -> String {
         self.output
             .as_ref()
@@ -528,6 +568,7 @@ impl Ide {
         let Some(connection) = &self.chat.connection else {
             return;
         };
+        #[cfg(not(target_family = "wasm"))]
         let relay = connection.relay.clone();
         let (model, effort) = connection.selection(cx);
         let question = self.chat.question.read(cx).value().trim().to_owned();
@@ -558,7 +599,10 @@ impl Ide {
         self.chat
             .question
             .update(cx, |ed, cx| ed.set_value("", w, cx));
+        #[cfg(not(target_family = "wasm"))]
         self.chat.spawn(move |job| prompt.ask(relay, job));
+        #[cfg(target_family = "wasm")]
+        self.chat.request(prompt);
         self.chat.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -567,6 +611,7 @@ impl Ide {
     // edit. The relay worker cannot race ahead with a stale file snapshot.
     pub(crate) fn poll_chat(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         let changed = self.chat.poll(w, cx);
+        #[cfg(not(target_family = "wasm"))]
         if let Some((patch, ack)) = self.chat.write.take() {
             let result = self.write_chat(patch, w, cx);
             if let Err(e) = &result {
@@ -579,6 +624,7 @@ impl Ide {
         changed
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn write_chat(&mut self, patch: Patch, w: &mut Window, cx: &mut Cx) -> Result<()> {
         let path = &patch.path;
         anyhow::ensure!(
@@ -664,7 +710,7 @@ impl Ide {
     }
 }
 
-#[cfg(all(test, feature = "ui-tests"))]
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
 #[gpui::test]
 fn failed_turn_restores_the_prompt_and_preserves_a_new_draft(cx: &mut gpui::TestAppContext) {
     use crate::{Files, Project};
@@ -724,7 +770,7 @@ fn failed_turn_restores_the_prompt_and_preserves_a_new_draft(cx: &mut gpui::Test
     });
 }
 
-#[cfg(all(test, feature = "ui-tests"))]
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
 #[gpui::test]
 fn chat_choices_and_workspace_follow_the_current_view(cx: &mut gpui::TestAppContext) {
     use crate::{Files, Project};
@@ -852,7 +898,7 @@ fn long_activity_evicts_old_rows_without_losing_the_current_turn() {
     assert!(!completed.entries.contains(&Entry::Message("Done".into())));
 }
 
-#[cfg(all(test, feature = "ui-tests"))]
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
 #[gpui::test]
 fn agent_writes_acknowledge_editor_and_disk_or_reject_conflicts(cx: &mut gpui::TestAppContext) {
     use std::fs;

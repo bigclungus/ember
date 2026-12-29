@@ -326,10 +326,20 @@ mod audio {
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use audio::Sound;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_family = "wasm",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+)))]
 #[derive(Default)]
 pub struct Sound;
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_family = "wasm",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+)))]
 impl Sound {
     pub fn update(&mut self, _: &[Value], _: bool) {}
 }

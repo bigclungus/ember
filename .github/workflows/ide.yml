@@ -21,7 +21,7 @@ on:
       - 'web/bus.ts'
       - 'web/cpu.ts'
       - 'web/device-files.ts'
-      - 'web/hardware.ts'
+      - 'web/board-example.ts'
       - 'web/ide-files.ts'
       - 'web/ide-relay.ts'
       - 'web/ide-toml-schema.json'

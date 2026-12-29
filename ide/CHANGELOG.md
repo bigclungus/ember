@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.25
+
+- Share the GPUI chat, hardware editor and live device views across the desktop and browser.
+
 ## 0.1.24
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.8 at ae347ff7c1e3.

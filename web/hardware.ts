@@ -19,6 +19,7 @@ import {
   type Board,
 } from './board.js';
 
+import { asmExample } from './board-example.js';
 import { expandDevices } from './device-files.js';
 import { registerReference } from './register-reference.js';
 import { textBoard, demo720 } from './text720.js';
@@ -26,29 +27,6 @@ import { availablePath } from './ide-files.js';
 import { templates } from './template-sources.js';
 import { counterSource, counterDemo, declaredPorts } from './sdk-loader.js';
 const count = (b: Board) => b.parts.length + (b.nodes?.length ?? 0);
-const asmExample = `jmp start
-@asm:data 0, keyIRQ
-
-start:
-  mov a, 1
-  mov [0xE0008], a
-  enableint
-wait: wfi
-  jmp wait
-
-keyIRQ:
-  push a
-  mov a, [0xE0000]
-  and a, 511
-  cmp a, 4
-  jlt done
-  cmp a, 29
-  jgt done
-  add a, 61
-  mov [0xE1010], a
-done:
-  pop a
-  iret`;
 export const example = `asm fn keyIRQ() {
   @asm:push a, b, c, d, e, f
   call onKey

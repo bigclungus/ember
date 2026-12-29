@@ -201,7 +201,7 @@ impl Ide {
                     .child(glyph("sparkle", 26., ORANGE)),
             )
             .child(chat_title(if busy {
-                "Continue in your browser"
+                "Confirm sign-in"
             } else {
                 "Chat with Ember"
             }));
@@ -225,12 +225,31 @@ impl Ide {
                     },
                 ));
         } else {
-            body=body
-              .child(div().text_center().text_size(px(13.)).line_height(px(20.)).text_color(rgb(MUTED))
-                .child("Ask about your project, explain a build error or work with an agent."))
-              .child(primary("pocket-id","Sign in with Pocket ID","sign-in",cx,|s,w,cx| s.chat.sign_in(w,cx)))
-              .child(div().text_center().line_height(px(18.)).text_color(rgb(MUTED))
-                  .child("Opens your browser. Workspace context is included when you send a message."));
+            body = body
+                .child(
+                    div()
+                        .text_center()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(rgb(MUTED))
+                        .child(
+                            "Ask about your project, explain a build error or work with an agent.",
+                        ),
+                )
+                .child(primary(
+                    "pocket-id",
+                    "Sign in with Pocket ID",
+                    "sign-in",
+                    cx,
+                    |s, w, cx| s.chat.sign_in(w, cx),
+                ))
+                .child(
+                    div()
+                        .text_center()
+                        .line_height(px(18.))
+                        .text_color(rgb(MUTED))
+                        .child("Workspace context is included when you send a message."),
+                );
             if !c.status.is_empty() {
                 body = body.child(status(c));
             }
@@ -240,7 +259,7 @@ impl Ide {
                 .id("chat-welcome")
                 .size_full()
                 .overflow_y_scroll()
-                .p_5()
+                .p_4()
                 .items_center()
                 .child(div().flex_1())
                 .child(body)
@@ -252,7 +271,7 @@ impl Ide {
         let c = &self.chat;
         let mut form = col().w_full().gap_3().p_4().flex_none();
         if let Some(conn) = &c.connection {
-            let pocket = conn.relay.base == super::login::RELAY;
+            let pocket = conn.relay.is_pocket();
             form = form.child(caption("CONNECTION")).child(
                 row()
                     .flex_none()
@@ -271,7 +290,10 @@ impl Ide {
                             cx,
                             |s, w, cx| {
                                 if let Some(connection) = s.chat.connection.take() {
+                                    #[cfg(not(target_family = "wasm"))]
                                     std::thread::spawn(move || connection.relay.disconnect());
+                                    #[cfg(target_family = "wasm")]
+                                    connection.relay.disconnect();
                                 }
                                 s.chat = Chat::new(w, cx);
                             },
@@ -325,7 +347,7 @@ impl Ide {
     }
 
     fn preview_workspace(&mut self) {
-        self.chat.preview = Some(relay::workspace_context(
+        self.chat.preview = Some(context::workspace_context(
             &self.attachments(),
             &self.project.entry,
             &self.chat_diagnostics(),
@@ -339,7 +361,11 @@ impl Ide {
             .p_3().gap_3()
             .child(div().flex_none().line_height(px(18.)).text_color(rgb(MUTED))
                 .child(if self.chat.agent {
-                    "Agent sees open tabs and the workspace file list. It can read source, run programs and edit files directly. Local folder changes are saved to disk."
+                    if cfg!(target_family = "wasm") {
+                        "Agent sees open tabs and the workspace file list. It can read source, run programs and edit files in this workspace directly."
+                    } else {
+                        "Agent sees open tabs and the workspace file list. It can read source, run programs and edit files directly. Local folder changes are saved to disk."
+                    }
                 } else {
                     "Ask includes the excerpts below and recent messages. No tools run."
                 }));
@@ -832,13 +858,23 @@ impl Ide {
                 body = body.child(activity(&c.activity, "live", c.running.is_some(), cx));
             }
         }
-        pane.child(body).child(self.composer(conn, cx))
+        // A software keyboard or a small window can leave less room than a
+        // multi-line draft plus an error. Keep every composer control reachable.
+        pane.child(body).child(
+            div()
+                .id("chat-compose-scroll")
+                .flex_none()
+                .w_full()
+                .max_h(gpui::relative(0.82))
+                .overflow_y_scroll()
+                .child(self.composer(conn, cx)),
+        )
     }
 }
 
 fn answer(a: &str, i: &str, cx: &mut Cx) -> Div {
     let mut body = col().w_full().flex_none().gap_2();
-    for (k, (code, text)) in relay::blocks(a).into_iter().enumerate() {
+    for (k, (code, text)) in context::blocks(a).into_iter().enumerate() {
         if !code {
             // Keep remote images and links inert, including local file URLs.
             body = body.child(

@@ -1,11 +1,10 @@
 import {createHistoryStore} from './history-db.js';
 import {createDock} from './chat.js';
 import {createBoardEngine} from './board.js';
-import {openHardware, closeHardware} from './hardware.js';
+import {hardware} from './hardware.js';
 import {createShare} from './share.js';
 import {load, loadLegacy, save, openFolder, openZip, downloadZip, listLocalWorkspaces, type Workspace} from './storage.js';
 
-let draft: {source: Workspace; updated: Workspace; reveal?: string; run?: boolean} | undefined;
 const pending: unknown[] = [];
 const revisions = createHistoryStore(location.hash, historywarning => pending.push({historywarning}));
 let archive = '';
@@ -87,15 +86,13 @@ function host(command: string, data: string): string {
   try {
     switch (command) {
       case 'reset-chat':
-        draft = undefined;
-        closeHardware();
         engine.stop();
         dock.reset();
         break;
-      case 'chat':dock.toggle(data==='open');break;
+      case 'chat-io': return dock.request(JSON.parse(data));
+      case 'chat-poll': return dock.poll(Number(data));
       case 'select': {
         const selection = JSON.parse(data);
-        dock.select(selection);
         share.select(selection);
         break;
       }
@@ -119,7 +116,6 @@ function host(command: string, data: string): string {
       case 'save':
         if (readFailure) return saveFailure = readFailure;
         const state=JSON.parse(data);
-        dock.save(state);
         current=state;
         if (!share.save(state)) save(state);
         saveFailure = '';
@@ -128,19 +124,6 @@ function host(command: string, data: string): string {
         const shared=share.poll();
         if (shared) return JSON.stringify({shared});
         if (pending.length) return JSON.stringify(pending.shift());
-        if (draft) {
-          // Remote updates take priority. Never replace another editor's
-          // changes with a stale snapshot from the board configurator.
-          const {source, updated, reveal, run} = draft;
-          draft = undefined;
-          if (JSON.stringify(source.files) !== JSON.stringify(current.files) ||
-              JSON.stringify(source.dirs) !== JSON.stringify(current.dirs) ||
-              source.entry !== current.entry)
-            return JSON.stringify({error:'Workspace changed. Reopen Hardware to edit the latest version.'});
-          if (reveal) pending.push({reveal});
-          if (run) pending.push({run:true});
-          return JSON.stringify({shared:updated});
-        }
         if (people) {
           const peers = people;
           people = undefined;
@@ -156,14 +139,13 @@ function host(command: string, data: string): string {
       case 'folder': case 'zip': void pick(command === 'folder'); break;
       case 'download': downloadZip(JSON.parse(data)); break;
       case 'confirm': return confirm(data) ? 'yes' : 'no';
-      case 'hardware': {
-        const source = current;
-        void openHardware(source, (updated, reveal, run) => {
-          draft = {source, updated, reveal, run};
-        }, error => pending.push({error}));
-        break;
-      }
-      case 'board-layout': engine.layout(data); break;
+      case 'board-prepare': return hardware.prepare(data);
+      case 'board-example': return hardware.example(data);
+      case 'board-validate': void hardware.validate(data).then(boardchecked=>pending.push({boardchecked})); break;
+      case 'board-frame': return engine.frame();
+      case 'board-bank': return engine.bank(data);
+      case 'board-input': engine.input(data); break;
+      case 'board-audio': engine.audio(data==='yes'); break;
       case 'guest':return location.hash.startsWith('#share=') ? 'yes' : 'no';
       case 'touch':return navigator.maxTouchPoints > 0 ? 'yes' : 'no';
       case 'sharing':return share.active ? 'yes' : 'no';
@@ -216,7 +198,7 @@ function bind_editor(replace: (selected: string, text: string) => boolean, flush
   document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   window.addEventListener('pagehide', flush);
 }
-Object.assign(globalThis,{EmberNext:{host, bind_editor}});
+Object.assign(globalThis,{EmberNext:{host, bind_editor, boardPicture:engine.picture}});
 
 async function boot() {
   const historyReady = revisions.load().then(value => { archive = value; });

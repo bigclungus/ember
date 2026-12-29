@@ -14,7 +14,7 @@ test('browser changes skip native builds but embedded web sources still build', 
   for (const p of ['next/index.html','next/preview.test.ts','next/smoke.mjs','next/src/browser.rs',
                    'web/app.ts','web/peer-net.ts','deploy/rooms.mts'])
     assert.equal(native(p),false,p);
-  for (const p of ['ide/src/ui.rs','next/src/shell.rs','web/sdk.ts','web/templates/counter.ts',
+  for (const p of ['ide/src/ui.rs','next/src/shell.rs','web/sdk.ts','web/board-example.ts','web/templates/counter.ts',
                    'web/ide-toml-schema.json','web/ide-files.ts','deploy/template-sources.mts',
                    'compiler/src/lib.rs','src/lib.rs','ide/Cargo.lock','.github/workflows/ide.yml'])
     assert.equal(native(p),true,p);

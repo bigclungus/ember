@@ -10,7 +10,7 @@ writeFileSync(join(outdir, 'text720.ts'), sources.Text720);
 // Ship the source snippets only. Keep the DOM-based board editor out of
 // the binary and report stale template names at build time.
 for (const [file, start, target] of [
-  ['hardware', 'const asmExample =', 'keyboard.asm'],
+  ['board-example', 'const asmExample =', 'keyboard.asm'],
   ['sdk-loader', 'export function counterDemo(', 'counter.mbr'],
   ['text720', 'export function demo720()', 'text720.mbr'],
 ]) {

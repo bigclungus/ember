@@ -323,7 +323,7 @@ impl Ide {
             } else {
                 self.preference_key(&key.key, w, cx);
             }
-        } else if self.keyboard.is_some() {
+        } else if self.capturing_keyboard(w) {
             self.device_key(key, false, event.is_held, cx);
         } else if self.prompt.is_some() {
             match key.key.as_str() {
@@ -1045,7 +1045,7 @@ impl Render for Ide {
             )
             .capture_key_down(cx.listener(Self::key))
             .capture_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
-                if s.keyboard.is_some() {
+                if s.capturing_keyboard(w) {
                     s.device_key(&e.keystroke, true, false, cx);
                     cx.stop_propagation();
                     w.prevent_default();

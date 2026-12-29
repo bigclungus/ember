@@ -84,7 +84,7 @@ impl Ide {
     pub(crate) fn show_history(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         #[cfg(target_family = "wasm")]
         if self.chat_open {
-            self.set_chat(false, cx);
+            self.close_chat(w, cx);
         }
         self.prompt = None;
         let mut paths: Vec<_> = self.history.files.keys().cloned().collect();

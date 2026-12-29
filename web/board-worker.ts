@@ -14,7 +14,7 @@ type Command =
   | Init
   | Run
   | { type: 'stops'; stops: number[] }
-  | { type: 'pause' | 'frame' }
+  | { type: 'pause' | 'frame' | 'paint' }
   | { type: 'input'; index: number; value: number };
 export type Frame = {
   registers: number[];
@@ -168,10 +168,6 @@ async function init(data: Init) {
       self.postMessage({ pictures: data.pictures }, { transfer: data.pictures.filter(Boolean) });
     };
     renderer.postMessage({ board: data.board, sources: data.sources });
-    // Keep the debug inspector's slower refresh independent of the canvas.
-    setInterval(() => {
-      if (run && canPaint) paint();
-    }, 1000 / 60);
     canPaint = true;
   }
   frame();
@@ -192,6 +188,7 @@ function handle(data: Exclude<Command, Init>) {
     batch();
   } else if (data.type === 'stops') stops = new Set(data.stops);
   else if (data.type === 'pause' && run) pause('Paused');
+  else if (data.type === 'paint' && run) paint();
   else if (data.type === 'input') {
     sim.input(data.index, data.value);
     if (!run) frame();

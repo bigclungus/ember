@@ -1,9 +1,16 @@
 //! The browser runs the same GPUI document, Explorer and language services
 //! as native Ember. A worker owns the compiler and CPU, the tab owns storage.
 mod browser;
+#[path = "../../ide/src/chat.rs"]
 mod chat;
+mod chat_edits;
 mod commands;
+#[path = "../../ide/src/devices.rs"]
+mod devices;
+#[path = "../../ide/src/display.rs"]
+mod display;
 mod frame;
+mod hardware;
 #[path = "../../ide/src/history.rs"]
 mod history;
 #[path = "../../ide/src/inspector.rs"]
@@ -17,6 +24,7 @@ use gpui::ClipboardItem;
 enum Panel {
     Hidden,
     Board,
+    Devices,
     Output,
     Problems,
     Memory,
@@ -24,6 +32,7 @@ enum Panel {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Divider {
+    Chat,
     Files,
     Cpu,
     Panel,
@@ -61,6 +70,7 @@ use std::{
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
+const SDK: &str = "docs://sdk.ts";
 const LISTING: &str = "<assembly>";
 type Cx<'a> = Context<'a, Ide>;
 
@@ -68,6 +78,8 @@ type Cx<'a> = Context<'a, Ide>;
 extern "C" {
     #[wasm_bindgen(js_namespace = EmberNext)]
     fn host(command: &str, data: &str) -> String;
+    #[wasm_bindgen(js_namespace = EmberNext, js_name = boardPicture)]
+    fn board_picture(index: usize) -> Vec<u8>;
     #[wasm_bindgen(js_namespace = EmberNext)]
     fn bind_editor(replace: JsValue, flush: JsValue);
 }
@@ -102,9 +114,9 @@ enum Message {
     Result(Reply),
     Progress(Reply),
     Page(frame::Page),
-    Chat(bool),
     Board(bool),
-    Edit(chat::Edit),
+    BoardChecked(String),
+    Edit(chat_edits::Edit),
     EditHistory(bool),
     HistoryWarning(String),
     Reveal(String),
@@ -145,6 +157,14 @@ struct Ide {
     dragging: Option<Divider>,
     inspector: bool,
     chat_open: bool,
+    chat: chat::Chat,
+    chat_width: f32,
+    hardware_ui: devices::HardwareUi,
+    keyboard: Option<usize>,
+    pressed: BTreeSet<u32>,
+    muted: bool,
+    images: BTreeMap<usize, Arc<gpui::RenderImage>>,
+    live_hardware: serde_json::Value,
     selection: Option<(String, std::ops::Range<usize>)>,
     cpu_width: f32,
     speed: u32,
@@ -226,6 +246,14 @@ impl Ide {
             dragging: None,
             inspector: true,
             chat_open: false,
+            chat: chat::Chat::new(w, cx),
+            chat_width: 380.,
+            hardware_ui: Default::default(),
+            keyboard: None,
+            pressed: Default::default(),
+            muted: true,
+            images: Default::default(),
+            live_hardware: Default::default(),
             selection: None,
             cpu_width: 266.,
             speed: 0,
@@ -367,7 +395,11 @@ impl Ide {
             self.panel = Panel::Output;
         }
         self.rename_from.clear();
+        self.clear_board_devices(w);
+        self.hardware_ui = Default::default();
+        self.muted = true;
         host("reset-chat", "");
+        self.chat = chat::Chat::new(w, cx);
         self.chat_open = false;
         self.selection = None;
         self.editors.clear();
@@ -442,8 +474,29 @@ impl Ide {
         self.editors.get(&self.project.active)
     }
     fn open(&mut self, path: &str, at: Option<&Location>, w: &mut Window, cx: &mut Cx) {
+        self.open_tab(path, at, true, w, cx);
+    }
+    // A peer rename or an agent creating a file must leave focus in the
+    // current input (especially the chat composer or a credential field).
+    fn open_background(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
+        let focus = self
+            .editors
+            .values()
+            .any(|ed| ed.focus_handle(cx).is_focused(w));
+        self.open_tab(path, None, focus, w, cx);
+    }
+    fn open_tab(
+        &mut self,
+        path: &str,
+        at: Option<&Location>,
+        focus: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if path.is_empty() {
-            self.focus.focus(w, cx);
+            if focus {
+                self.focus.focus(w, cx);
+            }
             return;
         }
         let ed = if path == LISTING {
@@ -498,12 +551,16 @@ impl Ide {
             self.file_tree.reveal(path, &mut self.collapsed);
             self.editors[path].clone()
         };
-        self.panel_expanded = false;
+        if focus {
+            self.panel_expanded = false;
+        }
         ed.update(cx, |ed, cx| {
             if let Some(at) = at {
                 ed.set_cursor_position(language::position(at), w, cx)
             }
-            ed.focus(w, cx);
+            if focus {
+                ed.focus(w, cx);
+            }
         });
         self.save();
         cx.notify();
@@ -579,6 +636,7 @@ impl Ide {
         cx.notify();
     }
     fn stop(&mut self, cx: &mut Cx) {
+        self.release_keyboard();
         self.generation = self.generation.wrapping_add(1);
         self.pending = self.session_edited.then(Instant::now);
         self.session_edited = false;
@@ -616,7 +674,8 @@ impl Ide {
             self.session_edited = false;
         }
         if action != "check" {
-            if !matches!(self.panel, Panel::Stack | Panel::Memory | Panel::Board) || !self.paused {
+            if !matches!(self.panel, Panel::Stack | Panel::Memory | Panel::Devices) || !self.paused
+            {
                 self.panel = Panel::Output;
             }
         }
@@ -807,6 +866,12 @@ impl Ide {
         }
     }
     fn poll(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.poll_chat(w, cx) {
+            cx.notify();
+        }
+        if self.board_active {
+            self.board_frame(w, cx);
+        }
         if self.history_due.is_some_and(|t| Instant::now() >= t) {
             self.flush_history();
         }
@@ -841,13 +906,22 @@ impl Ide {
                     }
                 }
             }
-            Ok(Message::Chat(show)) => self.set_chat(show, cx),
             Ok(Message::Board(active)) => {
                 self.board_active = active;
                 if active && self.panel == Panel::Output {
-                    self.panel = Panel::Board;
-                } else if !active && self.panel == Panel::Board {
-                    self.panel = Panel::Output;
+                    self.panel = Panel::Devices;
+                } else if !active {
+                    self.clear_board_devices(w);
+                    if self.panel == Panel::Devices {
+                        self.panel = Panel::Output;
+                    }
+                }
+            }
+            Ok(Message::BoardChecked(message)) => {
+                if message.is_empty() {
+                    self.status = "Board validation passed".into();
+                } else {
+                    self.error(message);
                 }
             }
             Ok(Message::Reveal(path)) => self.open(path.trim_start_matches('/'), None, w, cx),

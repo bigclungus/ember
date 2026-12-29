@@ -1353,6 +1353,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit",
  "gpui_platform",
+ "image",
  "indexmap",
  "js-sys",
  "lsp-types",

@@ -7,9 +7,6 @@
 <meta name="theme-color" content="#101319">
 <link rel="icon" href="./ember.png">
 <title>Ember IDE</title>
-<link rel="stylesheet" href="../codicon.css?v=BUILD_ID">
-<link rel="stylesheet" href="../hardware.css?v=BUILD_ID">
-<link rel="stylesheet" href="./hardware.css?v=BUILD_ID">
 <style>
 :root { --toolbar:#101319; font: 14px/1.55 system-ui, sans-serif; color-scheme:dark; color:#dce2ee }
 body,html { background:var(--toolbar); margin:0; height:100%; overflow:hidden }
@@ -21,13 +18,6 @@ hr:after { display:block;content:"";width:44%;height:100%;background:#ff9366;ani
 @keyframes progress { from{transform:translateX(-45%)} to{transform:translateX(160%)} }
 @media(prefers-reduced-motion:reduce){ hr:after{animation:none} }
 .failed hr:after { animation:none;width:100%;background:#ff8088 }
-#board-run {position:absolute;z-index:1;overflow:auto;overscroll-behavior:contain;contain:strict;background:#13161d}
-#board-run #devices {display:grid;gap:6px;padding:6px 10px 10px}
-#board-run .hw-widget {width:100%;padding:9px;border-radius:4px}
-#board-run .hw-widget:first-child {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:0;border:0;background:none}
-#board-run .hw-widget:first-child .hw-info {margin:0}
-#board-run .hw-title {flex-wrap:wrap;overflow-wrap:anywhere}
-#board-run canvas {max-width:100%}
 </style>
 </head>
 <body>

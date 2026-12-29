@@ -13,7 +13,7 @@ fn main() {
         "../deploy/template-sources.mts",
         "../web/templates",
         "../web/board.ts",
-        "../web/hardware.ts",
+        "../web/board-example.ts",
         "../web/device-files.ts",
         "../web/text720.ts",
         "../web/sdk.ts",
