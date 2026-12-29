@@ -1,6 +1,6 @@
 [package]
 name = "ember-ide"
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -35,6 +35,7 @@ notify = "9.0.1"
 image = { version = "0.25", default-features = false }
 lsp-types = "0.97"
 similar = "2"
+chrono = "0.4"
 yrs = { version = "0.28", features = ["small-client"] }
 aes-gcm = "0.10"
 ureq = { version = "~3.5.2", features = ["json"] }

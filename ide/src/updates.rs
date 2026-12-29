@@ -133,6 +133,7 @@ impl Ide {
                         let _ = EXIT_GUARD.set(pipe);
                         s.installing = false;
                         s.confirm_close = true;
+                        s.flush_history();
                         cx.quit();
                     }
                     Err(e) => {

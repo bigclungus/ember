@@ -35,6 +35,7 @@ pub(crate) enum TreeAction {
     New,
     NewFolder,
     Rename,
+    History,
     Delete,
 }
 
@@ -91,6 +92,9 @@ impl Ide {
                     );
                 } else {
                     menu = menu.item(item("Open", Open));
+                    if workspace {
+                        menu = menu.item(item("Local history…", History));
+                    }
                     if buildable {
                         menu = menu.item(item("Set as build entry", Entry));
                     }

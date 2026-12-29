@@ -4,6 +4,44 @@ use crate::ui::*;
 const FORMATS: [&str; 6] = ["Hex", "Unsigned", "Signed", "Binary", "ASCII", "ASM"];
 const DISASSEMBLY: usize = 5;
 
+// Reflow the same 64 values so resizing never changes an address, the
+// previous/next stride or the page fetched from the worker.
+fn memory_columns(unit: u32, mode: usize, width: Option<f32>) -> u32 {
+    if mode == 3 || mode == DISASSEMBLY {
+        return 1;
+    }
+    let mut columns = if unit == 1 { 8 } else { 4 };
+    if let Some(available) = width {
+        // Reserve enough room for the signed decimal extremes and keep
+        // byte cells wide enough to tap. Preserve power-of-two offsets.
+        let cell = match (unit, mode) {
+            (1, 1 | 2) => 44.,
+            (1, _) => 40.,
+            (_, 1 | 2) => 100.,
+            _ => 80.,
+        };
+        while columns > 1 && columns as f32 * cell > available {
+            columns /= 2;
+        }
+    }
+    columns
+}
+
+#[test]
+fn mobile_memory_layout_keeps_pages_aligned() {
+    for width in [320., 390.] {
+        let space = Some(width - 76.);
+        for mode in [0, 1, 2, 4] {
+            assert_eq!(memory_columns(4, mode, space), 2);
+            assert_eq!(memory_columns(1, mode, space), 4);
+        }
+        assert_eq!(memory_columns(4, 3, space), 1);
+        assert_eq!(memory_columns(4, DISASSEMBLY, space), 1);
+    }
+    assert_eq!(memory_columns(4, 0, None), 4);
+    assert_eq!(memory_columns(1, 0, None), 8);
+}
+
 fn value_text(n: u32, unit: u32, mode: usize) -> String {
     match mode {
         1 => n.to_string(),
@@ -658,7 +696,7 @@ impl Ide {
         view = view.child(body);
         view
     }
-    pub fn memory_panel(&self, cx: &mut Cx) -> Div {
+    pub fn memory_panel(&self, cx: &mut Cx, #[cfg(target_family = "wasm")] width: f32) -> Div {
         let Some(f) = &self.frame else {
             return col()
                 .child(report(
@@ -711,6 +749,11 @@ impl Ide {
             base.saturating_sub(page).max(lower)
         };
         let next = if base + page < top { base + page } else { base };
+        #[cfg(target_family = "wasm")]
+        let compact_width = (self.panel_expanded && width <= 640.).then_some(width);
+        #[cfg(not(target_family = "wasm"))]
+        let compact_width: Option<f32> = None;
+        let compact = compact_width.is_some();
         let mut controls = row()
             .flex_none()
             .flex_wrap()
@@ -733,12 +776,14 @@ impl Ide {
                         }
                     },
                 )
+                .when(compact, |d| d.size(px(38.)))
                 .when(previous == base, |d| d.opacity(0.4)),
             )
             .child(
                 button("mem-address", format!("0x{base:05X}"), cx, |s, w, cx| {
                     s.act(Action::Ask(Prompt::Address), w, cx)
                 })
+                .when(compact, |d| d.h(px(38.)))
                 .font_family(MONO)
                 .bg(rgb(BG))
                 .border_1()
@@ -760,9 +805,10 @@ impl Ide {
                         }
                     },
                 )
+                .when(compact, |d| d.size(px(38.)))
                 .when(next == base, |d| d.opacity(0.4)),
             )
-            .child(divider_line())
+            .when(!compact, |b| b.child(divider_line()))
             .child(
                 button(
                     "follow",
@@ -778,9 +824,10 @@ impl Ide {
                         }
                     },
                 )
+                .when(compact, |d| d.h(px(38.)))
                 .when(follow, |b| b.bg(rgb(ACTIVE)).text_color(rgb(GREEN))),
             )
-            .child(divider_line());
+            .when(!compact, |b| b.child(divider_line()));
         let mut units = row().rounded(px(4.)).flex_none().bg(rgb(BG));
         for (bytes, name) in [(4, "Words"), (1, "Bytes")] {
             units = units.child(
@@ -790,21 +837,26 @@ impl Ide {
                         s.format = 0;
                     }
                 })
+                .when(compact, |d| d.h(px(38.)))
                 .text_color(rgb(if unit == bytes { TEXT } else { MUTED }))
                 .when(unit == bytes, |b| b.bg(rgb(ACTIVE))),
             );
         }
-        controls = controls.child(units).child(
-            button("format", FORMATS[self.format], cx, |s, _, _| {
-                s.format = (s.format + 1) % FORMATS.len();
-                if s.format == DISASSEMBLY {
-                    s.unit = 4;
-                }
-            })
-            .gap_1()
-            .child(glyph("arrow-swap", 13., MUTED))
-            .tooltip(ui::tip("Cycle value format")),
-        );
+        let format = button("format", FORMATS[self.format], cx, |s, _, _| {
+            s.format = (s.format + 1) % FORMATS.len();
+            if s.format == DISASSEMBLY {
+                s.unit = 4;
+            }
+        })
+        .when(compact, |d| d.h(px(38.)))
+        .gap_1()
+        .child(glyph("arrow-swap", 13., MUTED))
+        .tooltip(ui::tip("Cycle value format"));
+        controls = if compact {
+            controls.child(row().flex_none().gap_1().child(units).child(format))
+        } else {
+            controls.child(units).child(format)
+        };
         if stack {
             let invalid = f.sp < lower || f.sp > top || f.sp % 4 != 0;
             let label = if invalid {
@@ -816,6 +868,7 @@ impl Ide {
             };
             controls = controls.child(
                 div()
+                    .when(compact, |d| d.flex_none())
                     .pl_1()
                     .text_size(px(11.))
                     .text_color(rgb(if invalid { RED } else { MUTED }))
@@ -834,16 +887,30 @@ impl Ide {
         if !f.load(base) {
             return view.child(note("Reading memory…"));
         }
-        let cols = if self.format == 3 || self.format == DISASSEMBLY {
-            1
-        } else if unit == 1 {
-            8
+        let address_width = if compact {
+            (format!("0x{:05X}", top - 1).len() as f32 * 8. + 16.).max(76.)
         } else {
-            4
+            84.
         };
+        let cols = memory_columns(unit, self.format, compact_width.map(|w| w - address_width));
         let asm = self.format == DISASSEMBLY;
-        let cell = || div().flex_1().min_w_0().px_2().truncate();
-        let address = || div().w(px(84.)).flex_none().pl_3().text_color(rgb(MUTED));
+        let row_height = if compact { 34. } else { 22. };
+        let cell = || {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .when(compact, |d| d.px(px(4.)))
+                .truncate()
+        };
+        let address = || {
+            div()
+                .w(px(address_width))
+                .flex_none()
+                .pl_3()
+                .when(compact, |d| d.pl(px(8.)))
+                .text_color(rgb(MUTED))
+        };
         let mut head = row()
             .h(px(23.))
             .flex_none()
@@ -858,22 +925,27 @@ impl Ide {
                 format!("+{:02X}", i * unit)
             }));
         }
-        let min_width = if unit == 4 && matches!(self.format, 1 | 2) {
+        let mut min_width = if compact {
+            0.
+        } else if unit == 4 && matches!(self.format, 1 | 2) {
             480.
         } else {
             448.
         };
         let mut table = col()
-            .min_w(px(min_width))
             .w_full()
-            .text_size(px(12.))
+            .text_size(px(if compact && self.format != 3 {
+                13.
+            } else {
+                12.
+            }))
             .font_family(MONO)
             .child(head);
         let end = (base + page).min(top);
         let sp_visible = self.stack_bottom(f).is_some();
         for start in (base..end).step_by((unit * cols) as usize) {
             let mut line = row()
-                .h(px(22.))
+                .h(px(row_height))
                 .flex_none()
                 .hover(|d| d.bg(rgb(SECTION)))
                 .child(address().child(format!("0x{start:05X}")));
@@ -895,11 +967,18 @@ impl Ide {
                 } else {
                     value
                 };
+                if compact {
+                    // The bundled mono face is 0.602 em wide. Allow long
+                    // instructions or bit strings to scroll instead of clipping.
+                    let advance = if self.format == 3 { 7.25 } else { 8. };
+                    let cell_width = detail.chars().count().max(3) as f32 * advance + 10.;
+                    min_width = f32::max(min_width, address_width + cols as f32 * cell_width);
+                }
                 line = line.child(
                     cell()
                         .id(("mem", a as usize))
                         .h_full()
-                        .line_height(px(22.))
+                        .line_height(px(row_height))
                         .cursor_pointer()
                         .text_color(rgb(if n == 0 { QUIET } else { TEXT }))
                         .when(a == f.pc, |d| d.bg(rgb(EMPHASIS)).text_color(rgb(ORANGE)))
@@ -932,7 +1011,7 @@ impl Ide {
                 .flex_1()
                 .min_h_0()
                 .overflow_scroll()
-                .child(table),
+                .child(table.min_w(px(min_width))),
         )
     }
 

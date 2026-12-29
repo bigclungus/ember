@@ -294,7 +294,9 @@ impl Ide {
                     self.panel = Panel::Share;
                     self.marks(cx);
                 }
-                share::Event::Project(files, entry) => self.merge_shared(files, entry, w, cx),
+                share::Event::Project(files, entry) => {
+                    self.merge_shared(files, entry, "Shared edit", w, cx)
+                }
             }
             cx.notify();
         }
@@ -312,7 +314,9 @@ impl Ide {
             return false;
         };
         match session.history(&self.project.active, redo) {
-            Ok(Some((files, entry))) => self.merge_shared(files, entry, w, cx),
+            Ok(Some((files, entry))) => {
+                self.merge_shared(files, entry, if redo { "Redo" } else { "Undo" }, w, cx)
+            }
             Ok(None) => {
                 self.status = if redo {
                     "Nothing to redo"
@@ -325,7 +329,14 @@ impl Ide {
         }
         true
     }
-    fn merge_shared(&mut self, files: Files, entry: String, w: &mut Window, cx: &mut Cx) {
+    fn merge_shared(
+        &mut self,
+        files: Files,
+        entry: String,
+        reason: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if self.project.files == files && self.project.entry == entry {
             return;
         }
@@ -365,6 +376,7 @@ impl Ide {
         }
         self.project.entry = entry;
         self.project.normalize();
+        self.record_history(reason);
         if self.project.active != active {
             self.open(&self.project.active.clone(), None, w, cx);
         }

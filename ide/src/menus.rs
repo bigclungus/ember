@@ -11,6 +11,7 @@ gpui::actions!(
         OpenFolder,
         RefreshFolder,
         ReloadFile,
+        LocalHistory,
         SaveFile,
         SaveAll,
         CloseTab,
@@ -64,6 +65,7 @@ pub fn init(cx: &mut App) {
         Menu::new("Edit").items([
             M::action("Undo", edit::Undo),
             M::action("Redo", edit::Redo),
+            M::action("Local History…", LocalHistory),
             M::separator(),
             M::action("Cut", edit::Cut),
             M::action("Copy", edit::Copy),
@@ -105,6 +107,7 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         NewFile=>Action::Ask(Prompt::New),NewFolder=>Action::Ask(Prompt::NewFolder),
         OpenFolder=>Action::Folder,RefreshFolder=>Action::RefreshFolder,
         ReloadFile=>Action::ReloadFile,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
+        LocalHistory=>Action::History,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
         ToggleActivityBar=>Action::ToggleActivityBar,
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,

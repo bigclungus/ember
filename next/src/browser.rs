@@ -47,7 +47,14 @@ impl Ide {
         if self.project.active != active {
             self.open(&self.project.active.clone(), None, w, cx);
         }
-        self.edited(cx);
+        self.edited_by(
+            if self.share_label == "Share" {
+                "Hardware"
+            } else {
+                "Shared"
+            },
+            cx,
+        );
         self.marks(cx);
     }
 

@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.23
+
+- Browse local file history, compare revisions and restore an earlier version as a new edit.
+
 ## 0.1.22
 
 - Updates the embedded Ember compiler to the sources for emberc 0.1.7 at 38b9d44f245b.

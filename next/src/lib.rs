@@ -4,6 +4,8 @@ mod browser;
 mod chat;
 mod commands;
 mod frame;
+#[path = "../../ide/src/history.rs"]
+mod history;
 #[path = "../../ide/src/inspector.rs"]
 mod inspector;
 #[path = "../../ide/src/selection.rs"]
@@ -65,6 +67,8 @@ type Cx<'a> = Context<'a, Ide>;
 extern "C" {
     #[wasm_bindgen(js_namespace = EmberNext)]
     fn host(command: &str, data: &str) -> String;
+    #[wasm_bindgen(js_namespace = EmberNext)]
+    fn bind_editor(replace: JsValue, flush: JsValue);
 }
 
 #[derive(Deserialize)]
@@ -99,6 +103,8 @@ enum Message {
     Page(frame::Page),
     Chat(bool),
     Edit(chat::Edit),
+    EditHistory(bool),
+    HistoryWarning(String),
     Reveal(String),
     Import(Project),
     Restore(Project),
@@ -117,6 +123,8 @@ struct BrowserFolders {
 
 struct Ide {
     project: Project,
+    history: history::History,
+    history_due: Option<Instant>,
     folders: BrowserFolders,
     references: Files,
     editors: BTreeMap<String, Entity<EditorState>>,
@@ -131,6 +139,7 @@ struct Ide {
     explorer: bool,
     explorer_width: f32,
     panel_height: f32,
+    panel_expanded: bool,
     dragging: Option<Divider>,
     inspector: bool,
     chat_open: bool,
@@ -193,6 +202,8 @@ impl Ide {
         );
         let mut s = Self {
             project: Project::default(),
+            history: history::History::default(),
+            history_due: None,
             folders: Default::default(),
             references,
             editors: Default::default(),
@@ -207,6 +218,7 @@ impl Ide {
             explorer: true,
             explorer_width: 224.,
             panel_height: 165.,
+            panel_expanded: false,
             dragging: None,
             inspector: true,
             chat_open: false,
@@ -256,7 +268,11 @@ impl Ide {
         } else {
             serde_json::from_str(&restored).unwrap_or_default()
         };
+        if !s.guest && !restored.is_empty() {
+            s.history = history::History::decode(&host("history-load", ""));
+        }
         s.replace(p, w, cx);
+        s.record_history("Reopened");
         cx.spawn_in(w, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -271,10 +287,52 @@ impl Ide {
             }
         })
         .detach();
+        Self::bind_editor_events(w, cx);
         host("ready", "");
         s
     }
 
+    fn bind_editor_events(w: &Window, cx: &Cx) {
+        // beforeinput must know synchronously whether it should cancel the
+        // browser edit. Only take over if the mirror still matches the editor.
+        let mut window = w.to_async(cx);
+        let ide = cx.weak_entity();
+        let replace = Closure::<dyn FnMut(String, String) -> bool>::new(
+            move |selected: String, text: String| {
+                window
+                    .update(|w, cx| {
+                        let ide = ide.upgrade()?;
+                        let s = ide.read(cx);
+                        let ed = s.current()?.clone();
+                        let original = s.project.files.get(&s.project.active)?;
+                        if s.history.visible()
+                            || !ed.focus_handle(cx).is_focused(w)
+                            || original.get(ed.read(cx).selected_range())? != selected
+                        {
+                            return None;
+                        }
+                        ed.update(cx, |ed, cx| ed.replace(text, w, cx));
+                        w.notify_text_input_changed(&ed.focus_handle(cx));
+                        Some(())
+                    })
+                    .ok()
+                    .flatten()
+                    .is_some()
+            },
+        );
+        let mut window = w.to_async(cx);
+        let ide = cx.weak_entity();
+        let flush = Closure::<dyn FnMut()>::new(move || {
+            let _ = window.update(|_, cx| {
+                let _ = ide.update(cx, |s, _| {
+                    if s.history_due.is_some() {
+                        s.flush_history();
+                    }
+                });
+            });
+        });
+        bind_editor(replace.into_js_value(), flush.into_js_value());
+    }
     fn example() -> Project {
         Project::from_files(
             "Browser",
@@ -285,9 +343,19 @@ impl Ide {
         )
     }
 
+    fn replace_workspace(&mut self, p: Project, w: &mut Window, cx: &mut Cx) {
+        self.history = history::History::default();
+        self.history_due = None;
+        self.replace(p, w, cx);
+        if self.storage_error.is_empty() {
+            host("history-reset", "");
+        }
+        self.record_history("Initial");
+    }
     fn replace(&mut self, mut p: Project, w: &mut Window, cx: &mut Cx) {
         self.stop(cx);
         self.prompt = None;
+        self.panel_expanded = false;
         self.rename_from.clear();
         host("reset-chat", "");
         self.chat_open = false;
@@ -316,8 +384,32 @@ impl Ide {
     fn save(&mut self) {
         self.storage_error = host("save", &serde_json::to_string(&self.project).unwrap());
     }
+    fn record_history(&mut self, reason: &str) {
+        if self.history.record(&self.project.files, reason)
+            && !self.guest
+            && self.storage_error.is_empty()
+        {
+            // Avoid serializing a large log for each keystroke.
+            if self.history.small() {
+                self.flush_history();
+            } else {
+                self.history_due
+                    .get_or_insert(Instant::now() + Duration::from_millis(500));
+            }
+        }
+    }
+    fn flush_history(&mut self) {
+        self.history_due = None;
+        if !self.guest && self.storage_error.is_empty() {
+            host("history-write", &self.history.encode());
+        }
+    }
     fn edited(&mut self, cx: &mut Cx) {
+        self.edited_by("Edit", cx)
+    }
+    fn edited_by(&mut self, reason: &str, cx: &mut Cx) {
         self.save();
+        self.record_history(reason);
         self.selection = None;
         // Text changes do not own the debugger. Keep its image, event IDs
         // and memory alive. Source positions refer to the previous revision.
@@ -396,6 +488,7 @@ impl Ide {
             self.file_tree.reveal(path, &mut self.collapsed);
             self.editors[path].clone()
         };
+        self.panel_expanded = false;
         ed.update(cx, |ed, cx| {
             if let Some(at) = at {
                 ed.set_cursor_position(language::position(at), w, cx)
@@ -404,6 +497,61 @@ impl Ide {
         });
         self.save();
         cx.notify();
+    }
+    fn restore_revision(&mut self, path: &str, text: String, w: &mut Window, cx: &mut Cx) {
+        self.history.close();
+        if let Err(e) = self.apply_revision(path, text, w, cx) {
+            self.error(e.to_string());
+        }
+        cx.notify();
+    }
+    fn apply_revision(
+        &mut self,
+        path: &str,
+        text: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            project::valid(path) && text.len() <= 1_000_000,
+            "Invalid file path or size"
+        );
+        let files = &self.project.files;
+        ensure!(
+            files.len() < 512 || files.contains_key(path),
+            "Too many files to restore"
+        );
+        ensure!(
+            files.values().map(String::len).sum::<usize>() - files.get(path).map_or(0, String::len)
+                + text.len()
+                <= 8_000_000,
+            "Not enough space to restore this file"
+        );
+        if !files.contains_key(path) {
+            self.project.dirs = self.project.checked_dirs(Some(path), None)?;
+            self.project.files.insert(path.into(), String::new());
+            self.project.normalize();
+        }
+        self.open(path, None, w, cx);
+        let old = &self.project.files[path];
+        let ed = &self.editors[path];
+        ensure!(
+            ed.read(cx).value().to_string() == *old,
+            "The file changed. Reopen history."
+        );
+        let (start, end, suffix) = selection::changed_span(old, &text);
+        ed.update(cx, |ed, cx| {
+            ed.begin_undo_group();
+            ed.set_selected_range(start..end, cx);
+            ed.replace(text[start..text.len() - suffix].to_owned(), w, cx);
+            ed.end_undo_group();
+        });
+        self.project.files.insert(path.into(), text);
+        self.pending_symbols.insert(path.into());
+        self.edited_by("Restore", cx);
+        self.marks(cx);
+        self.status = format!("Restored {path}");
+        Ok(())
     }
     fn close_tab(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         self.project.tabs.retain(|p| p != path);
@@ -649,6 +797,9 @@ impl Ide {
         }
     }
     fn poll(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.history_due.is_some_and(|t| Instant::now() >= t) {
+            self.flush_history();
+        }
         // Symbol completion is local. It shouldn't wait for a compiler pass.
         if !self.pending_symbols.is_empty() {
             self.refresh_symbols();
@@ -682,6 +833,8 @@ impl Ide {
             }
             Ok(Message::Chat(show)) => self.set_chat(show, cx),
             Ok(Message::Reveal(path)) => self.open(path.trim_start_matches('/'), None, w, cx),
+            Ok(Message::EditHistory(redo)) => self.edit_history(redo, w, cx),
+            Ok(Message::HistoryWarning(message)) => self.history.warning = message,
             Ok(Message::Edit(edit)) => self.agent_edit(edit, w, cx),
             Ok(Message::Page(page)) => {
                 if let Some(frame) = &mut self.frame {
@@ -694,9 +847,9 @@ impl Ide {
                 if !p.entry.is_empty() {
                     p.active = p.entry.clone()
                 }
-                self.replace(p, w, cx)
+                self.replace_workspace(p, w, cx)
             }
-            Ok(Message::Restore(p)) => self.replace(p, w, cx),
+            Ok(Message::Restore(p)) => self.replace_workspace(p, w, cx),
             Ok(Message::Shared(p)) => self.merge_workspace(p, w, cx),
             Ok(Message::Run(true)) => self.act(Action::Run, w, cx),
             Ok(Message::Run(false)) => (),

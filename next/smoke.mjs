@@ -134,9 +134,9 @@ async function mobileToolbar() {
   await send('Page.navigate', {url});
   await result('check');
   await wait(1200);
-  async function touch(from, to = from) {
+  async function touch(from, to = from, y = 23) {
     const dispatch = (type, x) => send('Input.dispatchTouchEvent', {
-      type, touchPoints:x == null ? [] : [{x, y:23}],
+      type, touchPoints:x == null ? [] : [{x, y}],
     });
     await dispatch('touchStart', from);
     if (from !== to) {
@@ -160,11 +160,51 @@ async function mobileToolbar() {
   await touch(22);
   assert.equal(await activityBar(), 'hidden');
   await send('Page.reload');
+  const original = (await result('check')).source;
+  await wait(1200);
+  // Native keyboard gestures are sent to the mirror, not the canvas.
+  const source = () => inPage(() => JSON.parse(localStorage.getItem('ember.ide.next.v1')).files['main.mbr']);
+  await key('a','KeyA',65,'',2);
+  // Start the replacement with the same prefix as the selected sample.
+  await until(() => document.querySelector('body > textarea')?.selectionEnd > 0);
+  await send('Input.insertText', {text:'// mobile undo'});
+  await until(() => JSON.parse(localStorage.getItem('ember.ide.next.v1')).files['main.mbr'] === '// mobile undo');
+  await touch(144);
+  assert.equal(await source(), original);
+  await touch(188);
+  assert.equal(await source(), '// mobile undo');
+  assert.equal(await inPage(() => document.querySelector('body > textarea').dispatchEvent(
+    new InputEvent('beforeinput',{inputType:'historyUndo',bubbles:true,cancelable:true}),
+  )),false);
+  await wait(500);
+  assert.equal(await source(), original);
+  await inPage(() => document.querySelector('body > textarea').dispatchEvent(
+    new InputEvent('input',{inputType:'historyRedo',bubbles:true}),
+  ));
+  await wait(500);
+  assert.equal(await source(), '// mobile undo');
+  await touch(144);
+  assert.equal(await source(), original);
+  console.log('Mobile Undo, Redo and browser history input events restored the edited source');
+  // Discard any debounced check from the edit before the playback tests.
+  await send('Page.reload');
+  await result('check');
+  await wait(1200);
+  // The editor undo stack was cleared by reload. The revision browser
+  // still has the edit, and applying it creates a fresh undoable action.
+  await touch(368,368,64);
+  assert.equal(await source(), original);
+  await touch(334,334,819);
+  assert.equal(await source(), '// mobile undo');
+  await touch(144);
+  assert.equal(await source(), original);
+  console.log('History survived reload, preview left the file intact and restore was undoable');
+  await send('Page.reload');
   await result('check');
   await wait(1200);
   await touch(75);
   assert.match((await result('run')).output, /Program halted/);
-  await touch(230);
+  await touch(322);
   const paused = await result('debug');
   assert.ok(paused.paused);
   await touch(360, 30);
@@ -172,13 +212,32 @@ async function mobileToolbar() {
   // bar here also checks that the hidden preference survived the reload.
   await touch(22);
   assert.equal(await activityBar(), 'visible');
-  await touch(195); // Step one instruction, originally offscreen.
+  await touch(240); // Step one instruction, originally offscreen.
   const step = await result('step');
   assert.ok(step.paused && step.instructions > paused.instructions);
   await touch(49, 375);
   await touch(145);
   assert.match((await result('continue')).output, /Program halted/);
   console.log('Mobile toolbar swiped both ways and stepped the CPU');
+  // Expand at the bottom, switch tabs across the top, then restore. While
+  // expanded, the Output tab occupies the activity toggle's old position.
+  await touch(324,324,675);
+  await touch(22);
+  assert.equal(await activityBar(), 'visible');
+  await touch(90);
+  await touch(198);
+  await touch(145);
+  await touch(324);
+  await touch(22);
+  assert.equal(await activityBar(), 'hidden');
+  await touch(324,324,675);
+  await touch(22);
+  assert.equal(await activityBar(), 'hidden');
+  await key('Escape', 'Escape', 27);
+  await wait(500);
+  await touch(22);
+  assert.equal(await activityBar(), 'visible');
+  console.log('Expanded mobile panels, switched tabs and returned by button and Escape');
   await send('Page.navigate', {url:'about:blank'});
   await send('Emulation.setTouchEmulationEnabled', {enabled:false});
 }

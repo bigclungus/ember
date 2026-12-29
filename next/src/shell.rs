@@ -2,11 +2,53 @@
 use super::*;
 
 impl Ide {
+    pub(crate) fn edit_history(&mut self, redo: bool, w: &mut Window, cx: &mut Cx) {
+        use gpui_component::input::{Redo, Undo};
+        if self.history.visible() {
+            return;
+        }
+        // A shared file uses the local participant's Yjs undo stack. GPUI
+        // still owns undo for ordinary files and focused fields like Search.
+        if self.prompt.is_none()
+            && self
+                .current()
+                .is_some_and(|ed| ed.focus_handle(cx).is_focused(w))
+            && host(if redo { "redo" } else { "undo" }, &self.project.active) == "yes"
+        {
+            return;
+        }
+        if redo {
+            w.dispatch_action(Box::new(Redo), cx);
+        } else {
+            w.dispatch_action(Box::new(Undo), cx);
+        }
+    }
+    fn edit_buttons(&self, cx: &mut Cx) -> Div {
+        let mut buttons = row().flex_none().gap_1();
+        for (id, label, redo) in [("undo", "Undo", false), ("redo", "Redo", true)] {
+            buttons = buttons.child(
+                tool(id, id, label, cx, move |s, w, cx| {
+                    if let Some(editor) = s.current() {
+                        editor.focus_handle(cx).focus(w, cx);
+                        s.edit_history(redo, w, cx);
+                    }
+                })
+                .size(px(40.)),
+            );
+        }
+        buttons
+    }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.history.visible() {
+            self.history_key(event, w, cx);
+            return;
+        }
         let key = &event.keystroke;
         let cmd = key.modifiers.control || key.modifiers.platform;
         let shift = key.modifiers.shift;
-        if self.prompt.is_some() {
+        if self.panel_expanded && self.prompt.is_none() && key.key == "escape" {
+            self.toggle_panel_size(w, cx);
+        } else if self.prompt.is_some() {
             match key.key.as_str() {
                 "escape" => self.dismiss(w, cx),
                 "up" => self.select_choice(self.choice.saturating_sub(1)),
@@ -18,17 +60,8 @@ impl Ide {
         } else {
             use Action::*;
             let a = match key.key.as_str() {
-                "z" | "y"
-                    if cmd
-                        && host(
-                            if shift || key.key == "y" {
-                                "redo"
-                            } else {
-                                "undo"
-                            },
-                            &self.project.active,
-                        ) == "yes" =>
-                {
+                "z" | "y" if cmd => {
+                    self.edit_history(shift || key.key == "y", w, cx);
                     w.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -239,6 +272,7 @@ impl Ide {
             return bar.child(self.activity_button(cx).size(px(44.))).child(
                 strip
                     .child(playback)
+                    .child(self.edit_buttons(cx))
                     .child(tools)
                     .child(rule())
                     .child(navigation),
@@ -258,6 +292,9 @@ impl Ide {
                 .child(rule())
                 .child(self.activity_button(cx))
                 .child(navigation)
+                .when(host("touch", "") == "yes", |b| {
+                    b.child(self.edit_buttons(cx))
+                })
                 .child(div().flex_1())
                 .when(width > 970., |b| {
                     b.child(
@@ -329,23 +366,48 @@ impl Ide {
         }
         rail
     }
-    fn output_panel(&self, cx: &mut Cx) -> Div {
-        let mut head = row().h(px(34.)).px_2().flex_none().gap_2();
+    pub(crate) fn toggle_panel_size(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.dragging = None;
+        self.panel_expanded = !self.panel_expanded;
+        if self.panel_expanded {
+            if self.chat_open {
+                self.set_chat(false, cx);
+            }
+            self.focus.focus(w, cx);
+        } else {
+            self.dismiss(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn output_panel(&self, w: &Window, cx: &mut Cx) -> Div {
+        let expanded = self.panel_expanded;
+        let width = content_size(w).0;
+        let compact = width <= 640. || host("touch", "") == "yes";
+        let button_size = if compact { 42. } else { 28. };
+        let mut tabs = row()
+            .id("panel-tabs")
+            .overflow_x_scroll()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .when(!compact, |b| b.gap_2());
+        let issues = if compact && self.errors.is_empty() {
+            "Problems".into()
+        } else {
+            format!("Problems  {}", self.errors.len())
+        };
         for (id, label, tab) in [
             ("output", "Output".into(), Panel::Output),
-            (
-                "problems",
-                format!("Problems  {}", self.errors.len()),
-                Panel::Problems,
-            ),
+            ("problems", issues, Panel::Problems),
             ("memory", "Memory".into(), Panel::Memory),
             ("stack", "Stack".into(), Panel::Stack),
         ] {
-            head = head.child(
+            tabs = tabs.child(
                 hit(id, cx, move |s, _, _| s.panel = tab)
                     .text_size(px(12.))
                     .h_full()
-                    .px_2()
+                    .px(px(if compact { 5. } else { 8. }))
                     .text_color(rgb(if self.panel == tab { TEXT } else { MUTED }))
                     .when(self.panel == tab, |b| {
                         b.border_b_2().border_color(rgb(ORANGE))
@@ -353,13 +415,34 @@ impl Ide {
                     .child(label),
             );
         }
-        head = head.child(div().flex_1()).child(shortcut(
-            "hide-output",
-            "close",
-            "Hide panel",
-            Action::Panel,
-            cx,
-        ));
+        // Keep both controls reachable even if the tab strip needs to scroll.
+        let head = row()
+            .h(px(if compact { 44. } else { 34. }))
+            .px(px(if compact { 3. } else { 8. }))
+            .flex_none()
+            .child(tabs)
+            .child(
+                tool(
+                    "expand-output",
+                    if expanded {
+                        "screen-normal"
+                    } else {
+                        "screen-full"
+                    },
+                    if expanded {
+                        "Restore panel size"
+                    } else {
+                        "Expand panel"
+                    },
+                    cx,
+                    |s, w, cx| s.toggle_panel_size(w, cx),
+                )
+                .size(px(button_size)),
+            )
+            .child(
+                shortcut("hide-output", "close", "Hide panel", Action::Panel, cx)
+                    .size(px(button_size)),
+            );
         let mut body = col()
             .id("results")
             .px_3()
@@ -372,7 +455,7 @@ impl Ide {
             .font_family(MONO);
         let mut memory = None;
         if matches!(self.panel, Panel::Memory | Panel::Stack) {
-            memory = Some(self.memory_panel(cx));
+            memory = Some(self.memory_panel(cx, width));
         } else if self.panel == Panel::Problems {
             if self.errors.is_empty() {
                 body = body.child("No problems reported")
@@ -389,8 +472,25 @@ impl Ide {
                     .hover(|b| b.bg(rgb(HOVER)))
                     .tooltip(tip(msg.clone()))
                     .child(glyph("error", 14., RED))
-                    .child(div().text_color(rgb(MUTED)).child(label))
-                    .child(div().flex_1().truncate().child(msg.clone())),
+                    .when(expanded, |b| {
+                        b.items_start()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(EDGE))
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .gap_1()
+                                    .child(div().text_color(rgb(MUTED)).child(label.clone()))
+                                    .child(msg.clone()),
+                            )
+                    })
+                    .when(!expanded, |b| {
+                        b.child(div().text_color(rgb(MUTED)).child(label))
+                            .child(div().flex_1().min_w_0().truncate().child(msg.clone()))
+                    }),
                 );
             }
         } else {
@@ -398,8 +498,10 @@ impl Ide {
         }
         col()
             .bg(rgb(SIDE))
-            .h(px(self.panel_height))
-            .max_h(gpui::relative(0.55))
+            .when(expanded, |b| b.size_full())
+            .when(!expanded, |b| {
+                b.h(px(self.panel_height)).max_h(gpui::relative(0.55))
+            })
             .min_h_0()
             .flex_none()
             .child(head)
@@ -506,7 +608,7 @@ impl Render for Ide {
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);
-        col()
+        let root = col()
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
@@ -531,8 +633,18 @@ impl Render for Ide {
                     }
                     cx.notify();
                 }
-            }))
-            .child(self.header(w, cx))
+            }));
+        // Use the whole viewport. Keep the editor and debugger alive, without
+        // drawing them behind the panel or changing the saved divider height.
+        if self.panel_expanded {
+            return root
+                .child(self.output_panel(w, cx))
+                .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
+                .when(self.history.visible(), |b| {
+                    b.child(self.history_browser(w, cx))
+                });
+        }
+        root.child(self.header(w, cx))
             .child(
                 row()
                     .flex_1()
@@ -551,7 +663,7 @@ impl Render for Ide {
                             .child(self.document(w, cx))
                             .when(self.panel != Panel::Hidden, |b| {
                                 b.child(divider(Divider::Panel, cx))
-                                    .child(self.output_panel(cx))
+                                    .child(self.output_panel(w, cx))
                             }),
                     )
                     .when(self.chat_open, |b| {
@@ -565,5 +677,8 @@ impl Render for Ide {
             .child(self.footer(cx))
             .children(self.peer_cursors(cx))
             .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
+            .when(self.history.visible(), |b| {
+                b.child(self.history_browser(w, cx))
+            })
     }
 }

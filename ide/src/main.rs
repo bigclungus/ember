@@ -10,9 +10,11 @@ mod display;
 mod engine;
 mod folders;
 mod hardware;
+mod history;
 mod icons;
 mod inspector;
 mod language;
+mod local_history;
 mod menus;
 mod preferences;
 mod project;
@@ -94,6 +96,8 @@ enum Work {
 
 struct Ide {
     project: Project,
+    history: history::History,
+    history_store: local_history::Store,
     folders: folders::FolderSync,
     references: Files,
     editors: BTreeMap<String, Entity<EditorState>>,
@@ -211,6 +215,8 @@ impl Ide {
         .detach();
         let mut s = Self {
             project,
+            history: Default::default(),
+            history_store: Default::default(),
             folders: Default::default(),
             references: Files::new(),
             editors: BTreeMap::new(),
@@ -302,6 +308,7 @@ impl Ide {
         s
     }
     fn initialize(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.load_history();
         self.watch_folder(w, cx);
         for name in [MANUAL, SDK] {
             self.references.insert(
@@ -333,6 +340,7 @@ impl Ide {
         }
     }
     fn replace(&mut self, p: Project, w: &mut Window, cx: &mut Cx) {
+        self.flush_history();
         self.release_keyboard();
         self.clear_frame(w);
         self.engine = Engine::new();
@@ -506,6 +514,10 @@ impl Ide {
         .then(|| Instant::now() + Duration::from_millis(if self.live { 800 } else { 1500 }));
     }
     fn modified(&mut self, _w: &mut Window, cx: &mut Cx) {
+        self.modified_by("Edit", cx);
+    }
+    fn modified_by(&mut self, reason: &str, cx: &mut Cx) {
+        self.record_history(reason);
         let hide_location = !self.changed && self.frame.is_some();
         self.source_changed();
         if hide_location {
@@ -739,6 +751,7 @@ impl Ide {
                         && self.project.files.get(&path) != Some(&text)
                     {
                         self.put(path, text, w, cx);
+                        self.record_history("Dependencies");
                         self.persist = Some(Instant::now());
                     }
                 }
@@ -833,6 +846,7 @@ impl Ide {
         }
         if save {
             self.persist = None;
+            self.flush_history();
             if let Err(e) = self.project.autosave() {
                 self.error(e);
                 cx.notify();

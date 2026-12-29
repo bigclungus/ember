@@ -657,7 +657,7 @@ impl Ide {
             self.project.normalize();
         }
         self.pending_symbols.insert(path.clone());
-        self.modified(w, cx);
+        self.modified_by("Agent", cx);
         self.breakpoints(cx);
         self.status = format!("Agent wrote {path}");
         Ok(())

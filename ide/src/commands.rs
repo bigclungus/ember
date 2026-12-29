@@ -78,6 +78,7 @@ pub enum Action {
     Folder,
     RefreshFolder,
     ReloadFile,
+    History,
     Import,
     Zip,
     Export,
@@ -113,6 +114,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Open local folder", Folder),
         ("Refresh folder from disk", RefreshFolder),
         ("Reload active file from disk", ReloadFile),
+        ("Local history", History),
         ("Open workspace ZIP", Import),
         ("Open saved workspace", Ask(Prompt::Workspace)),
         ("Open Starter workspace", Switch("Starter".into())),
@@ -209,6 +211,7 @@ impl Ide {
                         Action::Folder
                             | Action::RefreshFolder
                             | Action::ReloadFile
+                            | Action::History
                             | Action::Import
                             | Action::Zip
                             | Action::Save
@@ -363,6 +366,7 @@ impl Ide {
                             self.folders.cancel_scan();
                         }
                         let text = self.project.files.remove(&old).unwrap();
+                        self.history.rename(&old, &value);
                         if self.project.entry == old {
                             self.project.entry = value.clone();
                         }
@@ -395,7 +399,7 @@ impl Ide {
                     }
                     self.project.normalize();
                     self.open(&value, None, w, cx);
-                    self.modified(w, cx);
+                    self.modified_by(if p == Prompt::New { "Create" } else { "Rename" }, cx);
                     self.breakpoints(cx);
                 }
                 Prompt::NewWorkspace | Prompt::Fork => {
@@ -482,6 +486,7 @@ impl Ide {
         self.project.autosave()
     }
     pub(crate) fn save_all(&mut self) -> Result<()> {
+        self.flush_history();
         for p in self.project.files.keys().cloned().collect::<Vec<_>>() {
             if self.project.dirty(&p) {
                 self.project.save(&p)?;
@@ -496,6 +501,7 @@ impl Ide {
             return false;
         }
         if self.confirm_close || self.switchable().is_ok() {
+            self.flush_history();
             return true;
         }
         let answer = w.prompt(
@@ -509,6 +515,7 @@ impl Ide {
             if answer.await == Ok(1) {
                 let _ = cx.update(|w, cx| {
                     this.update(cx, |s, _| {
+                        s.flush_history();
                         s.confirm_close = true;
                         w.remove_window();
                     })
@@ -703,12 +710,14 @@ impl Ide {
                     self.save_all()?;
                 } else {
                     self.project.save(&file)?;
+                    self.flush_history();
                 }
                 self.status = "Saved".into();
             }
             Action::Folder => self.picker(true, w, cx),
             Action::RefreshFolder => self.refresh_folder(w, cx)?,
             Action::ReloadFile => self.reload_file(w, cx)?,
+            Action::History => self.show_history(&file, w, cx),
             Action::Import => self.picker(false, w, cx),
             Action::Export | Action::Zip => self.export(matches!(a, Action::Zip), w, cx),
             Action::Close => self.close_tab(&file, w, cx),
@@ -752,7 +761,7 @@ impl Ide {
                                 s.close_tab(&path, w, cx);
                                 s.project.normalize();
                                 s.open(&s.project.active.clone(), None, w, cx);
-                                s.modified(w, cx);
+                                s.modified_by("Delete", cx);
                                 s.breakpoints(cx);
                             })
                         });

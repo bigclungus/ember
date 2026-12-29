@@ -16,6 +16,7 @@ fn mark(action: &Action) -> Div {
         Ask(Prompt::Rename) => "edit",
         Save | CopyAssembly => "save",
         SaveAll => "save-all",
+        History => "history",
         Delete => "trash",
         Close => "close",
         Run => "play",

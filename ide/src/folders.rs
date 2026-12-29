@@ -42,6 +42,7 @@ impl Ide {
         let name = path.trim_end_matches('/');
         match op {
             Open => self.act(Action::Open(path.to_owned()), w, cx),
+            History => self.show_history(path, w, cx),
             Entry if self.project.files.contains_key(path) => {
                 self.act(Action::Entry(path.to_owned()), w, cx)
             }
@@ -173,10 +174,11 @@ impl Ide {
             }
         }
         if let Some(new) = new {
+            self.history.rename(old, new);
             self.file_tree
                 .reveal(&format!("{new}/"), &mut self.collapsed);
         }
-        self.modified(w, cx);
+        self.modified_by(if new.is_some() { "Rename" } else { "Delete" }, cx);
         self.breakpoints(cx);
         if !self.should_check_entry() {
             self.output = None;
@@ -425,7 +427,7 @@ impl Ide {
             }
         }
         if !(changes.added.is_empty() && changes.updated.is_empty() && changes.removed.is_empty()) {
-            self.modified(w, cx);
+            self.modified_by("Disk", cx);
             self.breakpoints(cx);
             if !self.should_check_entry() {
                 self.output = None;

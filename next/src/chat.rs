@@ -32,6 +32,7 @@ impl Ide {
         self.chat_open = show;
         self.selection = None;
         if show {
+            self.panel_expanded = false;
             self.sync_selection(cx);
         }
         host("chat", if show { "open" } else { "close" });
@@ -132,7 +133,7 @@ impl Ide {
         );
         self.project.files.insert(path.to_string(), updated);
         self.pending_symbols.insert(path.to_string());
-        self.edited(cx);
+        self.edited_by("Assistant", cx);
         ensure!(
             self.storage_error.is_empty(),
             "Edited in memory only. Download a ZIP before reloading."

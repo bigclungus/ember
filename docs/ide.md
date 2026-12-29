@@ -14,6 +14,18 @@ Type an opening bracket, brace, parenthesis or quote with text selected to wrap 
 
 Typing updates symbols locally. Diagnostics refresh after 1.5 seconds of idle time, or 800 milliseconds with Live ASM. During a session, Step and Continue use the program you started. To run changed code, stop the session and run again.
 
+On the web, tap the expand icon beside the bottom panel’s close button to fill the screen with **Output**, **Problems**, **Memory** or **Stack**. You can switch tabs while expanded. Tap the same control again or press Escape to restore the previous height. Choosing a problem returns to its source line.
+
+## Undo and local history
+
+On a phone, tap the curved arrows beside **Run** to undo and redo. Keyboard users can use Ctrl+Z or Command+Z and add Shift to redo. The web editor also handles undo and redo gestures when the browser sends them.
+
+Tap the clock at the right of the tabs, choose **Local history** from a file’s context menu, or press F1 and search for **Local history**. Choose a revision from the list or step through edits with the arrows. **Changes** shows what restoring would remove in red and add in green. **File** previews the entire earlier file. Use the filename at the top to switch files, including deleted ones.
+
+**Restore** applies that version as a new edit and keeps later revisions. In a shared workspace the restored contents are shared like any other edit. In a desktop folder, save the restored buffer to write it to disk. If the live file changed during preview, reload history to review the new comparison first.
+
+History starts when this version of the editor sees a file. It stays on this device, outside ZIP downloads, Git and shared workspace data. Guest and temporary desktop sessions keep their own history in memory. Opening a replacement browser workspace clears that slot’s history. Each workspace keeps up to 50,000 changes, pruning the oldest in batches when the count or the 24 MiB edit budget is reached.
+
 ## Workspaces and files
 
 The IDE autosaves browser files. Clearing site storage removes them. Press F1 and choose **Download workspace ZIP** for a portable copy with hardware, peripherals and dependency files. Chat, editor state and downloaded library caches stay out of the ZIP.

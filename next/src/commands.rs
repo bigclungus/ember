@@ -81,6 +81,7 @@ pub enum Action {
     Hardware,
     Board,
     Share,
+    History,
     Recover,
     Local(String),
 }
@@ -120,7 +121,7 @@ impl Action {
             Explorer => "files",
             Share => "link",
             Hardware | Board => "circuit-board",
-            Recover => "history",
+            History | Recover => "history",
             Local(_) => "folder-opened",
             Theme(_) | Ask(Prompt::Theme) => "settings-gear",
             _ => "file",
@@ -138,6 +139,7 @@ impl Ide {
     ) {
         use crate::ui::TreeAction::*;
         match op {
+            History => self.show_history(path, w, cx),
             Open => self.open(path, None, w, cx),
             Entry => self.act(Action::Entry(path.into()), w, cx),
             Rename => self.ask(Prompt::Rename, path, w, cx),
@@ -179,6 +181,9 @@ impl Ide {
             .cloned()
             .collect();
         self.project.change_folder(old, new)?;
+        if let Some(dest) = new {
+            self.history.rename(old, dest);
+        }
         for path in files {
             self.editors.remove(&path);
             self.pending_symbols.remove(&path);
@@ -269,7 +274,9 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
-        if let Some(ed) = self.current() {
+        if self.panel_expanded {
+            self.focus.focus(w, cx);
+        } else if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx)
         } else {
             self.focus.focus(w, cx)
@@ -295,6 +302,7 @@ impl Ide {
                     ("Download workspace ZIP", Zip),
                     ("Save in browser  ·  Ctrl S", Save),
                     ("Rename file", Ask(Prompt::Rename)),
+                    ("Local history", History),
                     ("Delete file", Delete),
                     ("Close tab", Close),
                     ("New empty workspace", Empty),
@@ -497,6 +505,7 @@ impl Ide {
         );
         self.project.dirs = self.project.checked_dirs(Some(&path), None)?;
         let text = if p == Prompt::Rename {
+            self.history.rename(&old, &path);
             self.editors.remove(&old);
             self.index.borrow_mut().remove(&old);
             for t in &mut self.project.tabs {
@@ -545,6 +554,7 @@ impl Ide {
         }
         match a {
             Ask(p) => self.ask(p, if p == Prompt::Rename { &active } else { "" }, w, cx),
+            History => self.show_history(&active, w, cx),
             Open(path) => self.open(&path, None, w, cx),
             Jump(at) => self.open(&at.path, Some(&at), w, cx),
             Entry(p) => {
@@ -562,7 +572,7 @@ impl Ide {
                     "Replace this browser workspace? Download a ZIP first to keep a copy.",
                 ) == "yes"
                 {
-                    self.replace(
+                    self.replace_workspace(
                         if matches!(a, Empty) {
                             Project::default()
                         } else {
@@ -630,6 +640,9 @@ impl Ide {
             }
             Inspector => self.inspector = !self.inspector,
             Panel => {
+                if self.panel_expanded {
+                    self.toggle_panel_size(w, cx);
+                }
                 self.panel = if self.panel == crate::Panel::Hidden {
                     crate::Panel::Output
                 } else {

@@ -7,6 +7,8 @@ mod chrome;
 mod editing;
 #[path = "ui/explorer.rs"]
 mod explorer;
+#[path = "ui/history_view.rs"]
+pub(crate) mod history_view;
 #[path = "ui/palette.rs"]
 mod palette;
 #[cfg(target_family = "wasm")]
@@ -308,6 +310,10 @@ impl Ide {
     }
     #[cfg(not(target_family = "wasm"))]
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.history.visible() {
+            self.history_key(event, w, cx);
+            return;
+        }
         let key = &event.keystroke;
         let cmd = key.modifiers.platform || key.modifiers.control;
         let shift = key.modifiers.shift;
@@ -447,7 +453,8 @@ impl Ide {
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
             .h(px(36.))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .bg(rgb(SIDE))
             .border_b_1()
             .border_color(rgb(EDGE));
@@ -507,6 +514,27 @@ impl Ide {
             tabs = tabs.child(tab);
         }
         let compact = self.center_width(w) < 530.;
+        let tabs = row()
+            .w_full()
+            .h(px(36.))
+            .flex_none()
+            .bg(rgb(SIDE))
+            .child(tabs)
+            .child(
+                hit("local-history", cx, |s, w, cx| {
+                    s.act(Action::History, w, cx)
+                })
+                .h_full()
+                .px_3()
+                .gap_1()
+                .border_l_1()
+                .border_b_1()
+                .border_color(rgb(EDGE))
+                .hover(|b| b.bg(rgb(HOVER)))
+                .tooltip(tip("Local history"))
+                .child(glyph("history", 17., TEXT))
+                .when(!compact, |b| b.child("History")),
+            );
         let bar = row()
             .gap_1()
             .flex_none()
@@ -621,6 +649,13 @@ impl Ide {
                     "Open workspace",
                     "",
                     Action::Ask(Prompt::Workspace),
+                ),
+                (
+                    "welcome-history",
+                    "history",
+                    "Local history",
+                    "",
+                    Action::History,
                 ),
                 (
                     "welcome-find",
@@ -1047,6 +1082,9 @@ impl Render for Ide {
             .child(foot)
             .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
             .when(self.prefs.visible, |b| b.child(self.preferences(cx)))
+            .when(self.history.visible(), |b| {
+                b.child(self.history_browser(w, cx))
+            })
     }
 }
 
@@ -1156,7 +1194,9 @@ fn chat_resizes_independently_of_cpu_and_bottom_panel(cx: &mut gpui::TestAppCont
     cx.read(|cx| assert!(ide.read(cx).chat_open && ide.read(cx).panel == Panel::Output));
 
     // Drag the actual divider to widen chat. The previous CPU width must survive.
-    let from = point(chat.right() + px(1.), chat.center().y);
+    // The fixed History button now sits between the scrollable tabs and divider.
+    let right = cx.read(|cx| ide.read(cx).chat_width);
+    let from = point(large.width - px(right + 1.), chat.center().y);
     let to = point(from.x - px(50.), from.y);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());

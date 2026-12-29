@@ -1,3 +1,4 @@
+import {createHistoryStore} from './history-db.js';
 import {createDock} from './chat.js';
 import {createBoardEngine} from './board.js';
 import {openHardware, closeHardware} from './hardware.js';
@@ -6,6 +7,8 @@ import {load, loadLegacy, save, openFolder, openZip, downloadZip, listLocalWorks
 
 let draft: {source: Workspace; updated: Workspace; reveal?: string; run?: boolean} | undefined;
 const pending: unknown[] = [];
+const revisions = createHistoryStore(location.hash, historywarning => pending.push({historywarning}));
+let archive = '';
 const dock=createDock(message=>pending.push(message));
 let current: Workspace;
 let people: unknown;
@@ -31,6 +34,25 @@ const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 document.addEventListener('contextmenu', event => {
   if (event.target instanceof HTMLCanvasElement) event.preventDefault();
 }, {capture: true});
+
+// GPUI's hidden textarea mirrors a short span around the caret. Undoing
+// that span as a new edit can overwrite unrelated text after a cursor move.
+// Route the intent to the focused GPUI field instead, including iOS gestures.
+function inputHistory(event: Event) {
+  if (!(event instanceof InputEvent) || event.isComposing || event.defaultPrevented) return;
+  if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
+  const target = event.target;
+  if (!(target instanceof HTMLTextAreaElement) || target.parentElement !== document.body ||
+      target.style.opacity !== '0') return;
+  // Some keyboards only deliver input, or a non-cancelable beforeinput.
+  // In the latter case wait for input so each intent is handled exactly once.
+  if (event.type === 'beforeinput' && !event.cancelable) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  pending.push({edithistory:event.inputType === 'historyRedo'});
+}
+document.addEventListener('beforeinput', inputHistory, true);
+document.addEventListener('input', inputHistory, true);
 
 function failure(reason: string) {
   if (!loading.isConnected) document.body.append(loading);
@@ -87,6 +109,13 @@ function host(command: string, data: string): string {
         if (data) localStorage.setItem(themeKey, data);
         return localStorage.getItem(themeKey) ?? '';
       case 'load': { const state = load(); return state ? JSON.stringify(state) : ''; }
+      case 'history-load': {
+        const saved = archive;
+        archive = '';
+        return readFailure ? '' : saved;
+      }
+      case 'history-write': if (!saveFailure && !readFailure) void revisions.write(data); break;
+      case 'history-reset': if (!saveFailure && !readFailure) void revisions.reset(); break;
       case 'save':
         if (readFailure) return saveFailure = readFailure;
         const state=JSON.parse(data);
@@ -136,6 +165,7 @@ function host(command: string, data: string): string {
       }
       case 'board': return engine.showBoard() ? '' : 'Run a workspace with board.toml to see its devices.';
       case 'guest':return location.hash.startsWith('#share=') ? 'yes' : 'no';
+      case 'touch':return navigator.maxTouchPoints > 0 ? 'yes' : 'no';
       case 'sharing':return share.active ? 'yes' : 'no';
       case 'share':share.toggle(current);break;
       case 'undo': case 'redo':return share.history(data,command==='redo')?'yes':'no';
@@ -167,15 +197,35 @@ function host(command: string, data: string): string {
   }
   return '';
 }
-Object.assign(globalThis,{EmberNext:{host}});
+// GPUI Web 0.3 diffs the mirror against the previous value before replacing
+// the entire selection. A shared prefix gets stripped twice. Keep ordinary
+// typing and composition native, handling only the ambiguous replacement.
+function bind_editor(replace: (selected: string, text: string) => boolean, flush: () => void) {
+  document.addEventListener('beforeinput', event => {
+    if (!event.cancelable || event.defaultPrevented || event.isComposing ||
+        event.inputType !== 'insertText' || !event.data) return;
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement) || field.parentElement !== document.body ||
+        field.style.opacity !== '0' || field.selectionStart === field.selectionEnd) return;
+    const selected = field.value.slice(field.selectionStart, field.selectionEnd);
+    if (selected[0] === event.data[0] && replace(selected, event.data)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  window.addEventListener('pagehide', flush);
+}
+Object.assign(globalThis,{EmberNext:{host, bind_editor}});
 
 async function boot() {
+  const historyReady = revisions.load().then(value => { archive = value; });
   const std = fetch(new URL('../ide-stdlib.json'+version,import.meta.url)).then(r => r.json()).then(lib => {
     for (const file of lib.files) references['std://'+file.path] = file.source;
   }).catch(() => pending.push({error: 'The standard library reference could not be loaded.'}));
   const moduleURL = new URL('./ember_next.js'+version,import.meta.url);
   const binary = fetch(new URL('./ember_next_bg.wasm'+version,import.meta.url));
-  const [{default: init},res] = await Promise.all([import(moduleURL.href),binary,std]);
+  const [{default: init},res] = await Promise.all([import(moduleURL.href),binary,std,historyReady]);
   if (!res.ok) throw Error('Could not download Ember. HTTP '+res.status);
   status.textContent = 'Starting GPUI…';
   await init({module_or_path:res});
