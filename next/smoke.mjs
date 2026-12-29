@@ -67,7 +67,14 @@ function connectAgent() {
     if (!String(url).startsWith('http://127.0.0.1:29422/')) return get(url, opts);
     if (!opts.body) return frame.Response.json({data:[{id:'sol-6.2'}]});
     if (!String(url).endsWith('/v1/responses')) throw Error("Wrong relay endpoint");
-    const index = window.requests.push(JSON.parse(opts.body)) - 1;
+    const request = JSON.parse(opts.body);
+    // Reject the continuation immediately after a write, as a hosted
+    // relay would when a provider can't replay encrypted reasoning.
+    if (window.requests.length === 2 && !window.rejected) {
+      window.rejected = request;
+      return new Response(null, {status:400});
+    }
+    const index = window.requests.push(request) - 1;
     if (index === 3) await new Promise(resolve => { window.allowCreation = resolve; });
     const call = [
       ['read', {path:'/main.mbr',line:'1'}],
@@ -82,6 +89,7 @@ function connectAgent() {
     const text = call ? 'Interim '+index : 'Finished';
     const output = [{type:'message', role:'assistant', status:'completed', id:'msg_'+index,
       content:[{type:'output_text',text,annotations:[]}]}];
+    if (call) output.unshift({type:'reasoning', id:'rs_'+index, encrypted_content:'opaque', content:[]});
     if (call) output.push({type:'function_call', id:'fc_'+index, call_id:'call_'+index,
       status:'completed', name:call[0],arguments:JSON.stringify(call[1])});
     const response = {id:'resp_'+index,status:'completed',output};
@@ -495,11 +503,18 @@ try {
   const report = await inPage(() => ({
     initial:JSON.stringify(window.requests[0].input),
     tools:window.requests[0].tools.map(t=>t.name),
+    rejected:window.rejected.input,
+    retried:window.requests[2].input,
     replay:window.requests[4].input.filter(i=>i.type==="function_call_output").map(i=>i.call_id),
     messages:JSON.stringify(window.requests[4].input),
     files:JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
   }));
   assert.deepEqual(report.tools.sort(), ['check','propose','read','reference','search']);
+  assert.deepEqual(report.rejected.find(i => i.type === 'reasoning'),
+    {type:'reasoning',id:'rs_0',encrypted_content:'opaque',summary:[]});
+  assert.deepEqual(report.retried, report.rejected.filter(i => i.type !== 'reasoning')
+    .map(({id, ...item}) => item));
+  assert.match(JSON.stringify(report.retried), /Applied to the workspace/);
   assert.deepEqual(report.replay, ['call_0','call_1','call_2','call_3']);
   assert.match(report.initial, /open_tabs/);
   assert.doesNotMatch(report.initial,/triangular/);
@@ -522,11 +537,13 @@ try {
   await until(() => window.requests.length === 9);
   const ask = await inPage(() => ({
     initial: JSON.stringify(window.requests[6].input),
+    replay: window.requests[7].input.some(i => i.type === 'reasoning'),
     tools: window.requests.slice(6).map(r => r.tools.map(t => t.name).sort()),
     results: window.requests[8].input.filter(i => i.type === 'function_call_output').map(i => i.output),
     files: JSON.parse(localStorage.getItem('ember.ide.next.v1')).files,
   }));
   assert.match(ask.initial, /open_tabs/);
+  assert.equal(ask.replay, true, 'a new question starts with full replay');
   assert.doesNotMatch(ask.initial, /triangular|\/\/ hello/);
   assert.deepEqual(ask.tools, Array(3).fill(['read','reference','search']));
   assert.equal(ask.results.length, 2);

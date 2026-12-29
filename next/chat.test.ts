@@ -64,6 +64,23 @@ test('begin is idle and Responses passes the Rust payload and raw JSON through o
   assert.equal(posts.length, 1);
 });
 
+test('HTTP 400 is typed for Pi without echoing error bodies or retrying in fetch', async t => {
+  const {dock, posts, id} = await setup(t,
+    new Response(null, {status: 400}),
+    Response.json({error:{param:'input[2]', code:'invalid_encrypted_content', message:'private data'}}, {status:400}),
+    new Response('x'.repeat(16_385), {status:400}));
+  for (const param of [undefined, 'input[2]', undefined]) {
+    await assert.rejects(dock.io(id, post), err => {
+      assert.equal((err as Error).name, 'RelayBadRequest');
+      assert.equal((err as Error).message, 'RelayPool HTTP 400');
+      assert.equal((err as {param?:string}).param, param);
+      assert.equal((err as {code?:string}).code, param && 'invalid_encrypted_content');
+      return true;
+    });
+  }
+  assert.equal(posts.length, 3);
+});
+
 test('SSE pulls preserve split UTF-8, skip metadata and empty data, and flush the last line', async t => {
   const bytes = new TextEncoder().encode(': keepalive\r\nevent: delta\ndata:  \r\ndata: {"delta":"🍓"}\r\ndata:[DONE]');
   const split = bytes.indexOf(0xf0) + 1;

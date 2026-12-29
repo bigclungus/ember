@@ -1,5 +1,10 @@
 # Ember IDE changelog
 
+## 0.1.28
+
+- Keep Ask and Agent working across tool calls when a relay returns extra response metadata or splits a reasoning item across stream events.
+- If the relay rejects a tool continuation with HTTP 400, retry it once without provider state. Completed tools and edits stay in place.
+
 ## 0.1.27
 
 - Ask can now list, search and read workspace files and look up Ember references through the same pi-rs loop as Agent. Only Agent can edit, build or run code.

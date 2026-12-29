@@ -124,6 +124,139 @@ fn message() -> Value {
         "content":[{"type":"output_text","text":"Checked.","annotations":[]}]})
 }
 
+fn completed(output: Value) -> Response {
+    (
+        "200 OK",
+        "application/json",
+        json!({"status":"completed","output":output}).to_string(),
+    )
+}
+
+fn read_turn(id: &str) -> Response {
+    let mut progress = message();
+    progress["id"] = json!(format!("msg_{id}"));
+    progress["phase"] = json!("commentary");
+    progress["content"][0]["text"] = json!("Checking files.");
+    completed(json!([
+        {"type":"reasoning","id":format!("rs_{id}"),"summary":[],"encrypted_content":"opaque"},
+        progress, call(id, "read", json!({"path":"main.mbr","line":"1"}))
+    ]))
+}
+
+#[test]
+fn replay_keeps_only_supported_fields_and_merges_encrypted_items_by_id() {
+    let mut read = call("a", "read", json!({"path":"main.mbr","line":"1"}));
+    read["namespace"] = json!("functions");
+    for id in ["rs_1", "rs_other"] {
+        let first = sse(&[
+            json!({"type":"response.output_item.done","output_index":0,
+                "item":{"type":"reasoning","id":id,"encrypted_content":"opaque","summary":[]}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"reasoning","id":"rs_1","content":[],"status":null}, read
+            ]}}),
+        ]);
+        let (result, _, requests) = run(prompt(false), vec![first, completed(json!([message()]))]);
+        result.unwrap();
+        let input = requests[1]["input"].as_array().unwrap();
+        let reasoning = input.iter().find(|v| v["type"] == "reasoning");
+        if id == "rs_1" {
+            assert_eq!(
+                reasoning.unwrap(),
+                &json!({
+                    "type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"
+                })
+            );
+        } else {
+            assert!(reasoning.is_none());
+        }
+        let call = input.iter().find(|v| v["type"] == "function_call").unwrap();
+        assert!(call.get("namespace").is_none());
+        assert_eq!(call["call_id"], "call_a");
+    }
+}
+
+#[test]
+fn rejected_continuation_reuses_receipts_and_stays_compact_for_this_question() {
+    let (result, replies, requests) = run(
+        prompt(false),
+        vec![
+            read_turn("a"),
+            ("400 Bad Request", "application/json", String::new()),
+            read_turn("b"),
+            completed(json!([message()])),
+        ],
+    );
+    result.unwrap();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r, Reply::ToolStart(_)))
+            .count(),
+        2
+    );
+    assert!(matches!(replies.last(), Some(Reply::Answer(_, answer)) if answer == "Checked."));
+    assert!(requests[1]["input"].to_string().contains("opaque"));
+    for (i, request) in requests[2..].iter().enumerate() {
+        assert_eq!(request["tools"], requests[0]["tools"]);
+        assert_eq!(request["reasoning"], requests[0]["reasoning"]);
+        let input = request["input"].as_array().unwrap();
+        let original = requests[0]["input"].as_array().unwrap();
+        assert!(input.starts_with(original));
+        let replay = &input[original.len()..];
+        assert_eq!(replay.len(), (i + 1) * 3);
+        assert!(
+            replay
+                .iter()
+                .all(|v| v.get("id").is_none() && v["type"] != "reasoning")
+        );
+        for (step, id) in replay.chunks_exact(3).zip(["call_a", "call_b"]) {
+            assert_eq!(step[0]["phase"], "commentary");
+            assert!(step[0]["content"].to_string().contains("Checking files."));
+            assert_eq!(step[1]["type"], "function_call");
+            assert_eq!(step[1]["name"], "read");
+            assert_eq!(step[1]["call_id"], id);
+            let args =
+                serde_json::from_str::<Value>(step[1]["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(args, json!({"path":"main.mbr","line":"1"}));
+            assert_eq!(step[2]["type"], "function_call_output");
+            assert_eq!(step[2]["call_id"], id);
+            assert_eq!(
+                step[2]["output"].as_str().unwrap().trim(),
+                "main.mbr:1 fn main() {}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_is_bounded_and_skips_unrelated_bad_requests() {
+    let bad = ("400 Bad Request", "application/json", String::new());
+    let rejected = |param| {
+        (
+            "400 Bad Request",
+            "application/json",
+            json!({"error":{"param":param}}).to_string(),
+        )
+    };
+    for responses in [
+        vec![bad.clone()],
+        vec![read_turn("a"), rejected("model")],
+        vec![read_turn("a"), rejected("tools")],
+        vec![read_turn("a"), bad.clone(), bad],
+    ] {
+        // run() checks the exact number of HTTP requests, including retries.
+        let (result, replies, _) = run(prompt(true), responses);
+        assert!(result.unwrap_err().to_string().contains("400"));
+        assert!(
+            replies
+                .iter()
+                .filter(|r| matches!(r, Reply::ToolStart(_)))
+                .count()
+                <= 1
+        );
+    }
+}
+
 #[test]
 fn stateless_agent_replays_encrypted_reasoning_and_interleaved_calls() {
     let reasoning =

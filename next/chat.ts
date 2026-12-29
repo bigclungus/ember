@@ -72,7 +72,7 @@ class RelayBody {
   private bytes = 0;
   private done = false;
 
-  constructor(response: Response, private signal: AbortSignal) {
+  constructor(response: Response, private signal: AbortSignal, private limit = 2_000_000) {
     signal.throwIfAborted();
     if (!response.body) throw Error('Missing RelayPool response.');
     this.reader = response.body.getReader();
@@ -92,7 +92,7 @@ class RelayBody {
       const {value, done} = await this.reader.read();
       this.signal.throwIfAborted();
       this.bytes += value?.byteLength ?? 0;
-      if (this.bytes > 2_000_000) throw Error('RelayPool response too large.');
+      if (this.bytes > this.limit) throw Error('RelayPool response too large.');
       this.buffer += this.decoder.decode(value, {stream: !done});
       if (done) this.close();
     } catch (error) {
@@ -228,6 +228,20 @@ export function createDock() {
       job.stream = undefined;
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
       const response = await relay(connection, timeout, request.body);
+      if (response.status === 400) {
+        // Never propagate provider messages: they can quote source or credentials.
+        let info;
+        try {
+          info = JSON.parse(await new RelayBody(response, timeout, 16_384).text())?.error;
+        } catch {
+          timeout.throwIfAborted(); // Hosted rejections have no body.
+        }
+        throw Object.assign(new Error('RelayPool HTTP 400'), {
+          name: 'RelayBadRequest',
+          param: typeof info?.param === 'string' ? info.param : undefined,
+          code: typeof info?.code === 'string' ? info.code : undefined,
+        });
+      }
       const body = new RelayBody(response, timeout);
       if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
         job.stream = body;

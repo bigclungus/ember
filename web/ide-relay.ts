@@ -40,6 +40,9 @@ export async function relay(cfg: Relay, signal: AbortSignal, body?: object) {
     if (signal.aborted) throw e;
     throw Error('Cannot reach RelayPool. Check the URL and browser access (CORS).');
   }
+  // The Responses transport reads a bounded error code and parameter on
+  // HTTP 400 so the shared Pi loop can distinguish rejected continuations.
+  if (body && res.status === 400) return res;
   if (!res.ok)
     throw Error(
       'RelayPool HTTP ' +

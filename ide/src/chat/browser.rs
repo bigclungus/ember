@@ -58,12 +58,23 @@ impl Job {
                 Ok(text) => text
                     .as_string()
                     .ok_or_else(|| anyhow!("Invalid browser response")),
-                Err(err) => Err(anyhow!(
-                    js_sys::Error::from(err)
-                        .message()
-                        .as_string()
-                        .unwrap_or_else(|| "Browser request failed".into())
-                )),
+                Err(err) => {
+                    let err = js_sys::Error::from(err);
+                    if err.name() == "RelayBadRequest" {
+                        let field =
+                            |key: &str| js_sys::Reflect::get(&err, &key.into()).ok()?.as_string();
+                        Err(super::relay::rejection(
+                            field("param").as_deref(),
+                            field("code").as_deref(),
+                        ))
+                    } else {
+                        Err(anyhow!(
+                            err.message()
+                                .as_string()
+                                .unwrap_or_else(|| "Browser request failed".into())
+                        ))
+                    }
+                }
             };
             let _ = tx.send(result);
         });

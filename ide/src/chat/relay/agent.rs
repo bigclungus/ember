@@ -15,6 +15,33 @@ use std::collections::{BTreeMap, HashSet};
 #[cfg(not(target_family = "wasm"))]
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// Provider item IDs belong to the original reasoning chain. The call_id,
+// arguments and results belong to Ember and must stay paired even if the
+// next provider can't accept that chain. Never replay a tool to rebuild it.
+fn without_provider_state(input: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    input.retain_mut(|item| {
+        if item["type"] == "reasoning" {
+            changed = true;
+            return false;
+        }
+        if let Some(fields) = item.as_object_mut() {
+            changed |= fields.remove("id").is_some();
+        }
+        true
+    });
+    changed
+}
+
+fn valid_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        (1..=256).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
 
 // The relay bounds each request, not the number of times an agent can
 // call tools. Evict complete exchanges only, never half of a call batch.
@@ -52,7 +79,7 @@ fn fit_request(body: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn payload(model: &Model, context: PiContext, effort: &str) -> Result<Value> {
+fn payload(model: &Model, context: PiContext, effort: &str, compact: bool) -> Result<Value> {
     let options = StreamOptions {
         max_tokens: Some(4096),
         cache_retention: Some(CacheRetention::None),
@@ -76,6 +103,18 @@ fn payload(model: &Model, context: PiContext, effort: &str) -> Result<Value> {
         .get_mut("input")
         .and_then(Value::as_array_mut)
         .context("Missing relay input")?;
+    // An unencrypted reasoning item isn't a self-contained input. Sending
+    // its associated fc_* IDs alone can also trigger pairing validation.
+    if compact
+        || input.iter().any(|item| {
+            (item["type"] == "reasoning"
+                && (!valid_id(&item["id"])
+                    || item["encrypted_content"].as_str().is_none_or(str::is_empty)))
+                || (!item["id"].is_null() && !valid_id(&item["id"]))
+        })
+    {
+        without_provider_state(input);
+    }
     // Retain a receipt for each tool call even if a batch exhausts the budget.
     let mut left = 6500;
     for item in input.iter_mut() {
@@ -241,8 +280,21 @@ async fn read_response(
     );
     if response["output"].as_array().is_none_or(Vec::is_empty) {
         response["output"] = Value::Array(completed.into_values().collect());
-    } else if let Some(items) = response["output"].as_array() {
-        for (i, item) in items.iter().enumerate() {
+    } else if let Some(items) = response["output"].as_array_mut() {
+        for (i, item) in items.iter_mut().enumerate() {
+            // Some streams put the opaque token only in output_item.done.
+            // The terminal array controls which items exist and their order.
+            if item["type"] == "reasoning"
+                && valid_id(&item["id"])
+                && item["encrypted_content"].as_str().is_none_or(str::is_empty)
+                && let Some(done) = completed.values_mut().find(|v| {
+                    v["type"] == "reasoning"
+                        && v["id"] == item["id"]
+                        && v["encrypted_content"].is_string()
+                })
+            {
+                item["encrypted_content"] = done["encrypted_content"].take();
+            }
             summaries.item(i as u64, item, job)?;
         }
     }
@@ -261,15 +313,31 @@ fn to_events(
         .filter(|a| !a.is_empty() && a.len() <= 32)
         .context("Empty or oversized relay response")?;
     let mut ids = HashSet::new();
-    for item in items.iter() {
+    for item in items.iter_mut() {
         ensure!(
             item["status"].is_null() || item["status"] == "completed",
             "Unfinished relay output"
         );
         match item["type"].as_str() {
-            Some("message" | "reasoning") => {}
+            Some("message") => {}
+            Some("reasoning") => {
+                // Pi retains this entire item as a signature. Only portable
+                // input fields should survive, never raw provider content.
+                let summary: Vec<_> = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "summary_text" && p["text"].is_string())
+                    .take(80)
+                    .map(|p| json!({"type":"summary_text","text":p["text"]}))
+                    .collect();
+                *item = json!({"type":"reasoning", "id":item["id"].take(),
+                    "encrypted_content":item["encrypted_content"].take(), "summary":summary});
+            }
             Some("function_call") => {
                 validate_tool(agent, item["name"].as_str().context("Missing tool name")?)?;
+                // Ember only registers flat functions, never namespaced tools.
+                item.as_object_mut().unwrap().remove("namespace");
                 let id = item["call_id"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains('|'))
@@ -352,16 +420,43 @@ impl Relay {
         model: Model,
         context: PiContext,
         job: &Job,
+        compact: &AtomicBool,
     ) -> Result<Events> {
         job.check()?;
         job.emit(Reply::Turn)?;
         job.emit(Reply::Progress("Waiting for response…".into()))?;
-        let data = payload(&model, context, effort)?;
-        job.check()?;
-        #[cfg(not(target_family = "wasm"))]
-        let body = self.request("responses", Some(data), 180)?;
-        #[cfg(target_family = "wasm")]
-        let body = job.io(json!({"action":"responses","body":data})).await?;
+        let mut data = payload(&model, context, effort, compact.load(Ordering::Relaxed))?;
+        // Only retry an HTTP rejection before a response stream starts. The
+        // Pi loop and its workspace snapshot remain untouched. Once stripped,
+        // there is no provider state to remove a second time.
+        let body = loop {
+            job.check()?;
+            #[cfg(not(target_family = "wasm"))]
+            let result = self.request("responses", Some(&data), 180);
+            #[cfg(target_family = "wasm")]
+            let result = job.io(json!({"action":"responses","body":data})).await;
+            match result {
+                Ok(body) => break body,
+                Err(error) if error.is::<RejectedInput>() => {
+                    let input = data["input"]
+                        .as_array_mut()
+                        .context("Missing relay input")?;
+                    if !input
+                        .iter()
+                        .any(|item| item["type"] == "function_call_output")
+                    {
+                        return Err(error);
+                    }
+                    ensure!(
+                        without_provider_state(input),
+                        "RelayPool rejected the tool history (HTTP 400). Start a new chat or try a different model."
+                    );
+                    compact.store(true, Ordering::Relaxed);
+                    job.emit(Reply::Progress("Retrying with saved tool results…".into()))?;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let (response, sent) = read_response(body, job).await?;
         to_events(response, sent, model, agent, job.clone())
     }
@@ -415,14 +510,18 @@ impl Prompt {
         context.tools = tools::registered(prompt, job.clone());
         let stream: pi_core::StreamFn = {
             let relay = Arc::new(relay);
+            // Keep compatibility mode local to this question, including its
+            // later tool calls. The next question starts with full fidelity.
+            let compact = Arc::new(AtomicBool::new(false));
             let job = job.clone();
             Arc::new(move |model, context, _| {
                 let relay = relay.clone();
+                let compact = compact.clone();
                 let job = job.clone();
                 let effort = effort.clone();
                 Box::pin(async move {
                     relay
-                        .step(agent, &effort, model, context, &job)
+                        .step(agent, &effort, model, context, &job, &compact)
                         .await
                         .map_err(|e| AiError::other(e.to_string()))
                 })

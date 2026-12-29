@@ -54,7 +54,7 @@ impl Relay {
         })
     }
 
-    fn request(&self, path: &str, post: Option<Value>, timeout: u64) -> Result<ureq::Body> {
+    fn request(&self, path: &str, post: Option<&Value>, timeout: u64) -> Result<ureq::Body> {
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -89,17 +89,16 @@ impl Relay {
             413 => {
                 bail!("Request too large for RelayPool. Start a new chat or shorten your prompt.")
             }
-            400 => bail!(
-                "{}",
-                rejection(
-                    response
-                        .into_body()
-                        .with_config()
-                        .limit(16384)
-                        .read_json()
-                        .unwrap_or_default()
-                )
-            ),
+            400 => {
+                let body: Value = response
+                    .into_body()
+                    .with_config()
+                    .limit(16384)
+                    .read_json()
+                    .unwrap_or_default();
+                let error = &body["error"];
+                Err(rejection(error["param"].as_str(), error["code"].as_str()))
+            }
             n => bail!("RelayPool returned HTTP {n}"),
         }
     }
@@ -126,16 +125,25 @@ impl Relay {
 
     pub fn disconnect(&self) {
         if self.is_pocket() {
-            let _ = self.request("disconnect", Some(json!({})), 10);
+            let _ = self.request("disconnect", Some(&json!({})), 10);
         }
     }
 }
 
+// The hosted relay returns an empty 400 for both invalid transcripts and
+// upstream rejections. Only a tool continuation can use a different encoding.
+#[derive(Debug)]
+struct RejectedInput;
+
+impl std::fmt::Display for RejectedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RelayPool rejected the request (HTTP 400). Try a shorter question or a different model.")
+    }
+}
+
 /// Never display raw error bodies. They may echo authorization headers or source code.
-#[cfg(not(target_family = "wasm"))]
-fn rejection(body: Value) -> String {
-    let error = &body["error"];
-    let why = match (error["param"].as_str(), error["code"].as_str()) {
+pub(super) fn rejection(param: Option<&str>, code: Option<&str>) -> anyhow::Error {
+    let why = match (param, code) {
         (Some("reasoning" | "reasoning.effort"), _) => {
             "Set reasoning effort to Auto or try a different model."
         }
@@ -144,9 +152,13 @@ fn rejection(body: Value) -> String {
         }
         (Some("model"), _) => "Choose a model from the dropdown.",
         (_, Some("context_length_exceeded")) => "Start a new chat or shorten your question.",
+        (None, _) | (Some("input"), _) => return anyhow::Error::msg(RejectedInput),
+        (Some(field), _) if field.starts_with("input[") || field.starts_with("input.") => {
+            return anyhow::Error::msg(RejectedInput);
+        }
         _ => "Check the model and its support for tools and reasoning effort.",
     };
-    format!("RelayPool rejected the request (HTTP 400). {why}")
+    anyhow::anyhow!("RelayPool rejected the request (HTTP 400). {why}")
 }
 
 pub(super) struct Patch {
