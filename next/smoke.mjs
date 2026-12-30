@@ -272,14 +272,32 @@ async function mobileToolbar() {
   await touch(322);
   const paused = await result('debug');
   assert.ok(paused.paused);
-  await touch(360, 30);
+  // The right toggle must work on the first tap, even when Debug already
+  // requested the dock. Copy from the actual CPU view, not the worker.
+  async function copyRegisters() {
+    await inPage(() => { window.copied = ''; });
+    await touch(372,372,64);
+    const text = await inPage(() => window.copied);
+    assert.match(text, /PC = 0x[0-9A-F]{8}/, 'Mobile CPU inspector must expose register values');
+    return text;
+  }
+  await touch(368);
+  await checkEdges('CPU inspector');
+  const registers = await copyRegisters();
+  await touch(272); // Step over with the inspector still open.
+  const over = await result('over');
+  assert.ok(over.paused && over.instructions > paused.instructions);
+  assert.notEqual(await copyRegisters(), registers);
+  await touch(368);
+  console.log('Mobile CPU inspector opened, updated while stepping and closed');
+  await touch(340, 8);
   // The toggle stays put while the buttons beside it scroll. Restoring the
   // bar here also checks that the hidden preference survived the reload.
   await touch(22);
   assert.equal(await activityBar(), 'visible');
   await touch(240); // Step one instruction, originally offscreen.
   const step = await result('step');
-  assert.ok(step.paused && step.instructions > paused.instructions);
+  assert.ok(step.paused && step.instructions > over.instructions);
   await touch(49, 375);
   await touch(145);
   assert.match((await result('continue')).output, /Program halted/);

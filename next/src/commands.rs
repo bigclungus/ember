@@ -286,7 +286,7 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
-        if self.panel_expanded {
+        if self.panel_expanded || self.inspector_expanded {
             self.focus.focus(w, cx);
         } else if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx)
@@ -476,6 +476,7 @@ impl Ide {
             return;
         }
         if p == Prompt::Address {
+            self.inspector_expanded = false;
             if let Err(e) = self.jump_address(&value) {
                 self.status = e.to_string()
             }
@@ -581,6 +582,21 @@ impl Ide {
             cx.notify();
             return;
         }
+        if matches!(
+            a,
+            Board
+                | Hardware
+                | Show(_)
+                | History
+                | Chat
+                | Build
+                | Tests
+                | Split
+                | Explorer
+                | ToggleActivityBar
+        ) {
+            self.inspector_expanded = false;
+        }
         match a {
             Ask(p) => self.ask(p, if p == Prompt::Rename { &active } else { "" }, w, cx),
             History => self.show_history(&active, w, cx),
@@ -681,11 +697,13 @@ impl Ide {
                 self.panel_expanded = false;
                 self.start_chat(w, cx);
             }
-            Inspector if self.chat_open => {
-                self.close_chat(w, cx);
-                self.inspector = true;
+            Inspector => self.toggle_inspector(w, cx),
+            Panel if self.inspector_expanded => {
+                self.inspector_expanded = false;
+                if self.panel == crate::Panel::Hidden {
+                    self.panel = self.last_panel;
+                }
             }
-            Inspector => self.inspector = !self.inspector,
             Panel => {
                 if self.panel_expanded {
                     self.toggle_panel_size(w, cx);

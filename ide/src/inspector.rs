@@ -224,6 +224,10 @@ fn variable_tree(
 
 impl Ide {
     fn inspect_address(&mut self, address: u32, bytes: u32) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.inspector_expanded = false;
+        }
         self.panel = Panel::Memory;
         self.memory = address & !15;
         self.follow_pc = false;
@@ -427,8 +431,13 @@ impl Ide {
             Some(f) if f.finished => ("Halted", ORANGE),
             _ => ("Paused", ORANGE),
         };
+        #[cfg(target_family = "wasm")]
+        let expanded = self.inspector_expanded;
+        #[cfg(not(target_family = "wasm"))]
+        let expanded = false;
+        let control = |b: Stateful<Div>| b.when(expanded, |b| b.size(px(40.)));
         let heading = row()
-            .h(px(36.))
+            .h(px(if expanded { 44. } else { 36. }))
             .flex_none()
             .pl_3()
             .pr_1()
@@ -452,22 +461,22 @@ impl Ide {
                     .child(state),
             );
         #[cfg(target_family = "wasm")]
-        let heading = heading.child(ui::shortcut(
+        let heading = heading.child(control(ui::shortcut(
             "hide-inspector",
             "close",
             "Hide CPU inspector",
             Action::Inspector,
             cx,
-        ));
-        let heading = heading.child(ui::shortcut(
+        )));
+        let heading = heading.child(control(ui::shortcut(
             "cpu-speed",
             "dashboard",
             "Set execution speed",
             Action::Ask(Prompt::Speed),
             cx,
-        ));
+        )));
         let heading = heading.when(frame.is_some(), |d| {
-            d.child(tool(
+            d.child(control(tool(
                 "copy-regs",
                 "copy",
                 "Copy register values",
@@ -484,7 +493,7 @@ impl Ide {
                         s.status = "Copied register values".into();
                     }
                 },
-            ))
+            )))
         });
         let mut view = col()
             .id("cpu")

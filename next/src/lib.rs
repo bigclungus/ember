@@ -154,6 +154,7 @@ struct Ide {
     panel_expanded: bool,
     dragging: Option<Divider>,
     inspector: bool,
+    inspector_expanded: bool,
     chat_open: bool,
     chat: chat::Chat,
     chat_width: f32,
@@ -243,6 +244,7 @@ impl Ide {
             panel_expanded: false,
             dragging: None,
             inspector: true,
+            inspector_expanded: false,
             chat_open: false,
             chat: chat::Chat::new(w, cx),
             chat_width: 380.,
@@ -472,6 +474,7 @@ impl Ide {
         self.editors.get(&self.project.active)
     }
     fn open(&mut self, path: &str, at: Option<&Location>, w: &mut Window, cx: &mut Cx) {
+        self.inspector_expanded = false;
         self.open_tab(path, at, true, w, cx);
     }
     // A peer rename or an agent creating a file must leave focus in the
@@ -793,6 +796,7 @@ impl Ide {
             .collect();
         if !check && current && self.panel != Panel::Hidden {
             if !self.errors.is_empty() {
+                self.inspector_expanded = false;
                 self.panel = Panel::Problems
             } else if self.panel == Panel::Problems {
                 self.panel = Panel::Output
@@ -802,7 +806,8 @@ impl Ide {
             && !self.session_edited
             && let Some(at) = self.pc.clone()
         {
-            self.open(&at.path, Some(&at), w, cx)
+            // Follow each step in the source without pulling focus out of the inspector.
+            self.open_tab(&at.path, Some(&at), !self.inspector_expanded, w, cx)
         }
         self.marks(cx);
         cx.notify();

@@ -1,7 +1,30 @@
 //! Browser window chrome for the shared GPUI workbench.
 use super::*;
 
+const COMPACT_WIDTH: f32 = 640.;
+
 impl Ide {
+    // Run and Step request a dock by default. On a phone only an explicit
+    // toggle should cover the editor, including when a program is paused.
+    pub(crate) fn toggle_inspector(&mut self, w: &mut Window, cx: &mut Cx) {
+        let chat = self.chat_open;
+        if chat {
+            self.close_chat(w, cx);
+        }
+        self.panel_expanded = false;
+        if content_size(w).0 <= COMPACT_WIDTH {
+            self.dragging = None;
+            self.inspector_expanded = !self.inspector_expanded;
+            if self.inspector_expanded {
+                self.focus.focus(w, cx);
+            } else {
+                self.dismiss(w, cx);
+            }
+        } else {
+            self.inspector = chat || !self.inspector;
+        }
+    }
+
     pub(crate) fn edit_history(&mut self, redo: bool, w: &mut Window, cx: &mut Cx) {
         use gpui_component::input::{Redo, Undo};
         if self.history.visible() {
@@ -52,7 +75,9 @@ impl Ide {
         }
         let cmd = key.modifiers.control || key.modifiers.platform;
         let shift = key.modifiers.shift;
-        if self.panel_expanded && self.prompt.is_none() && key.key == "escape" {
+        if self.inspector_expanded && self.prompt.is_none() && key.key == "escape" {
+            self.toggle_inspector(w, cx);
+        } else if self.panel_expanded && self.prompt.is_none() && key.key == "escape" {
             self.toggle_panel_size(w, cx);
         } else if self.prompt.is_some() {
             match key.key.as_str() {
@@ -112,7 +137,7 @@ impl Ide {
         if self.chat_open {
             return 0.;
         }
-        if self.inspector && content_size(w).0 > 640. {
+        if self.inspector && content_size(w).0 > COMPACT_WIDTH {
             self.cpu_width.min((content_size(w).0 * 0.38).max(252.))
         } else {
             0.
@@ -146,10 +171,10 @@ impl Ide {
     fn header(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = content_size(w).0;
         let running = matches!(self.job, Some("run" | "continue"));
-        let compact = width <= 640.;
+        let compact = width <= COMPACT_WIDTH;
         let touch_target = |b: Stateful<Div>| b.when(compact, |b| b.size(px(40.)).justify_center());
         let bar = row()
-            .h(px(46.))
+            .h(px(if compact { 48. } else { 46. }))
             .w_full()
             .flex_none()
             .border_b_1()
@@ -162,6 +187,16 @@ impl Ide {
             .min_w_0()
             .pr_3()
             .gap_2();
+        let inspector = shortcut(
+            "toggle-cpu",
+            "layout-sidebar-right",
+            "Toggle CPU inspector",
+            Action::Inspector,
+            cx,
+        )
+        .when(self.inspector_expanded || self.cpu_space(w) > 0., |b| {
+            b.bg(rgb(ACTIVE))
+        });
         let navigation = row()
             .flex_none()
             .gap_2()
@@ -178,17 +213,7 @@ impl Ide {
                 "Toggle panel",
                 Action::Panel,
                 cx,
-            )))
-            .child(touch_target(
-                shortcut(
-                    "toggle-cpu",
-                    "layout-sidebar-right",
-                    "Toggle CPU inspector",
-                    Action::Inspector,
-                    cx,
-                )
-                .when(self.cpu_space(w) > 0., |b| b.bg(rgb(ACTIVE))),
-            ));
+            )));
         let mut tools = row().flex_none().gap_1();
         for (id, label, key, a) in [
             ("build", "Build", "Build  ·  Ctrl Shift B", Action::Build),
@@ -196,7 +221,9 @@ impl Ide {
             ("debug", "Debug", "Debug from entry", Action::Debug),
             ("step", "Step", "Step over  ·  F10", Action::StepOver),
         ] {
-            if self.paused && id == "step" {
+            if (self.paused && id == "step")
+                || (self.inspector_expanded && matches!(a, Action::Build | Action::Tests))
+            {
                 continue;
             }
             let icon = a.icon();
@@ -277,15 +304,18 @@ impl Ide {
             );
         // Keep playback in reach on phones, even when stepping adds more buttons.
         if compact {
-            // Pin the restore button outside the swipe area, even while paused.
-            return bar.child(self.activity_button(cx).size(px(44.))).child(
-                strip
-                    .child(playback)
-                    .child(self.edit_buttons(cx))
-                    .child(tools)
-                    .child(rule())
-                    .child(navigation),
-            );
+            // Keep both sidebar toggles stationary even when stepping adds buttons.
+            return bar
+                .child(self.activity_button(cx).size(px(44.)))
+                .child(
+                    strip
+                        .child(playback)
+                        .when(!self.inspector_expanded, |b| b.child(self.edit_buttons(cx)))
+                        .child(tools)
+                        .child(rule())
+                        .child(navigation),
+                )
+                .child(inspector.size(px(44.)));
         }
         bar.child(
             strip
@@ -300,7 +330,7 @@ impl Ide {
                 )
                 .child(rule())
                 .child(self.activity_button(cx))
-                .child(navigation)
+                .child(navigation.child(inspector))
                 .when(host("touch", "") == "yes", |b| {
                     b.child(self.edit_buttons(cx))
                 })
@@ -635,6 +665,9 @@ fn divider(which: Divider, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if content_size(w).0 > COMPACT_WIDTH {
+            self.inspector_expanded = false;
+        }
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);
@@ -683,6 +716,13 @@ impl Render for Ide {
         if self.chat_open && content_size(w).0 < 730. {
             return root
                 .child(self.chat_screen(cx).size_full())
+                .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
+        }
+        if self.inspector_expanded {
+            return root
+                .pb(px(6.))
+                .child(self.header(w, cx))
+                .child(div().flex_1().min_h_0().child(self.cpu(cx).w_full()))
                 .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
         }
         if self.panel_expanded {
