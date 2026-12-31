@@ -77,6 +77,7 @@ impl Project {
             .cloned()
             .collect();
         let closed = !self.files.is_empty() && self.active.is_empty() && self.tabs.is_empty();
+        self.rtl_files = fresh.rtl_files;
         self.files = fresh.files;
         self.disk = fresh.disk;
         self.dirs = fresh.dirs;

@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ide"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1958,6 +1958,7 @@ dependencies = [
  "anyhow",
  "base64 0.21.7",
  "directories",
+ "getrandom 0.4.4",
  "gpui",
  "gpui-component",
  "gpui-kit",

@@ -5,6 +5,7 @@ use crate::device::{Assignment, Device, Port};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, Ordering};
+mod deployment;
 mod files;
 mod view;
 
@@ -128,6 +129,7 @@ pub(super) struct Panel {
     pub issue_list: ListState,
     version: u64,
     running: Option<Arc<AtomicU8>>,
+    flight: Option<Arc<deployment::Plan>>,
     auto: bool,
     queued: bool,
     waiting: bool,
@@ -183,6 +185,7 @@ impl Panel {
             issue_list: ListState::new(0, ListAlignment::Top, px(100.)),
             version: 0,
             running: None,
+            flight: None,
             auto: false,
             queued: false,
             waiting: false,
@@ -347,6 +350,7 @@ impl Latch {
                 }
             }
         }));
+        self.cancel_flash(c);
         self.lab.invalidate();
         self.fpga = panel;
     }
@@ -480,6 +484,7 @@ impl Latch {
     }
     pub fn hardware_changed(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.lab.invalidate();
+        self.cancel_flash(c);
         let p = &mut self.fpga;
         p.version += 1;
         p.aborted = None;
@@ -514,6 +519,19 @@ impl Latch {
         self.zoomed = false;
         self.tab = DockTab::Hardware;
         let p = &mut self.fpga;
+        if p.flight.is_some()
+            && matches!(
+                a,
+                Action::Build(_) | Action::Auto | Action::Pack | Action::PackLab
+            )
+        {
+            p.notice = Some(
+                "Build & Flash is already running. Cancel it in Lab before starting a new build."
+                    .into(),
+            );
+            c.notify();
+            return;
+        }
         p.error = None;
         p.notice = None;
         if !p.config.enabled
@@ -701,7 +719,10 @@ impl Latch {
             return;
         }
         p.error = None;
-        p.notice = None;
+        p.notice = p
+            .flight
+            .as_ref()
+            .map(|_| "Build & Flash · Preparing a temporary SRAM load. Cancel in Lab.".to_owned());
         let version = p.version;
         let marker = Arc::new(AtomicU8::new(0));
         p.running = Some(marker.clone());
@@ -799,7 +820,10 @@ impl Latch {
                     }
                 }
                 if std::mem::take(&mut p.queued) {
+                    s.cancel_flash(c);
                     s.build_hardware(false, w, c)
+                } else if p.flight.is_some() {
+                    s.route_for_flash_finished(w, c)
                 }
                 c.notify()
             });

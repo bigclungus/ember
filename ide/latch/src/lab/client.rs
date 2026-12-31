@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-pub(super) const DEFAULT_URL: &str = "http://127.0.0.1:9173";
+pub(super) const DEFAULT_URL: &str = "https://apps.clung.us/ember-lab";
 pub(super) const UART_LIMIT: usize = 1024 * 1024;
 pub(super) const FS_LIMIT: usize = 8 * UART_LIMIT;
 
@@ -44,16 +44,44 @@ impl State {
     }
 }
 
-#[derive(Deserialize)]
-struct Credentials {
-    url: String,
-    token: String,
+#[derive(Debug)]
+pub(super) struct Expired;
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lab session expired. Sign in again.")
+    }
 }
+impl std::error::Error for Expired {}
 
 pub(super) struct Client {
     pub url: String,
     token: String,
     http: ureq::Agent,
+    oidc: bool,
+}
+
+pub(super) fn http(timeout: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(timeout)))
+        .build()
+        .new_agent()
+}
+
+pub(super) fn base(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw.trim()).context("Check the lab settings")?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    ensure!(
+        (url.scheme() == "https" || url.scheme() == "http" && local)
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "Use HTTPS or loopback HTTP without credentials, parameters or fragments"
+    );
+    Ok(url.as_str().trim_end_matches('/').into())
 }
 
 pub(super) fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -95,54 +123,56 @@ impl Command {
 }
 
 impl Client {
-    pub fn local() -> Result<Self> {
-        if let Ok(token) = std::env::var("EMBER_LAB_TOKEN") {
-            let url = std::env::var("EMBER_LAB_URL").unwrap_or_else(|_| DEFAULT_URL.into());
-            return Self::new(&url, &token);
-        }
-        // Keep the two values together. Never send a saved token to a URL
-        // supplied by a project, a redirect, or the editable connection form.
-        let path = std::env::home_dir()
-            .filter(|p| p.is_absolute())
-            .context("No home directory")?
-            .join(".config/ember/lab.json");
-        let bytes = read_bytes(&path, 16 * 1024)
-            .context("Enter a URL and token, or configure ~/.config/ember/lab.json")?;
-        let profile: Credentials = serde_json::from_slice(&bytes)
-            .context("Expected url and token in ~/.config/ember/lab.json")?;
-        Self::new(&profile.url, &profile.token)
-    }
-
     pub fn new(raw: &str, token: &str) -> Result<Self> {
-        let url = url::Url::parse(raw.trim()).context("Check the board URL")?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        ensure!(
-            (url.scheme() == "https" || url.scheme() == "http" && local)
-                && url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "Use HTTPS or loopback HTTP without credentials, parameters or fragments"
-        );
+        let url = base(raw)?;
         let token = token.trim();
         ensure!(
             (32..=128).contains(&token.len())
                 && token
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
-            "Enter your 32–128 character board token"
+            "Invalid private lab profile"
         );
         Ok(Self {
-            url: url.as_str().trim_end_matches('/').into(),
+            url,
             token: token.into(),
-            http: ureq::Agent::config_builder()
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(5)))
-                .build()
-                .new_agent(),
+            http: http(5),
+            oidc: false,
         })
+    }
+
+    pub fn signed_in(url: &str, token: &str) -> Result<Self> {
+        ensure!(
+            token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid lab session"
+        );
+        let mut session = Self::new(url, token)?;
+        session.oidc = true;
+        Ok(session)
+    }
+
+    pub fn label(&self) -> &str {
+        if self.url == DEFAULT_URL {
+            "Ember Lab"
+        } else {
+            "Private lab"
+        }
+    }
+
+    pub fn logout(&self) -> Result<()> {
+        if !self.oidc {
+            return Ok(());
+        }
+        let response = self
+            .http
+            .post(format!("{}/logout", self.url))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_empty()?;
+        ensure!(
+            response.status().is_success() || response.status().as_u16() == 401,
+            "Lab sign out failed"
+        );
+        Ok(())
     }
 
     pub fn poll(&self, cursor: u64) -> Result<(State, Vec<u8>)> {
@@ -154,7 +184,8 @@ impl Client {
             .context("Board server unreachable")?;
         match response.status().as_u16() {
             200 => {}
-            401 | 403 => bail!("Access denied. Check your board token."),
+            401 | 403 => return Err(Expired.into()),
+            503 => bail!("The FPGA host is offline."),
             n => bail!("Cannot read board status (HTTP {n})"),
         }
         let mut state: State = response
@@ -201,6 +232,9 @@ impl Client {
             .send(bytes)
             .context("Result unknown. Check board state before retrying.")?;
         let status = response.status().as_u16();
+        if status == 401 {
+            return Err(Expired.into());
+        }
         let reply = response
             .into_body()
             .with_config()

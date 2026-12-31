@@ -21,6 +21,8 @@ gpui::actions!(
         ToggleActivityBar,
         ToggleListing,
         OpenRtl,
+        SoftwareMode,
+        BuildFlash,
         OpenLab,
         ExportFirmware,
         SendFirmware,
@@ -94,7 +96,9 @@ pub fn init(cx: &mut App) {
             M::action("Stop", StopProgram),
         ]),
         Menu::new("FPGA").items([
-            M::action("RTL Workbench…", OpenRtl),
+            M::action("Software", SoftwareMode),
+            M::action("RTL", OpenRtl),
+            M::action("Build & Flash…", BuildFlash),
             M::action("Export Firmware for RTL", ExportFirmware),
             M::action("Board Lab and UART…", OpenLab),
             M::action("Send Firmware to UART Bootloader…", SendFirmware),
@@ -118,7 +122,7 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         OpenFolder=>Action::Folder,RefreshFolder=>Action::RefreshFolder,
         ReloadFile=>Action::ReloadFile,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
         LocalHistory=>Action::History,
-        OpenRtl=>Action::Rtl,OpenLab=>Action::Lab,ExportFirmware=>Action::Firmware,SendFirmware=>Action::UartFirmware,
+        SoftwareMode=>Action::Software,BuildFlash=>Action::Flash,OpenRtl=>Action::Rtl,OpenLab=>Action::Lab,ExportFirmware=>Action::Firmware,SendFirmware=>Action::UartFirmware,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
         ToggleActivityBar=>Action::ToggleActivityBar,
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,
@@ -131,8 +135,8 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         s.select_choice(s.choice.saturating_sub(1));cx.stop_propagation();cx.notify();
     }))
     .capture_action(cx.listener(|s,_:&edit::Escape,w,cx|if s.prompt.is_some(){s.dismiss(w,cx);cx.stop_propagation();}))
-    .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if s.shared_history(false,w,cx){cx.stop_propagation();}))
-    .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if s.shared_history(true,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if !s.rtl_active && s.shared_history(false,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if !s.rtl_active && s.shared_history(true,w,cx){cx.stop_propagation();}))
     .capture_action(cx.listener(|s,_:&edit::GoToDefinition,w,cx|{s.act(Action::Definition,w,cx);cx.stop_propagation();}))
 }
 

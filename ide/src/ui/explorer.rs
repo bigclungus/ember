@@ -138,6 +138,7 @@ enum TreeRow {
 #[derive(Default)]
 pub(crate) struct FileTree {
     workspace: Vec<String>,
+    rtl: BTreeSet<String>,
     directories: Vec<String>,
     references: Vec<String>,
     collapsed: BTreeSet<String>,
@@ -180,11 +181,11 @@ impl FileTree {
         collapsed: &BTreeSet<String>,
     ) {
         if self.collapsed != *collapsed
-            || !self.workspace.iter().eq(files.keys())
+            || !self.workspace.iter().eq(files.keys().chain(&self.rtl))
             || !self.directories.iter().eq(dirs)
             || !self.references.iter().eq(refs.keys())
         {
-            self.workspace = files.keys().cloned().collect();
+            self.workspace = files.keys().chain(&self.rtl).cloned().collect();
             self.directories = dirs.iter().cloned().collect();
             self.references = refs.keys().cloned().collect();
             self.collapsed.clone_from(collapsed);
@@ -490,7 +491,21 @@ impl Ide {
                 let depth = *depth;
                 let part = p.rsplit('/').next().unwrap_or(p);
                 let path = p.clone();
-                let active = self.project.active == *p;
+                #[cfg(not(target_family = "wasm"))]
+                let (active, dirty) = if self.rtl_active
+                    && let Some(view) = &self.rtl
+                {
+                    let r = view.read(cx);
+                    (
+                        self.project.root.as_deref() == Some(r.root())
+                            && r.tabs().any(|t| t.active && t.path == *p),
+                        r.dirty_path(&r.root().join(p)),
+                    )
+                } else {
+                    (self.project.active == *p, false)
+                };
+                #[cfg(target_family = "wasm")]
+                let (active, dirty) = (self.project.active == *p, false);
                 let entry = self.project.entry == *p;
                 let conflict = self.folders.conflicts.contains(p);
                 let item = hit(format!("file-{p}"), cx, move |s, w, cx| {
@@ -519,7 +534,7 @@ impl Ide {
                 .child(file_mark(p))
                 .child(div().flex_1().truncate().child(part.to_owned()))
                 .when(conflict, |b| b.child(glyph("warning", 15., ORANGE)))
-                .when(self.project.dirty(p) && !conflict, |b| {
+                .when((dirty || self.project.dirty(p)) && !conflict, |b| {
                     b.child(div().rounded_full().size(px(6.)).bg(rgb(ORANGE)))
                 })
                 .when(entry, |b| b.child(glyph("play", 12., GREEN)));
@@ -528,6 +543,10 @@ impl Ide {
         }
     }
     pub(super) fn explorer(&mut self, cx: &mut Cx) -> Div {
+        #[cfg(not(target_family = "wasm"))]
+        if self.file_tree.rtl != self.project.rtl_files {
+            self.file_tree.rtl.clone_from(&self.project.rtl_files);
+        }
         self.file_tree.update(
             &self.project.files,
             &self.project.dirs,

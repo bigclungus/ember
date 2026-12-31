@@ -6,7 +6,16 @@ Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Wind
 
 ## Verilog and FPGA development
 
-Open **FPGA → RTL Workbench** or search for **RTL** in the command palette. The [Latch guide](latch/README.md) walks through a Tang Nano 20K project, Verilator simulation, synthesis, routing and programming. Use [firmware export](../docs/firmware.md) to connect an Ember or ASM build to your design. [Board Lab and UART](../lab/README.md) supports private shared access to a physical board.
+Open a trusted local folder containing your software and HDL. Select a file in Explorer or the shared tab strip to switch tools in the same window. **Software** and **RTL** in the title bar switch back to the last editor in each mode. **Ctrl+Tab** does the same on all desktop platforms.
+
+| Active file | Run and step | Tools |
+| --- | --- | --- |
+| Ember or ASM | Run the software CPU and step through code | CPU inspector, memory, stack and simulated devices |
+| Verilog or SystemVerilog | Play a Verilator trace and step between clock edges | Design hierarchy, signal inspector, Waveforms, Tests, Hardware and Lab |
+
+Switching preserves the debugger and waveform state. The simulators have independent clocks and memory. In **RTL**, press **F1** and try **Open Tang Nano 20K UART probe example** to [test a design](latch/README.md#try-the-tang-nano-20k) without writing firmware.
+
+For a CPU design, [connect the firmware ROM](../docs/firmware.md), select the Ember entry or ASM tab and configure **RTL → Hardware**. In **Lab**, select **Sign in**, complete browser sign-in and **Take control**. **Build & Flash** compiles the current software separately from the debugger. After confirmation, Ember synthesizes, routes, checks timing, packs and loads the design into the Tang Nano 20K's volatile SRAM. Watch the [Lab UART console](../lab/README.md) for boot output, then **Release** the board.
 
 ## Install or update on Linux
 

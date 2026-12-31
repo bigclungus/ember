@@ -1,11 +1,30 @@
 # Build an FPGA firmware image
 
-Open a local folder containing both the software and RTL. For example, keep `os/main.mbr` or `boot.asm` alongside `rtl/memory.v` and `sim/tb.sv`. Choose **Verilog & SystemVerilog · Latch RTL workbench** to open that same folder for HDL. The firmware image is available even to design files in subfolders.
+Open one local folder in Ember desktop containing both the software and RTL. For example, keep `os/main.mbr` or `boot.asm` alongside `rtl/memory.v` and `sim/tb.sv`. Switch between files in the tab strip or use **Ctrl+Tab** to switch between **Software** and **RTL**.
 
-1. Select the Ember entry point, or activate the assembly tab. **Build** it and debug on the software CPU as needed.
-2. Run **Export FPGA firmware for RTL · ROM** from the command palette. The IDE uses the compiled load image, including unsaved changes in that build. Execution and debugger memory writes leave the export unchanged. A pending build, changed source, build error, conflicting local edits or a library without an executable image blocks export.
-3. Use `$readmemh("firmware.hex", mem)` in your RTL. Build the Verilator model or run the testbench. The IDE stages a private copy of the image for each tool. Re-export after changing software. The open workbench invalidates the previous trace, test results, route and packed image.
-4. Select the hardware top and board, verify the pin constraints and clock, then run synthesis and place and route. Pack a fresh bitstream, reserve the board, program it and watch the UART console. Changing an embedded image requires rebuilding the hardware.
+In the RTL memory module, load `firmware.hex` using [`$readmemh`](#example-memory). Ember stages the file for each tool, even if the module lives in a subfolder. The design determines where the processor sees those words. Check the reset address, memory map and capacity before trying to boot.
+
+## Build & Flash
+
+Use this for a fresh software build and a temporary load on the [shared Tang Nano 20K](../lab/README.md). Install the [hardware tools](../ide/latch/README.md#install-the-tools-you-need) on the computer running Ember. You can leave the software CPU running or paused at a breakpoint.
+
+1. In **Software**, select an executable Ember entry or activate the ASM tab to assemble. Open your HDL file in the same folder. The software selection stays in effect.
+2. In **RTL → Hardware → Setup**, enable hardware, choose the Tang Nano 20K (`GW2AR-LV18QN88C8/I7`), select the hardware top and set the clock. In **Pins**, verify the constraints against your board. The testbench and hardware top can be different.
+3. In **Lab**, click **Sign in**, finish the browser prompt, then **Take control** or **Join queue**. Wait until you have control. Joining the queue never schedules a build.
+4. Click **Build & Flash** in the toolbar or **FPGA** menu. Ember compiles the current software buffers, including unsaved edits, and exports the image. Check the board, top, clock and firmware details before confirming. The confirmation authorizes one load into volatile SRAM. Persistent flash stays intact.
+5. Follow synthesis and routing in **Hardware**. A passing timing result is required. Ember packs the route, sends it to the reserved board and opens **Lab**. Check the UART for boot output and **Release** the board when finished.
+
+The command uses the compiled load image. Debugger memory writes stay in the software CPU. It does not run Verilator or any testbenches. Use the manual workflow below to test the image before programming.
+
+If the software changes during the build, the route becomes stale or the reservation changes, rerun **Build & Flash** after resolving the issue. Check **Hardware → Issues** and **Timing** for failures. During synthesis, routing or packing, **Lab → Cancel Build & Flash** prevents the upload. Once programming starts, let it finish.
+
+A standalone RTL project such as the [UART probe](../ide/latch/README.md#try-the-tang-nano-20k) skips the software compile. Check the confirmation for any previously exported firmware in that design's folder. An RTL example opened in a separate folder cannot embed the software selected in your original folder.
+
+## Export for simulation or manual programming
+
+1. In **Software**, build the current executable with **Build**, then choose **FPGA → Export Firmware for RTL**. If the source changed, rebuild first. Resolve any build errors or file conflicts before exporting.
+2. In **RTL**, build the Verilator simulation or run the testbench. Repeat the build and export after software edits. A changed export invalidates the old trace, test results, route and packed image.
+3. To program manually, [synthesize and route](../ide/latch/docs/guide.md#hardware), review timing and select **Pack → Lab**. Sign in, reserve the board and confirm **Load SRAM…**. A persistent **Write flash…** operation requires support from the board host and separate confirmation.
 
 ## Example memory
 
@@ -28,7 +47,7 @@ For a quick wiring check, assemble `@asm:byte 1,2,3,4` and export it. With the a
 
 ## Generated files
 
-The output lives in `.ember-firmware/` under the open workspace root. The IDE keeps this directory outside the source tree and file sharing. A later export replaces the previous generated set. Move modified files or unrelated content aside first. Keep the root-level name `firmware.hex` free for the tool snapshot.
+Both workflows write up to 262,144 words (1 MiB binary) in `.ember-firmware/` under the open workspace root. The IDE excludes this directory from Explorer and file sharing. A later export replaces the previous generated set. Move modified files or unrelated content aside first. Keep the root-level name `firmware.hex` free for the tool snapshot.
 
 | File | Contents |
 | --- | --- |
@@ -38,4 +57,6 @@ The output lives in `.ember-firmware/` under the open workspace root. The IDE ke
 
 Both images preserve holes filled by the assembler. They stop at the end of the load image. The memory sizes in the manifest describe software requirements and do not resize the RTL.
 
-If the running design already has a bootloader that accepts this exact raw binary over UART, choose **Send firmware to UART bootloader…**, reserve the board and confirm the transfer. The board must be ready to receive it at the configured baud rate. This transfer adds no address, framing or handshake. Verify the bootloader's response in the console.
+## Send a binary to a UART bootloader
+
+If the running design has a bootloader that accepts this exact raw binary, build the software and choose **FPGA → Send Firmware to UART Bootloader…**. In **Lab**, reserve the board, wait until the bootloader is listening at the configured baud rate, then choose **Send raw…** and confirm. This transfer adds no address, framing or handshake. Verify the bootloader's response in the console.

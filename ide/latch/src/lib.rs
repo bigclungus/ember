@@ -17,13 +17,14 @@ mod testing;
 mod ui;
 mod waves;
 
-use controls::{Op, Popup};
+pub use controls::{Op, Popup, commands};
+pub use fpga::Action as HardwareAction;
+pub use project::allowed as supports;
+mod embedded;
 use editor::{Editor, EditorEvent};
+pub use embedded::Tab;
 use gpui::{prelude::*, *};
-use gpui_component::{
-    ActiveTheme, Theme, ThemeMode,
-    input::{InputEvent, InputState},
-};
+use gpui_component::input::{InputEvent, InputState};
 use palette::*;
 use project::{Session, label};
 use sim::{Drive, Trace};
@@ -64,7 +65,8 @@ enum DockTab {
     Hardware,
     Lab,
 }
-struct Latch {
+pub struct Latch {
+    viewport: Option<Bounds<Pixels>>,
     docs: Vec<Document>,
     active: usize,
     tabs: Vec<usize>,
@@ -74,7 +76,6 @@ struct Latch {
     cycles: usize,
     drives: Vec<Drive>,
     pristine: bool,
-    appearance: usize,
     explorer: bool,
     right: bool,
     dock: bool,
@@ -90,7 +91,6 @@ struct Latch {
     forward_stack: Vec<(usize, usize, usize)>,
     looped: bool,
     resume_drive: bool,
-    tab_scroll: ScrollHandle,
     collapsed: HashSet<String>,
     dock_height: f32,
     resizing: Option<Divider>,
@@ -122,7 +122,7 @@ struct Latch {
     last_error: Option<String>,
 }
 impl Latch {
-    fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let waves = cx.new(|_| Waves::new());
         let session = Session::read();
         let query =
@@ -142,7 +142,7 @@ impl Latch {
             cycles: 20,
             drives: vec![],
             pristine: false,
-            appearance: session.appearance % 3,
+            viewport: None,
             explorer: true,
             right: true,
             dock: true,
@@ -166,7 +166,6 @@ impl Latch {
             forward_stack: vec![],
             looped: session.looped,
             resume_drive: false,
-            tab_scroll: ScrollHandle::new(),
             collapsed: HashSet::new(),
             dock_height: if session.dock >= 120. {
                 session.dock
@@ -231,33 +230,13 @@ impl Latch {
         .detach();
         cx.subscribe(&this.search, |_, _, _: &InputEvent, c| c.notify())
             .detach();
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |w, c| {
-            weak.update(c, |s, c| {
-                s.leave(Op::Quit, w, c);
-                false
-            })
-            .unwrap_or(true)
-        });
-        let result = path.map(|p| this.open(p, Some(&session), window, cx));
-        if !matches!(result, Some(Ok(()))) {
-            let starter = project::example().and_then(|p| this.open(p, None, window, cx));
-            if let Err(e) = starter {
-                this.error(format!("{e:#}"), cx)
-            } else if let Some(Err(e)) = result {
-                this.error(format!("{e:#}"), cx)
-            }
+        if let Err(e) = path
+            .map_or_else(project::example, Ok)
+            .and_then(|p| this.open(p, Some(&session), window, cx))
+        {
+            this.error(format!("{e:#}"), cx);
         }
         this
-    }
-
-    fn set_theme(&self, w: &mut Window, cx: &mut Context<Self>) {
-        match self.appearance {
-            1 => Theme::change(ThemeMode::Light, Some(w), cx),
-            2 => Theme::change(ThemeMode::Dark, Some(w), cx),
-            _ => Theme::sync_system_appearance(Some(w), cx),
-        }
-        cx.notify()
     }
     fn error(&mut self, error: String, cx: &mut Context<Self>) {
         self.last_error = Some(error.lines().next().unwrap_or("Error").to_string());
@@ -284,7 +263,6 @@ impl Latch {
                 .iter()
                 .map(|d| (d.path.clone(), d.breaks.clone()))
                 .collect(),
-            appearance: self.appearance,
             dock: self.dock_height,
             left: self.left_width,
             right: self.right_width,
@@ -292,7 +270,7 @@ impl Latch {
             bench: self.tests.selected.clone(),
         }
     }
-    fn focus(&self, w: &mut Window, c: &mut Context<Self>) {
+    pub fn focus(&self, w: &mut Window, c: &mut Context<Self>) {
         if let Some(d) = self.docs.get(self.active) {
             d.editor.update(c, |e, c| e.focus(w, c))
         }
@@ -301,74 +279,6 @@ impl Latch {
 
 pub use board::Assets;
 pub use sim::clear_cache;
-
-pub enum Target {
-    Design,
-    Board,
-    Firmware(Vec<u8>, String),
-}
-
-impl Latch {
-    fn show(&mut self, target: Target, w: &mut Window, c: &mut Context<Self>) {
-        match target {
-            Target::Design => self.focus(w, c),
-            Target::Board => self.perform(Op::Lab, w, c),
-            Target::Firmware(bytes, name) => {
-                self.offer_firmware(bytes, name, c);
-                self.perform(Op::Lab, w, c);
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct Windows(Vec<(AnyWindowHandle, WeakEntity<Latch>)>);
-impl Global for Windows {}
-
-/// Reuse a workbench per local project. Only the path and explicit firmware
-/// exports cross the boundary. No CPU state or debugger events are shared.
-pub fn open(path: Option<PathBuf>, target: Target, cx: &mut App) {
-    let path = path.and_then(|p| p.canonicalize().ok());
-    let wanted = path.clone().or_else(|| project::example().ok());
-    let mut views = std::mem::take(&mut cx.default_global::<Windows>().0);
-    views.retain(|(_, view)| view.upgrade().is_some());
-    let active = views.iter().find_map(|(handle, view)| {
-        let view = view.upgrade()?;
-        (Some(&view.read(cx).source) == wanted.as_ref()).then_some((*handle, view))
-    });
-    cx.default_global::<Windows>().0 = views;
-    if let Some((window, view)) = active {
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, w, cx| {
-                w.activate_window();
-                view.update(cx, |s, c| s.show(target, w, c));
-            });
-        });
-        return;
-    }
-    let bounds = Bounds::centered(None, size(px(1260.), px(838.)), cx);
-    gpui_kit::open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(940.), px(620.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Ember RTL".into()),
-                ..gpui_component::TitleBar::title_bar_options()
-            }),
-            ..gpui_component::TitleBar::window_options()
-        },
-        cx,
-        move |w, cx| {
-            let view = cx.new(|cx| Latch::new(path, w, cx));
-            cx.default_global::<Windows>()
-                .0
-                .push((w.window_handle(), view.downgrade()));
-            view.update(cx, |s, c| s.show(target, w, c));
-            view
-        },
-    )
-    .detach_and_log_err(cx);
-}
 
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
@@ -390,7 +300,8 @@ fn open_workspace_and_lab(cx: &mut gpui::TestAppContext) {
     });
     cx.update(|w, c| {
         view.update(c, |s, c| {
-            s.show(Target::Firmware(vec![1, 2, 3, 4], "boot".into()), w, c)
+            s.offer_firmware(vec![1, 2, 3, 4], "boot".into(), c);
+            s.perform(Op::Lab, w, c)
         })
     });
     cx.run_until_parked();

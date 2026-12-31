@@ -19,6 +19,7 @@ mod local_history;
 mod menus;
 mod preferences;
 mod project;
+mod rtl;
 mod selection;
 mod share;
 mod sharing;
@@ -96,6 +97,14 @@ enum Work {
 }
 
 struct Ide {
+    rtl: Option<Entity<ember_latch::Latch>>,
+    rtl_root: std::path::PathBuf,
+    rtl_search: std::collections::BTreeMap<String, String>,
+    rtl_active: bool,
+    rtl_files_panel: bool,
+    rtl_message: Option<String>,
+    rtl_tab: Option<usize>,
+    flash: Option<firmware::Flash>,
     project: Project,
     history: history::History,
     history_store: local_history::Store,
@@ -238,6 +247,14 @@ impl Ide {
             panel: Panel::Output,
             file_tree: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
+            rtl: None,
+            rtl_root: Default::default(),
+            rtl_search: Default::default(),
+            rtl_active: false,
+            rtl_files_panel: false,
+            rtl_message: None,
+            rtl_tab: None,
+            flash: None,
             previous_panel: Panel::Output,
             hardware_ui: Default::default(),
             activity_bar: preferences::activity_bar(),
@@ -335,12 +352,25 @@ impl Ide {
             w.set_window_title(&format!("{}   ·   Ember", self.project.name));
         }
         self.open(&self.project.active.clone(), None, w, cx);
+        if self.project.files.is_empty() && !self.project.rtl_files.is_empty() {
+            self.act(Action::Rtl, w, cx);
+        }
         self.breakpoints(cx);
         if !self.project.guest && self.should_check_entry() {
             self.pending = Some(Instant::now());
         }
     }
     fn replace(&mut self, p: Project, w: &mut Window, cx: &mut Cx) {
+        self.cancel_firmware(cx);
+        if let Some(rtl) = self.rtl.take() {
+            rtl.update(cx, |s, c| {
+                s.cancel_flash(c);
+                s.remember()
+            });
+        }
+        self.rtl_active = false;
+        self.rtl_files_panel = false;
+        self.rtl_message = None;
         self.flush_history();
         self.release_keyboard();
         self.clear_frame(w);
@@ -391,6 +421,9 @@ impl Ide {
         self.logs.truncate(200);
     }
     fn error(&mut self, msg: impl ToString) {
+        if self.rtl_active {
+            self.rtl_message = Some(msg.to_string());
+        }
         self.log(msg.to_string());
         self.panel = Panel::Output;
     }
@@ -405,6 +438,13 @@ impl Ide {
         }
     }
     fn open(&mut self, path: &str, at: Option<&Location>, w: &mut Window, cx: &mut Cx) {
+        if self.project.rtl_files.contains(path) {
+            if let Err(e) = self.open_hdl(path, false, at.map(|loc| loc.line), w, cx) {
+                self.rtl_notice(e, cx);
+            }
+            return;
+        }
+        self.leave_rtl(w, cx);
         let ed = if path == LISTING {
             if !self.live
                 && let Some(out) = &self.output
@@ -518,6 +558,7 @@ impl Ide {
         self.modified_by("Edit", cx);
     }
     fn modified_by(&mut self, reason: &str, cx: &mut Cx) {
+        self.cancel_firmware(cx);
         self.record_history(reason);
         let hide_location = !self.changed && self.frame.is_some();
         self.source_changed();
@@ -788,6 +829,7 @@ impl Ide {
                     ));
                     if let Some(loc) = &frame.location
                         && !self.changed
+                        && !self.rtl_active
                         && self.keyboard.is_none()
                         && self.prompt.is_none()
                         && !self.prefs.visible
@@ -865,6 +907,7 @@ impl Ide {
             self.check(cx);
         }
         self.poll_share(w, cx);
+        self.poll_flash(w, cx);
         if self.poll_chat(w, cx) {
             cx.notify();
         }

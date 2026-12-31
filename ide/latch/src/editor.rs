@@ -8,7 +8,7 @@ use gpui::{
     UTF16Selection, Window, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use gpui_component::{
-    Sizable,
+    ActiveTheme, Sizable,
     input::{self, Input, InputEvent, InputState},
 };
 use std::{
@@ -53,7 +53,6 @@ fn install_keys(cx: &mut App) {
         gpui::KeyBinding::new("tab", input::IndentInline, editor),
         gpui::KeyBinding::new("shift-tab", input::OutdentInline, editor),
         gpui::KeyBinding::new("ctrl-space", Complete, editor),
-        gpui::KeyBinding::new("cmd-i", Complete, editor),
         gpui::KeyBinding::new("escape", CancelSuggestion, editor),
     ]);
 }
@@ -592,7 +591,7 @@ impl Editor {
             hover: None,
             tip: None,
             tip_task: None,
-            font_size: 13.,
+            font_size: 14.,
         }
     }
     pub fn symbols(&self) -> Symbols {
@@ -1148,7 +1147,42 @@ impl Editor {
             ElementInputHandler::new(bounds, cx.entity()),
             cx,
         );
-        let p = theme(cx);
+        // Match the active Ember editor scheme, including the user's custom syntax colors.
+        let mut p = theme(cx);
+        let colors = &cx.theme().colors;
+        let caret = colors.caret;
+        let selection = colors.selection;
+        let style = &cx.theme().highlight_theme.style;
+        p.ink = style.editor_foreground.unwrap_or(p.ink);
+        p.dim = style.editor_active_line.unwrap_or(p.dim);
+        let line_number = style.editor_line_number.unwrap_or(p.faint);
+        let active_number = style.editor_active_line_number.unwrap_or(p.ink);
+        let scheme = &style.syntax;
+        p.green = scheme
+            .comment
+            .as_ref()
+            .and_then(|s| gpui::HighlightStyle::from(s.clone()).color)
+            .unwrap_or(p.green);
+        p.violet = scheme
+            .keyword
+            .as_ref()
+            .and_then(|s| gpui::HighlightStyle::from(s.clone()).color)
+            .unwrap_or(p.violet);
+        p.amber = scheme
+            .number
+            .as_ref()
+            .and_then(|s| gpui::HighlightStyle::from(s.clone()).color)
+            .unwrap_or(p.amber);
+        p.bus = scheme
+            .string
+            .as_ref()
+            .and_then(|s| gpui::HighlightStyle::from(s.clone()).color)
+            .unwrap_or(p.bus);
+        p.accent = scheme
+            .function
+            .as_ref()
+            .and_then(|s| gpui::HighlightStyle::from(s.clone()).color)
+            .unwrap_or(p.accent);
         let lh = self.line_height();
         let gutter = self.gutter();
         let left = bounds.left() + gutter;
@@ -1158,7 +1192,7 @@ impl Editor {
         let focused = self.focus.is_focused(window);
         let active = self.buf.row(self.buf.caret.head);
         let sel = self.buf.caret.range();
-        let font = font("Menlo");
+        let font = font(crate::palette::MONO);
         let run = |len: usize, color: Hsla| TextRun {
             len,
             color,
@@ -1295,9 +1329,9 @@ impl Editor {
                 if debug {
                     p.amber
                 } else if active == row && focused {
-                    p.ink
+                    active_number
                 } else {
-                    p.faint
+                    line_number
                 },
                 11.5,
                 window,
@@ -1405,7 +1439,7 @@ impl Editor {
                     window.paint_quad(fill(range_box(hit), p.amber.opacity(0.22)));
                 }
                 if !sel.is_empty() && sel.start <= r.end && sel.end > r.start {
-                    window.paint_quad(fill(range_box(&sel), p.accent.opacity(0.24)));
+                    window.paint_quad(fill(range_box(&sel), selection));
                 }
                 let _ = line.paint(
                     point(origin.x, y),
@@ -1431,7 +1465,7 @@ impl Editor {
                 if active == row && focused && self.caret_visible && sel.is_empty() {
                     window.paint_quad(fill(
                         Bounds::new(point(x(sel.start), y + px(2.)), size(px(1.5), lh - px(4.))),
-                        p.accent,
+                        caret,
                     ));
                 }
                 let note = problem
@@ -1649,7 +1683,12 @@ impl Render for Editor {
         let p = theme(cx);
         div()
             .size_full()
-            .bg(p.bg)
+            .bg(cx
+                .theme()
+                .highlight_theme
+                .style
+                .editor_background
+                .unwrap_or(p.bg))
             .flex()
             .flex_col()
             .overflow_hidden()

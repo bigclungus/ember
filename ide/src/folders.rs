@@ -167,7 +167,7 @@ impl Ide {
                     .add(&dest, &self.project.files[&dest]);
             }
         }
-        if active != self.project.active {
+        if active != self.project.active && !self.rtl_active {
             self.open(&self.project.active.clone(), None, w, cx);
             if self.project.active.is_empty() {
                 w.set_window_title(&format!("{}   ·   Ember", self.project.name));

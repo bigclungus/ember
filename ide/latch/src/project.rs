@@ -44,7 +44,7 @@ pub fn collect(root: &Path) -> Result<Vec<PathBuf>> {
             if name.starts_with('.')
                 || matches!(
                     name.as_str(),
-                    "obj_dir" | "build" | "target" | "node_modules"
+                    "obj_dir" | "dist" | "build" | "target" | "node_modules"
                 )
             {
                 continue;
@@ -154,7 +154,6 @@ pub struct Session {
     pub top: String,
     pub cycles: usize,
     pub breaks: BTreeMap<PathBuf, Vec<usize>>,
-    pub appearance: usize,
     pub dock: f32,
     pub left: f32,
     pub right: f32,

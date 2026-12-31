@@ -96,6 +96,16 @@ enum DebugCommand {
 
 impl Engine {
     pub fn new() -> Self {
+        Self::start(true)
+    }
+
+    /// Build a separate ROM from the current buffers without changing the
+    /// simulation's loaded image, pending debugger events, or source maps.
+    pub(super) fn compiler_only() -> Self {
+        Self::start(false)
+    }
+
+    fn start(simulate: bool) -> Self {
         let (compile, projects) = mpsc::channel();
         let (debug, controls) = mpsc::channel();
         // Bound the number of CPU snapshots and RGBA buffers even when the
@@ -103,7 +113,7 @@ impl Engine {
         let (tx, events) = mpsc::sync_channel(6);
         let revision = Arc::new(AtomicU64::new(0));
         let pending: Pending = Arc::default();
-        {
+        if simulate {
             let tx = tx.clone();
             let latest = revision.clone();
             thread::Builder::new()

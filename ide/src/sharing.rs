@@ -340,6 +340,7 @@ impl Ide {
         if self.project.files == files && self.project.entry == entry {
             return;
         }
+        self.cancel_firmware(cx);
         // Incoming edits have the same snapshot semantics as local typing.
         self.source_changed();
         let active = self.project.active.clone();

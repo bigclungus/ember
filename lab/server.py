@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Single-board, authenticated Ember Lab API. Bind locally and share through SSH."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -171,6 +172,41 @@ class Bench:
                     programmer=bool(self.programmer.loader), persistent=self.programmer.allow_flash)
 
 
+def dispatch(bench, user, path, lease, size, read, *, get):
+    """Both transports authenticate user first. Validate and operate under one policy."""
+    if get:
+        if size:
+            raise LabError(400, "Unexpected request body")
+        match = re.fullmatch(r'/state(?:\?after=([0-9]{1,20}))?', path)
+        if match:
+            return bench.state(user, int(match[1] or 0))
+        if path == "/preview.jpg":
+            return bench.image()
+        raise LabError(400, "Expected /state?after=N or /preview.jpg")
+
+    operations = {"/take":"take", "/release":"release", "/uart":"uart", "/reset":"reset",
+                  "/flash":"sram", "/flash?mode=sram":"sram", "/flash?mode=flash":"flash"}
+    op = operations.get(path)
+    if not op:
+        raise LabError(400, "Unknown operation or mode")
+    limit = {"sram":8388608, "flash":8388608, "uart":1048576}.get(op, 0)
+    if size > limit:
+        raise LabError(413, f"Maximum payload is {limit} bytes")
+    if limit and not size:
+        raise LabError(400, "Empty upload")
+    if op == "take":
+        message = bench.take(user)
+    elif op == "release":
+        message = bench.release(user, lease)
+    else:
+        bench.authorize_upload(user, lease)
+        data = read(size)
+        if len(data) != size:
+            raise LabError(400, "Incomplete upload")
+        message = bench.operate(user, lease, op, data)
+    return {"message": message}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 20
 
@@ -188,42 +224,14 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self):
         bench = self.server.bench
         user = self._user()
-        if self.command == "GET":
-            match = re.fullmatch(r'/state(?:\?after=([0-9]{1,20}))?', self.path)
-            if match:
-                return bench.state(user, int(match[1] or 0))
-            if self.path == "/preview.jpg":
-                return bench.image()
-            raise LabError(400, "Expected /state?after=N or /preview.jpg")
-
-        operations = {"/take":"take", "/release":"release", "/uart":"uart", "/reset":"reset",
-                      "/flash":"sram", "/flash?mode=sram":"sram", "/flash?mode=flash":"flash"}
-        op = operations.get(self.path)
-        if not op:
-            raise LabError(400, "Unknown operation or mode")
         sizes = self.headers.get_all("Content-Length", [])
         size = sizes[0] if sizes else "0"
         if (len(sizes) > 1 or "Transfer-Encoding" in self.headers
                 or not re.fullmatch(r'[0-9]{1,10}', size)):
             raise LabError(400, "Expected a fixed Content-Length")
-        size = int(size)
-        limit = {"sram":8388608, "flash":8388608, "uart":1048576}.get(op, 0)
-        if size > limit:
-            raise LabError(413, f"Maximum payload is {limit} bytes")
-        if limit and not size:
-            raise LabError(400, "Empty upload")
         lease = self.headers.get("X-Ember-Lease")
-        if op == "take":
-            message = bench.take(user)
-        elif op == "release":
-            message = bench.release(user, lease)
-        else:
-            bench.authorize_upload(user, lease)
-            data = self.rfile.read(size)
-            if len(data) != size:
-                raise LabError(400, "Incomplete upload")
-            message = bench.operate(user, lease, op, data)
-        return {"message": message}
+        return dispatch(bench, user, self.path, lease, int(size), self.rfile.read,
+                        get=self.command == "GET")
 
     def do_GET(self):
         status = 200
@@ -257,45 +265,53 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, Handler)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=9173)
-    parser.add_argument("--keys", type=Path, default=os.environ.get("EMBER_LAB_KEYS_FILE"))
+def add_hardware_args(parser):
     parser.add_argument("--tty", default="/dev/ttyUSB1", help="serial port, '-' disables UART")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--loader", default="openFPGALoader")
     parser.add_argument("--allow-flash", action="store_true", help="allow persistent programming")
     parser.add_argument("--preview", type=Path, help="latest HDMI capture JPEG")
-    args = parser.parse_args()
-    try:
-        keys = read_keys(args.keys)
-        uart = UART(None if args.tty == "-" else args.tty, args.baud)
-    except (ValueError, OSError) as exc:
-        parser.error(str(exc))
 
+
+@contextmanager
+def open_bench(args):
+    """Keep the board locked until all in-flight operations have drained."""
+    uart = UART(None if args.tty == "-" else args.tty, args.baud)
     # The lock survives a server crash during programming via the loader's
     # inherited descriptor. A second daemon must not start a parallel session.
     lock = os.open("/tmp/ember-tangnano20k.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
-    info = os.fstat(lock)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-        parser.error("Unsafe or foreign board lock file")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        parser.error("The board service is already running")
-    programmer = Programmer(args.loader, args.allow_flash, lock)
-    bench = Bench(uart, programmer, args.preview)
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("Unsafe or foreign board lock file")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("The board service is already running") from None
+        programmer = Programmer(args.loader, args.allow_flash, lock)
+        uart.start()
+        yield Bench(uart, programmer, args.preview)
+    finally:
+        uart.close()
+        os.close(lock)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=9173)
+    parser.add_argument("--keys", type=Path, default=os.environ.get("EMBER_LAB_KEYS_FILE"))
+    add_hardware_args(parser)
+    args = parser.parse_args()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    uart.start()
     try:
-        with Server(("127.0.0.1", args.port), bench, keys) as server:
+        keys = read_keys(args.keys)
+        with open_bench(args) as bench, Server(("127.0.0.1", args.port), bench, keys) as server:
             print(f"Ember Lab listening on 127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass
-    finally:
-        uart.close()
-        os.close(lock)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

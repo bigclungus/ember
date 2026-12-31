@@ -57,33 +57,53 @@ impl Latch {
         let lab = &self.lab;
         let t = theme(c);
         col().flex_1().min_w_0().child(
-            col().id("lab-login").flex_1().overflow_y_scroll().p_3().gap_2()
-            .child(row().gap_2()
-                .child(dot(t.faint,7.))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Connect to a shared board"))
-                .child(div().text_color(t.sub).child("Credentials stay in this window.")))
-            .child(row().gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(&lab.url).aria_label("Board server URL")))
-                .child(div().flex_1().min_w_0().child(Input::new(&lab.token).aria_label("Board token")))
-                .child(button("lab-connect","Connect",!lab.pending,c,|s,w,c| {
-                    let url = s.lab.url.read(c).value();
-                    let token = s.lab.token.read(c).value();
-                    s.connect_lab(Client::new(if url.trim().is_empty() {DEFAULT_URL} else {&url},&token),w,c);
-                }).bg(t.select))
-                .child(button("lab-profile","Use local profile",!lab.pending,c,|s,w,c| {
-                    s.lab.pending = true;
-                    c.spawn_in(w, async move |view,c| {
-                        let result = c.background_executor().spawn(async {Client::local()}).await;
-                        let _ = c.update(|w,c| view.update(c,|s,c| {
-                            s.lab.pending = false;
-                            s.connect_lab(result,w,c);
-                        }));
-                    }).detach();
-                })))
-            .child(div().text_color(t.sub).child("Enter the operator’s HTTPS URL or use the default with an SSH tunnel. Local profile reads EMBER_LAB_TOKEN or ~/.config/ember/lab.json."))
-            .when_some(lab.bitstream.as_ref(), |b,image| b.child(format!("Packed · {}", image.summary)))
-            .when_some(lab.firmware.as_ref(), |b,image| b.child(format!("Firmware · {}", image.summary)))
-            .when_some(lab.alert.clone(), |b,a|b.child(div().text_color(t.red).child(a)))
+            col()
+                .id("lab-login")
+                .flex_1()
+                .overflow_y_scroll()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(dot(if lab.signing_in { t.amber } else { t.faint }, 7.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Tang Nano 20K"),
+                        )
+                        .child(bar(t))
+                        .child(div().text_color(t.sub).child("Shared FPGA and UART")),
+                )
+                .child(div().text_color(t.sub).child(if lab.signing_in {
+                    lab.message.clone()
+                } else {
+                    "Sign in to watch the serial console or reserve the board for programming."
+                        .into()
+                }))
+                .child(row().child(if lab.signing_in {
+                    button("lab-cancel", "Cancel", true, c, |s, w, c| {
+                        s.disconnect_lab(w, c)
+                    })
+                    .bg(t.soft)
+                } else {
+                    button("lab-login-action", "Sign in", true, c, |s, w, c| {
+                        s.sign_in(w, c)
+                    })
+                    .px_3()
+                    .bg(t.select)
+                    .font_weight(FontWeight::SEMIBOLD)
+                }))
+                .when_some(lab.bitstream.as_ref(), |b, img| {
+                    b.child(format!("Packed · {}", img.summary))
+                })
+                .when_some(lab.firmware.as_ref(), |b, img| {
+                    b.child(format!("Firmware · {}", img.summary))
+                })
+                .when_some(lab.alert.clone(), |b, a| {
+                    b.child(div().text_color(t.red).child(a))
+                }),
         )
     }
 
@@ -98,6 +118,25 @@ impl Latch {
             .p_2()
             .gap(px(4.))
             .text_color(t.sub);
+        if let Some(status) = self.flash_status() {
+            let active = !lab.programming;
+            return left
+                .child(div().text_color(t.ink).child(if active {
+                    "Build & Flash"
+                } else {
+                    "FPGA bitstream"
+                }))
+                .child(status)
+                .when(active, |left| {
+                    left.child(row().child(button(
+                        "lab-stop-flash",
+                        "Cancel Build & Flash",
+                        true,
+                        c,
+                        |s, _, c| s.cancel_flash(c),
+                    )))
+                });
+        }
         if let Some(op) = lab.confirmation {
             let prompt = match op {
                 Command::Reset => "Reset the physical board now?",
@@ -314,13 +353,9 @@ impl Latch {
         let Some(client) = &lab.client else {
             return root.child(self.connection(c));
         };
-        let disconnect = button(
-            "lab-disconnect",
-            "Disconnect",
-            !lab.pending,
-            c,
-            |s, w, c| s.disconnect_lab(w, c),
-        );
+        let disconnect = button("lab-disconnect", "Sign out", !lab.pending, c, |s, w, c| {
+            s.disconnect_lab(w, c)
+        });
         let head = row()
             .flex_none()
             .h(px(34.))
@@ -332,7 +367,7 @@ impl Latch {
             return root
                 .child(
                     head.child(dot(t.amber, 7.))
-                        .child(client.url.clone())
+                        .child(client.label().to_owned())
                         .child(space())
                         .child(disconnect),
                 )
@@ -371,11 +406,7 @@ impl Latch {
                     .id("lab-id")
                     .truncate()
                     .text_color(t.sub)
-                    .child(state.me.clone())
-                    .tooltip({
-                        let address = client.url.clone();
-                        move |w, c| Tooltip::new(address.clone()).build(w, c)
-                    }),
+                    .child(state.me.clone()),
             )
             .child(bar(t))
             .child(div().truncate().child(status))

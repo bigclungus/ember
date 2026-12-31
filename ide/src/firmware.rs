@@ -1,9 +1,222 @@
 //! Use the compiler's immutable load image, never a running CPU's writable RAM.
-use super::{Ide, Work};
-use anyhow::{Result, ensure};
+use super::{Command, Cx, Engine, Event, Files, Ide, Output, Window, Work, asm, ember};
+use anyhow::{Result, anyhow, bail, ensure};
 use ember_latch::rom;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+fn program(out: &Output) -> Result<&ember_asm::Program> {
+    if let Some((loc, reason)) = out.diagnostics.first() {
+        bail!("{}:{}:{}  {reason}", loc.path, loc.line, loc.col);
+    }
+    if let Some(error) = &out.build.error {
+        bail!("{}: {}", out.entry, error.reason);
+    }
+    out.build
+        .program
+        .as_ref()
+        .filter(|p| !p.words.is_empty())
+        .ok_or_else(|| anyhow!("Build an executable entry with a nonempty image"))
+}
+
+fn publish(root: &Path, entry: &str, image: &ember_asm::Program) -> Result<()> {
+    rom::publish(
+        root,
+        entry,
+        &image.words,
+        image.memory_bytes,
+        image.stack_bytes,
+        image.stack_enabled,
+    )
+}
+
+/// One software snapshot is valid for exactly one programming request. Keep
+/// the inputs until programming starts so edits arriving during routing can
+/// invalidate the request too. The ordinary CPU build continues independently.
+pub(super) struct Flash {
+    root: PathBuf,
+    entry: String,
+    files: Files,
+    compiler: Option<Engine>,
+    locks: Files,
+}
+
+impl Flash {
+    fn compile(ide: &Ide, root: &Path) -> Result<Self> {
+        let entry = ide.build_target();
+        ensure!(
+            !ide.project.guest && ide.project.root.as_deref() == Some(root),
+            "Open a local folder containing the software and RTL"
+        );
+        ensure!(
+            ide.folders.conflicts.is_empty(),
+            "Resolve workspace file conflicts before building firmware"
+        );
+        ensure!(
+            (ember(entry) || asm(entry)) && ide.project.files.contains_key(entry),
+            "Select an Ember or ASM entry"
+        );
+        let compiler = Engine::compiler_only();
+        compiler.send(Command::Build {
+            files: ide.project.files.clone(),
+            entry: entry.into(),
+            run: None,
+        });
+        Ok(Self {
+            root: root.into(),
+            entry: entry.into(),
+            files: ide.project.files.clone(),
+            compiler: Some(compiler),
+            locks: Files::new(),
+        })
+    }
+
+    fn current(&self, ide: &Ide, root: &Path) -> bool {
+        !ide.project.guest
+            && ide.folders.conflicts.is_empty()
+            && ide.project.root.as_deref() == Some(root)
+            && root == self.root
+            && self.entry == ide.build_target()
+            && self.files == ide.project.files
+    }
+
+    fn result(&mut self) -> Result<Option<Arc<Output>>> {
+        let Some(compiler) = &self.compiler else {
+            return Ok(None);
+        };
+        while let Some(event) = compiler.poll() {
+            match event {
+                Event::Files(files) => {
+                    // Preserve the dependency pins produced by a successful
+                    // compile without touching the debugger's remote sources.
+                    self.locks.extend(files.into_iter().filter(|(path, _)| {
+                        (path == "ember.lock" || path.ends_with("/ember.lock"))
+                            && super::project::valid(path)
+                    }));
+                }
+                Event::Built(out) => {
+                    ensure!(out.entry == self.entry, "Firmware entry changed");
+                    program(&out)?;
+                    return Ok(Some(out));
+                }
+                Event::Error(message) => bail!("{message}"),
+                _ => bail!("Unexpected firmware compiler response"),
+            }
+        }
+        Ok(None)
+    }
+
+    fn stage(
+        &mut self,
+        out: &Output,
+        ide: &mut Ide,
+        root: &Path,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<()> {
+        ensure!(
+            self.current(ide, root) && out.entry == self.entry,
+            "Firmware inputs changed. Build again."
+        );
+        let image = program(out)?;
+        if !self.locks.is_empty() {
+            self.files.extend(self.locks.clone());
+            ide.receive(Event::Files(std::mem::take(&mut self.locks)), w, cx);
+            ensure!(
+                self.current(ide, root),
+                "Dependency pins changed. Build again."
+            );
+        }
+        publish(root, &self.entry, image)?;
+        self.compiler = None;
+        Ok(())
+    }
+}
 
 impl Ide {
+    pub(super) fn build_and_flash(&mut self, w: &mut Window, cx: &mut Cx) -> Result<()> {
+        ensure!(self.flash.is_none(), "Build & Flash is already in progress");
+        ensure!(!self.project.guest, "Fork the shared workspace first");
+        let from_rtl = self.rtl_active;
+        let rtl = self.enter_rtl(w, cx)?;
+        self.rtl_message = None;
+        let root = rtl.read(cx).root().to_owned();
+        let same_project = self.project.root.as_deref() == Some(&root);
+        let entry = self.build_target().to_owned();
+        ensure!(
+            same_project || from_rtl || entry.is_empty(),
+            "The active RTL design is in a different folder. Open the software and RTL in one local folder to embed firmware."
+        );
+        // A standalone RTL example must never inherit an unrelated project's
+        // binary. Firmware-enabled designs always receive a fresh compile.
+        if !same_project || entry.is_empty() {
+            return rtl.update(cx, |s, c| s.start_rtl_flash(w, c));
+        }
+        rtl.update(cx, |s, c| s.preflight_flash(w, c))?;
+        self.flash = Some(Flash::compile(self, &root)?);
+        self.rtl_notice(format!("Building firmware · {entry}"), cx);
+        Ok(())
+    }
+
+    /// A project or editor mutation drops the old compiler receiver immediately.
+    /// Latch owns the last safety check once programming is underway.
+    pub(super) fn cancel_firmware(&mut self, cx: &mut Cx) {
+        let Some(job) = self.flash.take() else { return };
+        if job.compiler.is_none() {
+            if let Some(rtl) = &self.rtl {
+                rtl.update(cx, |s, c| s.cancel_flash(c));
+            }
+        } else if self.rtl_active {
+            self.rtl_notice("Firmware build canceled. The workspace changed.", cx);
+        } else {
+            self.log("Firmware build canceled. The workspace changed.");
+        }
+        cx.notify();
+    }
+
+    pub(super) fn poll_flash(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(mut job) = self.flash.take() else {
+            return;
+        };
+        let Some(rtl) = self.rtl.clone() else { return };
+        if job.compiler.is_none() && !rtl.read(cx).flash_active() {
+            cx.notify();
+            return;
+        }
+        let root = rtl.read(cx).root().to_owned();
+        if !job.current(self, &root) {
+            self.flash = Some(job);
+            self.cancel_firmware(cx);
+            return;
+        }
+        let ready = job.result().and_then(|out| {
+            let Some(out) = out else { return Ok(()) };
+            let active = self.enter_rtl(w, cx)?;
+            ensure!(
+                active == rtl && active.read(cx).root() == root,
+                "Active RTL project changed"
+            );
+            rtl.update(cx, |s, c| s.preflight_flash(w, c))?;
+            job.stage(&out, self, &root, w, cx)?;
+            self.rtl_message = None;
+            rtl.update(cx, |s, c| s.start_flash(w, c))
+        });
+        match ready {
+            Ok(()) => self.flash = Some(job),
+            Err(error) => {
+                let msg = format!("Build & Flash · {error}");
+                if self.rtl_active {
+                    self.rtl_notice(msg, cx);
+                } else {
+                    self.error(msg);
+                }
+                cx.notify();
+            }
+        }
+    }
+
     fn firmware_program(&self) -> Result<&ember_asm::Program> {
         ensure!(
             self.work == Work::Idle && self.pending.is_none(),
@@ -20,15 +233,7 @@ impl Ide {
             .ok_or_else(|| {
                 anyhow::anyhow!("Build the current Ember or ASM entry before exporting firmware")
             })?;
-        ensure!(
-            out.diagnostics.is_empty() && out.build.error.is_none(),
-            "Fix build errors before exporting firmware"
-        );
-        out.build
-            .program
-            .as_ref()
-            .filter(|p| !p.words.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Build an executable entry with a nonempty image"))
+        program(out)
     }
 
     pub(crate) fn current_binary(&self) -> Result<Vec<u8>> {
@@ -42,14 +247,7 @@ impl Ide {
         })?;
         let program = self.firmware_program()?;
         let entry = self.build_target();
-        rom::publish(
-            root,
-            entry,
-            &program.words,
-            program.memory_bytes,
-            program.stack_bytes,
-            program.stack_enabled,
-        )?;
+        publish(root, entry, program)?;
         self.log(format!(
             "Exported {entry} · {} words · .ember-firmware/firmware.bin and firmware.hex\nUse $readmemh(\"firmware.hex\", mem) in the RTL, then rebuild before packing.",
             program.words.len()
@@ -115,4 +313,125 @@ fn exports_only_the_latest_successful_software_build(cx: &mut gpui::TestAppConte
     let asm = build("main.asm");
     assert_eq!(&asm[..8], &[1, 2, 3, 4, 0, 0, 0, 0]);
     assert_ne!(asm, build("main.mbr"));
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+fn wait_for_firmware(job: &mut Flash) -> Result<Arc<Output>> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(out) = job.result()? {
+            return Ok(out);
+        }
+        assert!(Instant::now() < deadline, "Firmware compiler timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn build_and_flash_compiles_unsaved_buffers_without_replacing_cpu(cx: &mut gpui::TestAppContext) {
+    use super::{Project, Step};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    fs::write(root.join("main.asm"), "mov a, 42\nhalt").unwrap();
+    fs::write(root.join("main.mbr"), "fn main() {}").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        Ide::with_project(Project::open(&root).unwrap(), "Ready".into(), w, cx)
+    });
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.open("main.asm", None, w, cx);
+            s.build(Some(Step::Pause), cx);
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.poll(w, cx);
+            s.frame.is_some()
+        })
+    }) {
+        assert!(Instant::now() < deadline, "CPU did not pause");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            let old_image = s.output.clone().unwrap();
+            let pc = s.frame.as_ref().unwrap().pc;
+            s.put(
+                "main.asm".into(),
+                "@asm:byte 1,2,3,4\n#8\nhalt".into(),
+                w,
+                cx,
+            );
+            s.modified(w, cx);
+
+            let mut job = Flash::compile(s, &root).unwrap();
+            let out = wait_for_firmware(&mut job).unwrap();
+            job.stage(&out, s, &root, w, cx).unwrap();
+            let image = root.join(".ember-firmware/firmware.bin");
+            let asm = fs::read(&image).unwrap();
+            assert_eq!(&asm[..8], &[1, 2, 3, 4, 0, 0, 0, 0]);
+            assert_eq!(
+                fs::read_to_string(root.join("main.asm")).unwrap(),
+                "mov a, 42\nhalt"
+            );
+
+            s.open("main.mbr", None, w, cx);
+            assert!(!job.current(s, &root));
+            let mut job = Flash::compile(s, &root).unwrap();
+            let out = wait_for_firmware(&mut job).unwrap();
+            job.stage(&out, s, &root, w, cx).unwrap();
+            assert_ne!(asm, fs::read(image).unwrap());
+            assert!(Arc::ptr_eq(&old_image, s.output.as_ref().unwrap()));
+            assert_eq!(s.frame.as_ref().unwrap().pc, pc);
+            assert!(s.debugging() && s.changed);
+        })
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn failed_or_obsolete_firmware_cannot_replace_a_good_image(cx: &mut gpui::TestAppContext) {
+    use super::Project;
+    use std::fs;
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    fs::write(root.join("main.asm"), "halt").unwrap();
+    rom::publish(&root, "main.asm", &[123], 4096, 0, false).unwrap();
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        Ide::with_project(Project::open(&root).unwrap(), "Ready".into(), w, cx)
+    });
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            let other = tempfile::tempdir().unwrap();
+            assert!(Flash::compile(s, other.path()).is_err());
+            s.folders.conflicts.push("main.asm".into());
+            assert!(Flash::compile(s, &root).is_err());
+            s.folders.conflicts.clear();
+            let mut old = Flash::compile(s, &root).unwrap();
+            let out = wait_for_firmware(&mut old).unwrap();
+            assert!(old.stage(&out, s, other.path(), w, cx).is_err());
+            s.flash = Some(Flash::compile(s, &root).unwrap());
+            s.put("main.asm".into(), "bad instruction".into(), w, cx);
+            s.modified(w, cx);
+            assert!(s.flash.is_none());
+            assert!(old.stage(&out, s, &root, w, cx).is_err());
+            let mut failed = Flash::compile(s, &root).unwrap();
+            let error = wait_for_firmware(&mut failed).err().unwrap().to_string();
+            assert!(error.contains("main.asm:1:"), "{error}");
+            assert_eq!(
+                fs::read(root.join(".ember-firmware/firmware.bin")).unwrap(),
+                123u32.to_le_bytes()
+            );
+        })
+    });
 }

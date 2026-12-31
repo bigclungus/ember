@@ -92,7 +92,11 @@ impl Ide {
             let confirmed = answer.await == Ok(1);
             let start = this.update(cx, |s, cx| {
                 let ready = confirmed
-                    && match s.update_resume().and_then(|_| s.save_all()) {
+                    && match s
+                        .switchable_rtl(cx)
+                        .and_then(|_| s.update_resume())
+                        .and_then(|_| s.save_all())
+                    {
                         Ok(()) => true,
                         Err(e) => {
                             s.error(e);
@@ -121,7 +125,7 @@ impl Ide {
                 // checking again, without silently saving any new local edits.
                 let result = pending.and_then(|p| {
                     let resume = s.update_resume()?;
-                    s.switchable()?;
+                    s.switchable(cx)?;
                     p.commit(&resume)
                 });
                 match result {

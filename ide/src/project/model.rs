@@ -151,6 +151,10 @@ pub struct Project {
     pub guest: bool,
     #[serde(skip)]
     pub(crate) disk: Files,
+    /// Paths only. The RTL editor owns the actual HDL buffers and saves.
+    #[cfg(not(target_family = "wasm"))]
+    #[serde(skip)]
+    pub(crate) rtl_files: BTreeSet<String>,
 }
 impl Project {
     // Check the entire namespace independently of archive order. A folder

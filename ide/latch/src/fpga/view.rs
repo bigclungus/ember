@@ -112,9 +112,9 @@ impl Latch {
                         .h(px(26.))
                         .px(px(10.))
                         .text_size(px(12.))
-                        .bg(rgb(0x335de7))
-                        .text_color(white())
-                        .child(glyph("hammer", 14., white()))
+                        .bg(t.select)
+                        .text_color(t.ink)
+                        .child(glyph("hammer", 14., t.active))
                         .child(if p.queued {
                             "Queued"
                         } else if route {
@@ -280,7 +280,7 @@ impl Latch {
                     .py(px(7.))
                     .px(px(14.))
                     .text_size(px(11.5))
-                    .font_family("Menlo");
+                    .font_family(MONO);
                 for line in log
                     .lines()
                     .rev()
@@ -390,7 +390,7 @@ impl Latch {
             )
         }
         tools=tools.child(rule(t)).child(heading("WORKFLOW",t))
-            .child(div().flex_none().text_color(t.sub).child("Place & route uses the selected device, CST and target clock. Packing is a separate export. Latch never programs the board."))
+            .child(div().flex_none().text_color(t.sub).child("Place & route uses the selected device, CST and target clock. Packing is a separate export. Use Pack → Lab for manual programming, or Build & Flash to include the current firmware."))
             .child(div().flex_none().text_color(t.sub).child("Only build trusted projects."));
         row()
             .flex_1()

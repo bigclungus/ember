@@ -264,7 +264,19 @@ impl Latch {
         .detach();
     }
     pub(crate) fn pack_to(&mut self, dest: Option<PathBuf>, w: &mut Window, c: &mut Context<Self>) {
+        if self.fpga.flight.is_some() {
+            return;
+        }
+        self.pack_result(dest, w, c);
+    }
+    pub(super) fn pack_result(
+        &mut self,
+        dest: Option<PathBuf>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         if !self.fpga.ready() || !self.firmware_current() {
+            self.cancel_flash(c);
             self.fpga.error = Some(
                 "Build and route the current design with valid pins and passing timing first."
                     .into(),
@@ -274,14 +286,22 @@ impl Latch {
         let run = self.fpga.last.as_ref().unwrap();
         let version = run.version;
         let build = run.build.clone();
+        // Only a freshly routed, approved transaction may continue to SRAM.
+        // If cancelled during packing, discard its bytes entirely.
+        let plan = self.fpga.flight.clone();
+        let automatic = plan.is_some();
         let token = Arc::new(AtomicU8::new(2));
         self.fpga.running = Some(token.clone());
         c.spawn_in(w, async move |view, c| {
             let (packed, log) = c
                 .background_executor()
                 .spawn(async move {
-                    let bytes = hardware::pack(&build)
-                        .and_then(|path| fs::read(path).map_err(|e| e.to_string()));
+                    let bytes = hardware::pack(&build).and_then(|path| {
+                        if let Some(plan) = plan {
+                            plan.verify_files().map_err(|e| format!("{e:#}"))?;
+                        }
+                        fs::read(path).map_err(|e| e.to_string())
+                    });
                     (bytes, hardware::read_log(&build.path("pack.log")))
                 })
                 .await;
@@ -324,11 +344,17 @@ impl Latch {
                             ));
                             p.page = Page::Files;
                         }
-                        Err(_) => p.page = Page::Issues,
+                        Err(e) => {
+                            p.error = Some(e);
+                            p.page = Page::Issues;
+                        }
                     }
                 }
                 if std::mem::take(&mut p.queued) {
+                    s.cancel_flash(c);
                     s.build_hardware(false, w, c)
+                } else if automatic {
+                    s.pack_for_flash_finished(offer, w, c);
                 } else if let Some(bytes) = offer {
                     let label = format!("{} · {}", p.config.top, p.config.board.device);
                     s.offer_bitstream(bytes, label, c);

@@ -1,5 +1,5 @@
 use super::*;
-use gpui_component::{TitleBar, input::Input, tooltip::Tooltip};
+use gpui_component::{input::Input, tooltip::Tooltip};
 
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -37,10 +37,11 @@ pub(super) fn btn(id: impl Into<ElementId>, op: Op, c: &Context<Latch>) -> State
     row()
         .id(id)
         .flex_none()
-        .h(px(28.))
+        .h(px(26.))
+        .whitespace_nowrap()
         .px(px(6.))
         .gap(px(6.))
-        .rounded(px(5.))
+        .rounded(px(4.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(0.74))
@@ -62,23 +63,23 @@ pub(super) fn icon(
 ) -> Stateful<Div> {
     btn(id, op, c)
         .justify_center()
-        .size(px(29.))
+        .size(px(26.))
         .child(glyph(path, 16., theme(c).sub))
         .tooltip(move |w, c| Tooltip::new(title).build(w, c))
 }
 pub(super) fn heading(text: &'static str, t: Palette) -> Div {
     row()
         .flex_none()
-        .h(px(36.))
-        .px(px(13.))
-        .text_size(px(10.8))
+        .h(px(30.))
+        .px(px(10.))
+        .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.sub)
         .child(text)
 }
 pub(super) fn mono(text: impl Into<SharedString>) -> Div {
     div()
-        .font_family("Menlo")
+        .font_family(MONO)
         .text_size(px(12.))
         .truncate()
         .child(text.into())
@@ -142,10 +143,11 @@ fn disclosure(
 }
 impl Latch {
     fn panel_sizes(&self, width: f32) -> (f32, f32) {
-        let show_right = self.right && !self.zoomed;
+        let show_right =
+            self.right && !self.zoomed && width >= 575. && (!self.explorer || width >= 735.);
         let room = width - 345.;
         let max_left = if show_right { room - 230. } else { room };
-        let left = if self.explorer && !self.zoomed {
+        let left = if self.explorer && !self.zoomed && width >= 505. {
             self.left_width.clamp(160., max_left.clamp(160., 500.))
         } else {
             0.
@@ -158,196 +160,93 @@ impl Latch {
         };
         (left, right)
     }
-    fn title(&self, w: &Window, c: &Context<Self>) -> impl IntoElement + use<> {
+    fn simulation_bar(&self, width: f32, c: &Context<Self>) -> Div {
         let t = theme(c);
-        let tight = w.viewport_size().width < px(1160.);
-        let status = if self.busy {
-            "Building…"
-        } else if self.failed {
-            "Error"
-        } else if self.stale {
-            "Build required"
-        } else if self.playing {
-            "Running"
-        } else if self.paused_at.is_some() {
-            "Breakpoint"
-        } else if self.now >= self.trace.duration_ns {
-            "Finished"
-        } else {
-            "Paused"
-        };
-        let state = if self.failed {
-            t.red
-        } else if self.busy || self.stale {
-            t.faint
-        } else if self.playing {
-            t.green
-        } else {
-            rgb(0xed982f).into()
-        };
-        let styles = ["System", "Light", "Dark"];
-        let appearance = format!("{} appearance · Click to cycle", styles[self.appearance]);
         let target = if self.top.is_empty() {
             "Select top".to_owned()
         } else {
             self.top.clone()
         };
-        let run = if self.playing { "Pause" } else { "Run" };
-        TitleBar::new()
-            .h(px(50.))
-            .pl(px(if w.is_fullscreen() || !cfg!(target_os = "macos") {
-                4.
-            } else {
-                85.
-            }))
-            .pr(px(10.))
-            .bg(t.dim)
-            .border_color(t.rule)
+        let scope = self.docs.get(self.active).and_then(|doc| {
+            let line = doc.editor.read(c).position(c).0;
+            doc.lines
+                .iter()
+                .rev()
+                .find(|(_, n)| *n <= line)
+                .or(doc.lines.first())
+                .map(|(name, _)| name.clone())
+        });
+        row()
+            .flex_none()
+            .h(px(31.))
+            .px_2()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(t.sub)
             .child(
-                row()
+                btn("target", Op::Modal(Popup::Targets), c)
+                    .h(px(24.))
                     .gap(px(7.))
+                    .child(glyph("target", 14., t.green))
+                    .when(width >= 380., |b| b.child("Sim top"))
                     .child(
-                        row()
-                            .size(px(25.))
-                            .justify_center()
-                            .bg(rgb(0x365fe9))
-                            .rounded(px(7.))
-                            .child(glyph("latch", 22., white())),
+                        div()
+                            .truncate()
+                            .max_w(px((width - 232.).clamp(72., 215.)))
+                            .text_color(t.ink)
+                            .child(target),
                     )
-                    .when(!tight, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(17.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("Ember RTL"),
-                        )
-                    })
-                    .child(bar(t))
-                    .child(icon(
-                        "explorer",
-                        "@panel-left",
-                        "Toggle explorer   ⌘1",
-                        Op::Nav,
-                        c,
-                    ))
-                    .child(
-                        btn("project", Op::Modal(Popup::Project), c)
-                            .pl(px(0.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(
-                                div()
-                                    .max_w(px(if tight { 90. } else { 153. }))
-                                    .truncate()
-                                    .child(label(&self.source)),
-                            )
-                            .child(glyph("@chevron-down", 13., t.sub)),
-                    ),
+                    .child(glyph("@chevron-down", 12., t.sub))
+                    .tooltip(|w, c| {
+                        Tooltip::new("Choose the Verilator simulation top").build(w, c)
+                    }),
             )
+            .when_some(
+                scope.filter(|s| width >= 550. && *s != self.top),
+                |b, name| {
+                    b.child(bar(t))
+                        .child(glyph("box", 14., t.violet))
+                        .child(div().min_w_0().truncate().child(name))
+                },
+            )
+            .child(space())
+            .child(icon(
+                "restart",
+                "reset",
+                "Restart with current inputs",
+                Op::Restart,
+                c,
+            ))
             .child(
-                row()
-                    .gap(px(2.))
-                    .child(icon("build", "hammer", "Save and build   ⌘B", Op::Build, c).mr(px(3.)))
-                    .child(
-                        btn("play", Op::Run, c)
-                            .h(px(30.))
-                            .w(px(81.))
-                            .justify_center()
-                            .rounded(px(7.))
-                            .bg(rgb(0x335de7))
-                            .text_color(white())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(self.busy, |d| d.opacity(0.55))
-                            .child(glyph(
-                                if self.playing { "pause" } else { "play" },
-                                15.,
-                                white(),
-                            ))
-                            .child(run)
-                            .mr(px(5.))
-                            .tooltip(|w, c| Tooltip::new("Run / pause   ⌘R").build(w, c)),
-                    )
-                    .child(icon("back", "prev", "Previous edge   ⇧F10", Op::Back, c))
-                    .child(icon("step", "next", "Step one edge   F10", Op::Step, c))
-                    .child(icon(
-                        "restart",
-                        "reset",
-                        "Restart with current inputs   ⇧⌘R",
-                        Op::Restart,
-                        c,
+                btn("loop", Op::Loop, c)
+                    .size(px(26.))
+                    .justify_center()
+                    .when(self.looped, |d| d.bg(t.select))
+                    .child(glyph(
+                        "loop",
+                        16.,
+                        if self.looped { t.green } else { t.sub },
                     ))
-                    .child(
-                        btn("loop", Op::Loop, c)
-                            .size(px(29.))
-                            .justify_center()
-                            .when(self.looped, |d| d.bg(t.select))
-                            .child(glyph(
-                                "loop",
-                                17.,
-                                if self.looped { t.accent } else { t.sub },
-                            ))
-                            .tooltip(|w, c| {
-                                Tooltip::new("Loop playback · Hold inputs on restart   ⌥⌘R")
-                                    .build(w, c)
-                            }),
-                    )
-                    .child(bar(t))
-                    .child(
-                        btn("time", Op::Modal(Popup::Time), c)
-                            .gap(px(8.))
-                            .w(px(152.))
-                            .text_color(t.sub)
-                            .child(dot(state, 7.))
-                            .child(status)
-                            .when(!self.busy && !self.stale, |d| {
-                                d.child(mono(format!("{} ns", self.now)).text_color(t.ink))
-                            }),
-                    ),
+                    .tooltip(|w, c| {
+                        Tooltip::new("Loop playback and hold inputs on restart").build(w, c)
+                    }),
             )
-            .child(
-                row()
-                    .gap(px(5.))
-                    .child(
-                        btn("target", Op::Modal(Popup::Targets), c)
-                            .bg(t.bg)
-                            .border_1()
-                            .border_color(t.rule)
-                            .text_color(t.sub)
-                            .child(glyph("chip", 15., t.sub))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .max_w(px(if tight { 80. } else { 150. }))
-                                    .child(target),
-                            )
-                            .child(glyph("@chevron-down", 12., t.sub))
-                            .tooltip(|w, c| Tooltip::new("Simulation top module").build(w, c)),
-                    )
-                    .child(
-                        btn("commands", Op::Modal(Popup::Commands), c)
-                            .text_color(t.sub)
-                            .child(glyph("@square-terminal", 16., t.sub))
-                            .when(!tight, |d| d.child("⌘ K"))
-                            .tooltip(|w, c| Tooltip::new("Command palette   ⌘K").build(w, c)),
-                    )
-                    .when(!tight, |d| {
-                        d.child(
-                            btn("theme", Op::Appearance, c)
-                                .child(glyph(
-                                    if c.theme().is_dark() { "@moon" } else { "@sun" },
-                                    16.,
-                                    t.sub,
-                                ))
-                                .tooltip(move |w, c| Tooltip::new(appearance.clone()).build(w, c)),
-                        )
-                    })
-                    .child(icon(
-                        "right",
-                        "@panel-right",
-                        "Toggle inspector   ⌘2",
-                        Op::Right,
-                        c,
-                    )),
-            )
+            .child(bar(t))
+            .child(icon(
+                "maximize",
+                if self.zoomed {
+                    "@minimize"
+                } else {
+                    "@maximize"
+                },
+                if self.zoomed {
+                    "Restore panels"
+                } else {
+                    "Focus editor"
+                },
+                Op::Focus,
+                c,
+            ))
     }
 
     fn explorer(&self, width: f32, c: &Context<Self>) -> Div {
@@ -598,17 +497,30 @@ impl Latch {
             .border_r_1()
             .border_color(t.rule)
             .child(
-                heading("EXPLORER", t)
-                    .pr(px(6.))
+                heading("RTL DESIGN", t)
+                    .h(px(36.))
+                    .pr(px(4.))
+                    .border_b_1()
+                    .border_color(t.rule)
                     .child(space())
-                    .child(icon("new", "@plus", "New file   ⌘N", Op::NewFile, c))
+                    .child(icon("new", "@plus", "New Verilog file", Op::NewFile, c))
                     .child(icon(
                         "open",
                         "@folder-open",
-                        "Open file or folder   ⌘O",
+                        "Open RTL file or folder",
                         Op::Open,
                         c,
                     )),
+            )
+            .child(
+                btn("project-name", Op::Modal(Popup::Project), c)
+                    .mx(px(5.))
+                    .my(px(3.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().truncate().child(label(&self.source)))
+                    .child(space())
+                    .child(glyph("@chevron-down", 13., t.sub)),
             )
             .child(tree)
             .child(rule(t))
@@ -619,130 +531,42 @@ impl Latch {
             )
             .child(points)
     }
-    fn center(&self, c: &Context<Self>) -> Div {
+    fn center(&self, width: f32, c: &Context<Self>) -> Div {
         let t = theme(c);
-        let mut area = col().min_w_0().flex_1().bg(t.bg).overflow_hidden();
-        let Some(doc) = self.docs.get(self.active) else {
-            return area
-                .items_center()
+        let area = col().min_w_0().flex_1().bg(t.bg).overflow_hidden();
+        if let Some(doc) = self.docs.get(self.active) {
+            area.child(self.simulation_bar(width, c)).child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(doc.editor.clone()),
+            )
+        } else {
+            area.items_center()
                 .justify_center()
-                .gap(px(12.))
-                .child("No source files open")
+                .gap(px(10.))
+                .child(div().text_color(t.sub).child("No RTL source open"))
                 .child(
                     btn("first", Op::NewFile, c)
                         .bg(t.select)
-                        .text_color(t.accent)
+                        .text_color(t.ink)
                         .child("New Verilog file…"),
-                );
-        };
-        let mut tabs = row()
-            .id("tabs")
-            .track_scroll(&self.tab_scroll)
-            .flex_1()
-            .h_full()
-            .overflow_x_scroll();
-        for &i in &self.tabs {
-            let d = &self.docs[i];
-            tabs = tabs.child(
-                btn(("tab", i), Op::Tab(i), c)
-                    .h_full()
-                    .px(px(13.))
-                    .rounded_none()
-                    .border_r_1()
-                    .border_color(t.rule)
-                    .text_color(t.sub)
-                    .when(i == self.active, |b| {
-                        b.bg(t.bg)
-                            .border_t_2()
-                            .border_color(t.accent)
-                            .border_r_0()
-                            .text_color(t.ink)
-                    })
-                    .child(file_icon(&d.path, t))
-                    .child(label(&d.path))
-                    .when(d.dirty, |b| b.child(dot(t.accent, 6.)))
-                    .when(self.tabs.len() > 1 && i == self.active, |b| {
-                        b.child(
-                            btn("tab-close", Op::CloseTab, c)
-                                .size(px(17.))
-                                .px_0()
-                                .justify_center()
-                                .child(glyph("@close", 13., t.faint)),
-                        )
-                    }),
-            );
+                )
+                .child(
+                    btn("project-open", Op::Modal(Popup::Project), c)
+                        .text_color(t.accent)
+                        .child("Open design or example…"),
+                )
         }
-        let a = doc
-            .path
-            .parent()
-            .and_then(|p| p.strip_prefix(&self.root).ok())
-            .map(|p| p.display().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| label(&self.root));
-        area = area
-            .child(
-                row()
-                    .h(px(39.))
-                    .flex_none()
-                    .bg(t.dim)
-                    .border_b_1()
-                    .border_color(t.rule)
-                    .child(tabs)
-                    .child(
-                        icon(
-                            "maximize",
-                            if self.zoomed {
-                                "@minimize"
-                            } else {
-                                "@maximize"
-                            },
-                            "Focus editor   ⇧⌘F",
-                            Op::Focus,
-                            c,
-                        )
-                        .mx(px(5.)),
-                    ),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .h(px(30.))
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .border_b_1()
-                    .border_color(t.rule)
-                    .text_size(px(11.5))
-                    .text_color(t.sub)
-                    .child(div().truncate().child(a))
-                    .child(glyph("@chevron-right", 12., t.faint))
-                    .child(div().truncate().child(label(&doc.path)))
-                    .when_some(
-                        doc.lines
-                            .iter()
-                            .rev()
-                            .find(|(_, line)| *line <= doc.editor.read(c).position(c).0)
-                            .or(doc.lines.first()),
-                        |b, (m, _)| {
-                            b.child(glyph("@chevron-right", 12., t.faint))
-                                .child(glyph("box", 14., t.violet))
-                                .child(m.clone())
-                        },
-                    ),
-            );
-        area.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(doc.editor.clone()),
-        )
     }
 
     fn sidebar(&self, width: f32, c: &Context<Self>) -> Div {
         let t = theme(c);
         let mut tabs = row()
-            .h(px(39.))
+            .h(px(34.))
+            .text_size(px(12.))
             .flex_none()
             .border_b_1()
             .border_color(t.rule)
@@ -760,9 +584,9 @@ impl Latch {
                     .text_color(t.sub)
                     .font_weight(FontWeight::MEDIUM)
                     .when((i == 1) == self.inspect, |d| {
-                        d.bg(t.bg)
-                            .border_t_2()
-                            .border_color(t.accent)
+                        d.bg(t.panel)
+                            .border_b_2()
+                            .border_color(t.active)
                             .text_color(t.ink)
                     })
                     .child(glyph(ico, 16., t.sub))
@@ -774,6 +598,7 @@ impl Latch {
             .border_l_1()
             .border_color(t.rule)
             .flex_none()
+            .bg(t.panel)
             .child(tabs);
         if self.trace.signals.is_empty() {
             return panel.child(
@@ -793,7 +618,7 @@ impl Latch {
                                 .justify_center()
                                 .bg(t.select)
                                 .text_color(t.accent)
-                                .child("Build simulation   ⌘B"),
+                                .child("Build simulation"),
                         )
                     }),
             );
@@ -984,10 +809,14 @@ impl Latch {
     }
 
     fn dock(&self, height: f32, width: f32, c: &Context<Self>) -> Div {
-        let compact = width < 1130.;
+        let compact = width < 1070.;
+        let narrow = width < 850.;
         let t = theme(c);
         let mut head = row()
-            .h(px(38.))
+            .id("rtl-panel-tabs")
+            .overflow_x_scroll()
+            .h(px(34.))
+            .text_size(px(12.))
             .flex_none()
             .pr(px(9.))
             .bg(t.dim)
@@ -998,17 +827,19 @@ impl Latch {
             ("Console", "terminal", DockTab::Console),
             ("Tests", "test", DockTab::Tests),
             ("Hardware", "chip", DockTab::Hardware),
-            ("Lab", "terminal", DockTab::Lab),
+            ("Lab", "board", DockTab::Lab),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            let sel = self.tab == *tab;
-            let color = if sel { t.accent } else { t.sub };
+            let sel = self.dock && self.tab == tab;
+            let color = if sel { t.ink } else { t.sub };
             head = head.child(
                 btn(
                     ("dock", i),
-                    if i == 4 {
+                    if sel {
+                        Op::Dock
+                    } else if i == 4 {
                         Op::Lab
                     } else if i == 3 {
                         Op::Hw(fpga::Action::Show)
@@ -1020,13 +851,16 @@ impl Latch {
                     c,
                 )
                 .rounded_none()
-                .px(px(if compact { 7. } else { 13. }))
+                .px(px(if compact { 7. } else { 10. }))
                 .h_full()
                 .text_color(color)
                 .font_weight(FontWeight::MEDIUM)
-                .when(!compact || sel, |b| b.child(glyph(ico, 16., color)))
-                .child(*title)
-                .when(sel, |b| b.border_b_2().border_color(t.accent))
+                .when(!compact || narrow || sel, |b| {
+                    b.child(glyph(ico, 15., if sel { t.active } else { color }))
+                })
+                .when(!narrow || sel || !self.dock, |b| b.child(title))
+                .tooltip(move |w, c| Tooltip::new(title).build(w, c))
+                .when(sel, |b| b.border_b_2().border_color(t.active))
                 .when(i == 2, |b| {
                     b.when_some(self.tests.indicator(t), |b, color| b.child(dot(color, 7.)))
                 })
@@ -1035,6 +869,13 @@ impl Latch {
                 })
                 .when(i == 1 && self.failed, |b| b.child(dot(t.red, 7.))),
             );
+        }
+        if !self.dock {
+            return col()
+                .flex_none()
+                .border_t_1()
+                .border_color(t.rule)
+                .child(head);
         }
         head = head.child(space()).when(
             !matches!(self.tab, DockTab::Tests | DockTab::Hardware | DockTab::Lab)
@@ -1081,30 +922,40 @@ impl Latch {
                 .child(bar(t))
                 .child(icon("minus", "zoom-out", "Zoom out", Op::ZoomOut, c))
                 .child(icon("plus", "zoom-in", "Zoom in", Op::ZoomIn, c))
-                .child(icon("fit", "fit", "Fit trace   ⌘0", Op::Fit, c))
+                .child(icon("fit", "fit", "Fit trace", Op::Fit, c))
                 .child(bar(t))
                 .child(icon("export", "download", "Export VCD", Op::Export, c));
         }
-        head = head.child(icon(
-            "collapse",
-            "@chevron-down",
-            "Hide panel   ⌘J",
-            Op::Dock,
-            c,
-        ));
+        head = head.child(icon("collapse", "@chevron-down", "Hide panel", Op::Dock, c));
         let mut body = col()
+            .bg(t.panel)
             .h(px(height))
             .flex_none()
             .relative()
             .border_t_1()
             .border_color(t.rule)
             .child(head);
-        if self.tab == DockTab::Lab {
-            body = body.child(self.lab_view(width, c));
-        } else if self.tab == DockTab::Hardware {
-            body = body.child(self.hardware_body(width, c))
-        } else if self.tab == DockTab::Tests {
-            body = body.child(self.test_body(c));
+        if matches!(self.tab, DockTab::Lab | DockTab::Hardware | DockTab::Tests) {
+            // Keep table columns and serial controls reachable if chat or
+            // the workspace tree occupies part of the window.
+            let available = match self.tab {
+                DockTab::Lab => width.max(785.),
+                DockTab::Hardware => width.max(910.),
+                _ => width.max(680.),
+            };
+            let detail = match self.tab {
+                DockTab::Lab => self.lab_view(available, c),
+                DockTab::Hardware => self.hardware_body(available, c),
+                _ => self.test_body(c),
+            };
+            body = body.child(
+                row()
+                    .id("rtl-panel-content")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .child(col().h_full().flex_none().w(px(available)).child(detail)),
+            )
         } else if self.tab == DockTab::Console {
             let mut log = col()
                 .id("console")
@@ -1112,7 +963,7 @@ impl Latch {
                 .overflow_x_scroll()
                 .flex_1()
                 .p(px(12.))
-                .font_family("Menlo")
+                .font_family(MONO)
                 .text_size(px(12.))
                 .line_height(px(20.));
             for (i, line) in self.log.lines().take(600).enumerate() {
@@ -1162,7 +1013,7 @@ impl Latch {
                             btn("init", Op::Build, c)
                                 .bg(t.select)
                                 .text_color(t.accent)
-                                .child("Build   ⌘B"),
+                                .child("Build"),
                         )
                         .child(btn("import", Op::Import, c).child("Import VCD…"))
                     }),
@@ -1197,7 +1048,7 @@ impl Latch {
                 ),
         )
     }
-    fn footer(&self, c: &Context<Self>) -> Div {
+    fn footer(&self, width: f32, c: &Context<Self>) -> Stateful<Div> {
         let t = theme(c);
         let errors = self.log.matches("%Error").count().max(self.failed as usize);
         let warnings = self.log.matches("%Warning").count();
@@ -1207,15 +1058,32 @@ impl Latch {
             .map(|p| p.display().to_string())
             .unwrap_or("Install Verilator 5".into());
         let status = if self.tool.is_some() { t.green } else { t.red };
+        let (message, color) = if self.busy {
+            ("Building…", t.active)
+        } else if self.failed {
+            ("Build failed", t.red)
+        } else if self.stale {
+            ("Build required", t.sub)
+        } else if self.playing {
+            ("Running", t.green)
+        } else if self.paused_at.is_some() {
+            ("Breakpoint", t.amber)
+        } else if self.now >= self.trace.duration_ns {
+            ("Finished", t.green)
+        } else {
+            ("Paused", t.amber)
+        };
         let mut foot = row()
-            .h(px(28.))
+            .id("rtl-status")
+            .overflow_x_scroll()
+            .h(px(25.))
             .flex_none()
             .px(px(9.))
             .gap(px(7.))
             .border_t_1()
             .border_color(t.rule)
-            .bg(t.dim)
-            .text_size(px(11.5))
+            .bg(t.status)
+            .text_size(px(12.))
             .text_color(t.sub);
         foot = foot
             .child(
@@ -1254,18 +1122,28 @@ impl Latch {
                     ))
                     .child(warnings.to_string()),
             )
-            .when(self.imported, |d| d.child("VCD playback"))
-            .when(self.busy, |d| d.child("Building…"))
-            .when(self.failed, |d| {
-                d.child(
-                    div()
-                        .max_w(px(270.))
-                        .truncate()
-                        .text_color(t.red)
-                        .child(self.last_error.clone().unwrap_or_default()),
-                )
-            })
-            .child(space());
+            .child(bar(t))
+            .child(
+                btn("time", Op::Modal(Popup::Time), c)
+                    .h(px(23.))
+                    .child(dot(color, 6.))
+                    .child(message)
+                    .when(!self.busy && !self.stale, |d| {
+                        d.child(mono(format!("{} ns", self.now)).text_color(t.ink))
+                    })
+                    .tooltip(|w, c| Tooltip::new("Go to simulation time").build(w, c)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(self.imported, |d| d.child("VCD playback"))
+                    .when(self.failed, |d| {
+                        d.text_color(t.red)
+                            .child(self.last_error.clone().unwrap_or_default())
+                    }),
+            );
         if let Some(d) = self.docs.get(self.active) {
             let (l, col) = d.editor.read(c).position(c);
             let lang = match d.path.extension().and_then(|s| s.to_str()) {
@@ -1279,25 +1157,14 @@ impl Latch {
                         .h(px(23.))
                         .child(format!("Ln {l}, Col {col}")),
                 )
-                .child("Spaces: 2")
-                .child(bar(t))
-                .child(lang);
+                .when(width >= 810., |b| b.child(bar(t)).child(lang));
         }
         foot.child(
             btn("cycles", Op::Modal(Popup::Cycles), c)
                 .h(px(23.))
                 .child(glyph("clock", 13., t.sub))
-                .child(format!("{} cycles", self.cycles)),
-        )
-        .child(
-            icon(
-                "dockshow",
-                "@panel-bottom",
-                "Toggle panel   ⌘J",
-                Op::Dock,
-                c,
-            )
-            .size(px(22.)),
+                .child(format!("{} cycles", self.cycles))
+                .tooltip(|w, c| Tooltip::new("Change simulation length").build(w, c)),
         )
     }
     fn popup(&self, kind: &Popup, c: &Context<Self>) -> Div {
@@ -1317,12 +1184,13 @@ impl Latch {
         };
         let choices = self.entries(c);
         let mut popup = col()
-            .w(px(434.))
+            .max_w_full()
+            .w(px(480.))
             .bg(t.bg)
             .border_1()
             .border_color(t.rule)
             .shadow_lg()
-            .rounded(px(12.))
+            .rounded(px(7.))
             .p(px(12.))
             .gap(px(8.))
             .occlude()
@@ -1340,7 +1208,10 @@ impl Latch {
         let mut list = col()
             .id("choices")
             .track_scroll(&self.choice_scroll)
-            .max_h(px(299.))
+            .max_h(px(self
+                .viewport
+                .map(|b| (f32::from(b.size.height) - 154.).clamp(100., 299.))
+                .unwrap_or(299.)))
             .overflow_y_scroll();
         if choices.is_empty()
             && (matches!(kind,Popup::Hardware(pick) if !pick.freeform())
@@ -1387,8 +1258,8 @@ impl Latch {
             .inset_0()
             .items_start()
             .justify_center()
-            .pt(px(66.))
-            .bg(rgba(0x0a143735))
+            .pt(px(16.))
+            .bg(rgba(0x05080d7a))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1401,13 +1272,16 @@ impl Latch {
 impl Render for Latch {
     fn render(&mut self, w: &mut Window, c: &mut Context<Self>) -> impl IntoElement {
         let t = theme(c);
-        let max = f32::from(w.viewport_size().height) - 300.;
+        let viewport = self
+            .viewport
+            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+        let max = f32::from(viewport.size.height) - 148.;
         let h = if matches!(self.tab, DockTab::Hardware | DockTab::Lab) {
             self.fpga.height.clamp(185., max.max(185.))
         } else {
             self.dock_height.clamp(110., max.max(110.))
         };
-        let width = f32::from(w.viewport_size().width);
+        let width = f32::from(viewport.size.width);
         let (left, right) = self.panel_sizes(width);
         let mut work = div()
             .relative()
@@ -1419,7 +1293,7 @@ impl Render for Latch {
         if left > 0. {
             work = work.child(self.explorer(left, c))
         }
-        work = work.child(self.center(c));
+        work = work.child(self.center(width - left - right, c));
         if right > 0. {
             work = work.child(self.sidebar(right, c))
         }
@@ -1432,20 +1306,41 @@ impl Render for Latch {
             }
             work = work.child(self.vertical_divider(id, divider, x, c));
         }
+        let measured = self.viewport;
+        let view = c.weak_entity();
         let mut shell = col()
             .relative()
             .size_full()
             .bg(t.bg)
             .text_color(t.ink)
-            .font_family(".SystemUIFont")
             .text_size(px(13.))
             .line_height(px(18.))
-            .child(self.title(w, c))
+            // The activity rail, tabs, explorer and chat are owned by the
+            // host. Measure the embedded viewport, including its origin.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, _, cx| {
+                        if measured != Some(bounds) {
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |s, c| {
+                                    if s.viewport != Some(bounds) {
+                                        s.viewport = Some(bounds);
+                                        c.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(work);
-        if self.dock && !self.zoomed {
+        if !self.zoomed {
             shell = shell.child(self.dock(h, width, c))
         }
-        shell = shell.child(self.footer(c));
+        shell = shell.child(self.footer(width, c));
         if let Some(kind) = self.modal.as_ref() {
             shell = shell.child(self.popup(kind, c))
         }
@@ -1456,9 +1351,12 @@ impl Render for Latch {
                         s.resizing = None;
                         return;
                     }
-                    let width = f32::from(w.viewport_size().width);
+                    let viewport = s
+                        .viewport
+                        .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+                    let width = f32::from(viewport.size.width);
                     let (left, right) = s.panel_sizes(width);
-                    let x = f32::from(e.position.x);
+                    let x = f32::from(e.position.x - viewport.left());
                     match divider {
                         Divider::Left => {
                             s.left_width = x.clamp(160., (width - right - 345.).clamp(160., 500.))
@@ -1468,10 +1366,11 @@ impl Render for Latch {
                                 (width - x).clamp(230., (width - left - 345.).clamp(230., 540.))
                         }
                         Divider::Board => {
-                            s.fpga.board_fraction = fpga::board_split(width, x) / width;
+                            let board_width = width.max(910.);
+                            s.fpga.board_fraction = fpga::board_split(board_width, x) / board_width;
                         }
                         Divider::Bottom => {
-                            let height = f32::from(w.viewport_size().height - e.position.y) - 28.;
+                            let height = f32::from(viewport.bottom() - e.position.y) - 25.;
                             if matches!(s.tab, DockTab::Hardware | DockTab::Lab) {
                                 s.fpga.height = height;
                             } else {

@@ -1,11 +1,12 @@
 //! Real hardware sessions have no access to either simulator. A route must
 //! reach the packing gate before the IDE can arm either programming action.
 use super::*;
-use client::{Client, Command, DEFAULT_URL, FS_LIMIT, State, UART_LIMIT};
+use client::{Client, Command, FS_LIMIT, State, UART_LIMIT};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 mod client;
+mod login;
 mod view;
 
 struct Payload {
@@ -84,9 +85,30 @@ impl Terminal {
     }
 }
 
+// An approval is bound to the exact authenticated client and reservation.
+// A matching display name, server URL, or new lease cannot stand in for it.
+pub(super) struct Reservation {
+    client: Arc<Client>,
+    lease: String,
+}
+
+impl Reservation {
+    pub fn endpoint(&self) -> &str {
+        self.client.label()
+    }
+
+    pub fn verify(&self, lab: &Lab) -> anyhow::Result<()> {
+        let now = lab.reservation()?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&self.client, &now.client) && self.lease == now.lease,
+            "Board reservation changed. Run Build & Flash again."
+        );
+        Ok(())
+    }
+}
+
 pub(super) struct Lab {
-    url: Entity<InputState>,
-    token: Entity<InputState>,
+    signing_in: bool,
     line: Entity<InputState>,
     client: Option<Arc<Client>>,
     state: Option<State>,
@@ -94,6 +116,7 @@ pub(super) struct Lab {
     error: Option<String>,
     message: String,
     pending: bool,
+    pub(super) programming: bool,
     confirmation: Option<Command>,
     version: u64,
     terminal: Terminal,
@@ -112,12 +135,6 @@ pub(super) struct Lab {
 
 impl Lab {
     pub fn new(w: &mut Window, c: &mut Context<Latch>) -> Self {
-        let url = c.new(|c| InputState::new(w, c).placeholder(DEFAULT_URL));
-        let token = c.new(|c| {
-            InputState::new(w, c)
-                .masked(true)
-                .placeholder("Personal board token")
-        });
         let line = c.new(|c| InputState::new(w, c).placeholder("Transmit on UART · Enter sends"));
         c.subscribe_in(&line, w, |s, _, event, w, c| {
             if matches!(event, InputEvent::PressEnter { .. }) && s.tab == DockTab::Lab && s.dock {
@@ -126,8 +143,7 @@ impl Lab {
         })
         .detach();
         Self {
-            url,
-            token,
+            signing_in: false,
             line,
             client: None,
             state: None,
@@ -135,6 +151,7 @@ impl Lab {
             error: None,
             message: String::new(),
             pending: false,
+            programming: false,
             confirmation: None,
             version: 0,
             terminal: Terminal::default(),
@@ -150,6 +167,43 @@ impl Lab {
             preview_error: false,
             next_preview: Instant::now(),
         }
+    }
+
+    pub fn reservation(&self) -> anyhow::Result<Reservation> {
+        use anyhow::{bail, ensure};
+        let Some(client) = &self.client else {
+            bail!("Connect in Lab and take control, then run Build & Flash again.");
+        };
+        ensure!(
+            !self.pending && self.confirmation.is_none(),
+            "Finish the pending Lab command first."
+        );
+        let Some(state) = &self.state else {
+            bail!("Wait for Lab to connect, then run Build & Flash again.");
+        };
+        if state.queued() {
+            bail!("You’re in the queue. Run Build & Flash when you have control.");
+        }
+        ensure!(
+            state.mine,
+            "Take control or join the queue in Lab. Then run Build & Flash again."
+        );
+        ensure!(
+            state.controls(),
+            "Wait for the board to be idle, then run Build & Flash again."
+        );
+        ensure!(
+            state.programmer,
+            "The board programmer is unavailable. Check the Lab host."
+        );
+        Ok(Reservation {
+            client: client.clone(),
+            lease: state.lease.clone().unwrap(),
+        })
+    }
+
+    pub fn flash_notice(&mut self, message: String) {
+        self.alert = Some(message);
     }
 
     pub fn invalidate(&mut self) {
@@ -242,30 +296,92 @@ impl Latch {
         .detach();
     }
 
-    fn connect_lab(
-        &mut self,
-        client: anyhow::Result<Client>,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        match client {
-            Ok(client) => {
-                // Discard the undo history as well as the visible token.
-                self.lab.token = c.new(|c| {
-                    InputState::new(w, c)
-                        .masked(true)
-                        .placeholder("Personal board token")
-                });
-                self.lab
-                    .url
-                    .update(c, |q, c| q.set_value(client.url.clone(), w, c));
-                self.lab.alert = None;
-                self.lab.client = Some(Arc::new(client));
-                self.lab.message.clear();
-                self.start_lab(w, c);
-            }
-            Err(e) => self.lab.alert = Some(e.to_string()),
+    fn sign_in(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.lab.signing_in || self.lab.client.is_some() || self.lab.pending {
+            return;
         }
+        self.lab.version += 1;
+        let version = self.lab.version;
+        self.lab.signing_in = true;
+        self.lab.alert = None;
+        self.lab.message = "Opening sign-in…".into();
+        c.notify();
+        c.spawn_in(w, async move |view, c| {
+            let result: anyhow::Result<Client> = async {
+                let auth = c
+                    .background_executor()
+                    .spawn(async { login::Login::start() })
+                    .await?;
+                let (flow, url) = match auth {
+                    login::Start::Private(client) => return Ok(client),
+                    login::Start::Browser(flow, url) => (Arc::new(flow), url),
+                };
+                let opened = c.update(|_, c| {
+                    view.update(c, |s, c| {
+                        if s.lab.version != version {
+                            return false;
+                        }
+                        s.lab.message =
+                            "Continue in your browser. This panel will connect automatically."
+                                .into();
+                        c.open_url(&url);
+                        c.notify();
+                        true
+                    })
+                });
+                anyhow::ensure!(matches!(opened, Ok(Ok(true))), "Sign-in cancelled");
+                let deadline = Instant::now() + Duration::from_secs(300);
+                loop {
+                    c.background_executor().timer(Duration::from_secs(1)).await;
+                    anyhow::ensure!(Instant::now() < deadline, "Sign-in expired. Try again.");
+                    let active = c.update(|_, c| view.update(c, |s, _| s.lab.version == version));
+                    anyhow::ensure!(matches!(active, Ok(Ok(true))), "Sign-in cancelled");
+                    let poll = flow.clone();
+                    if let Some(client) = c
+                        .background_executor()
+                        .spawn(async move { poll.poll() })
+                        .await?
+                    {
+                        return Ok(client);
+                    }
+                }
+            }
+            .await;
+            // A reply can race Cancel or closing the IDE. Revoke a late session
+            // instead of allowing it to connect a subsequent attempt.
+            let mut result = Some(result);
+            let _ = c.update(|w, c| {
+                view.update(c, |s, c| {
+                    if s.lab.version != version {
+                        return;
+                    }
+                    s.lab.signing_in = false;
+                    s.lab.message.clear();
+                    match result.take().unwrap() {
+                        Ok(client) => {
+                            s.lab.client = Some(Arc::new(client));
+                            s.lab.error = None;
+                            s.start_lab(w, c);
+                        }
+                        Err(err) => s.lab.alert = Some(err.to_string()),
+                    }
+                    c.notify();
+                })
+            });
+            if let Some(Ok(client)) = result {
+                c.background_executor()
+                    .spawn(async move {
+                        let _ = client.logout();
+                    })
+                    .detach();
+            }
+        })
+        .detach();
+    }
+
+    fn expire_lab(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.disconnect_lab(w, c);
+        self.lab.alert = Some(client::Expired.to_string());
         c.notify();
     }
 
@@ -273,7 +389,17 @@ impl Latch {
         if self.lab.pending {
             return;
         }
-        self.lab.client = None;
+        self.cancel_flash(c);
+        self.lab.version += 1;
+        self.lab.signing_in = false;
+        self.lab.message.clear();
+        if let Some(client) = self.lab.client.take() {
+            c.background_executor()
+                .spawn(async move {
+                    let _ = client.logout();
+                })
+                .detach();
+        }
         self.lab.state = None;
         self.lab.alert = None;
         self.lab.error = None;
@@ -286,7 +412,7 @@ impl Latch {
     }
 
     // A single poll at a time. Hidden tabs only poll while waiting for a
-    // reservation. Polling never renews or claims a lease.
+    // reservation or holding one. Polling never renews or claims a lease.
     pub fn start_lab(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.lab.firmware_project != self.source {
             self.lab.firmware = None;
@@ -297,7 +423,9 @@ impl Latch {
         self.lab.version += 1;
         let version = self.lab.version;
         self.lab.confirmation = None;
-        self.lab.state = None;
+        if !self.flash_active() {
+            self.lab.state = None;
+        }
         self.lab.clear_preview(w);
         c.spawn_in(w, async move |view, c| {
             // A user may return to their code while /take is still in
@@ -334,7 +462,11 @@ impl Latch {
                         match reply {
                             Ok((state, bytes)) => {
                                 queue_until = Instant::now()
-                                    + Duration::from_secs(if state.queued() { 30 } else { 0 });
+                                    + Duration::from_secs(if state.queued() || state.mine {
+                                        30
+                                    } else {
+                                        0
+                                    });
                                 changed = lab.state.as_ref() != Some(&state) || !bytes.is_empty();
                                 if lab.state.as_ref().and_then(|s| s.lease.as_ref())
                                     != state.lease.as_ref()
@@ -359,6 +491,14 @@ impl Latch {
                                 if fetch {
                                     s.fetch_preview(w, c);
                                 }
+                            }
+                            Err(e) if e.is::<client::Expired>() => {
+                                // Finish any device operation before relinquishing its session.
+                                if lab.pending {
+                                    return Some(1000);
+                                }
+                                s.expire_lab(w, c);
+                                return None;
                             }
                             Err(e) => {
                                 let message = format!("{e} Reconnecting…");
@@ -420,7 +560,38 @@ impl Latch {
         .detach();
     }
 
+    // Consume the same guarded command as a manual SRAM load, without a
+    // second prompt. The server rechecks this lease before and after upload.
+    pub(super) fn load_approved_sram(
+        &mut self,
+        grant: &Reservation,
+        bytes: Vec<u8>,
+        label: String,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        grant.verify(&self.lab)?;
+        self.offer_bitstream(bytes, label, c);
+        let op = Command::Flash { persistent: false };
+        anyhow::ensure!(
+            self.lab.authorized(op),
+            "Cannot stage this SRAM image. Check Lab and rebuild."
+        );
+        self.lab.confirmation = Some(op);
+        self.run_lab_command(op, w, c);
+        self.lab.confirmation = None;
+        anyhow::ensure!(
+            self.lab.programming,
+            "Could not start programming. Verify the design and lease."
+        );
+        self.perform(Op::Lab, w, c);
+        Ok(())
+    }
+
     fn run_lab_command(&mut self, op: Command, w: &mut Window, c: &mut Context<Self>) {
+        if op == Command::Release {
+            self.cancel_flash(c);
+        }
         // A lease change, new image or source edit cancels confirmation even
         // if an old click event was already enqueued.
         if matches!(op, Command::Flash { .. } | Command::Upload | Command::Reset)
@@ -460,6 +631,7 @@ impl Latch {
         lab.confirmation = None;
         lab.pending = true;
         lab.alert = None;
+        lab.programming = matches!(op, Command::Flash { .. });
         lab.message = match op {
             Command::Flash { .. } => "Programming…",
             Command::Upload => "Transmitting…",
@@ -476,7 +648,12 @@ impl Latch {
                 view.update(c, |s, c| {
                     let lab = &mut s.lab;
                     lab.pending = false;
+                    lab.programming = false;
                     lab.message.clear();
+                    if matches!(&result, Err(e) if e.is::<client::Expired>()) {
+                        s.expire_lab(w, c);
+                        return;
+                    }
                     match result {
                         Ok(message) => {
                             if !matches!(op, Command::Take | Command::Release) {
@@ -516,4 +693,53 @@ mod tests {
         assert_eq!(log.bytes.len(), 65536);
         assert!(log.text.starts_with("[UART history interrupted]"));
     }
+}
+
+#[cfg(all(test, feature = "ui-tests", target_os = "linux"))]
+impl Lab {
+    pub(super) fn reserve_fixture(&mut self, url: &str) {
+        let client = Client::new(url, &"a".repeat(40)).unwrap();
+        client.send(Command::Take, None, &[]).unwrap();
+        self.state = Some(client.poll(0).unwrap().0);
+        self.client = Some(Arc::new(client));
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn approval_requires_identical_client_and_current_lease(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = cx.add_window_view(|w, c| Latch::new(Some(dir.path().to_owned()), w, c));
+    cx.update(|_, c| {
+        view.update(c, |s, _| {
+            let lab = &mut s.lab;
+            let client = || Arc::new(Client::new(client::DEFAULT_URL, &"a".repeat(40)).unwrap());
+            lab.client = Some(client());
+            lab.state = Some(
+                serde_json::from_value(serde_json::json!({
+                    "me":"one", "holder":"one","mine":true,"lease":"first",
+                    "remaining":550,"queue":[],"busy":null,"uart":true,"baud":115200,
+                    "serial":"","cursor":0,"lost":false,"preview":false,
+                    "programmer":true,"persistent":true,"error":null
+                }))
+                .unwrap(),
+            );
+            let grant = lab.reservation().unwrap();
+            assert!(grant.verify(lab).is_ok());
+            lab.state.as_mut().unwrap().busy = Some("sram".into());
+            assert!(grant.verify(lab).is_err());
+            lab.state.as_mut().unwrap().busy = None;
+            lab.state.as_mut().unwrap().lease = Some("second".into());
+            assert!(grant.verify(lab).is_err());
+            let second = lab.reservation().unwrap();
+            lab.client = Some(client());
+            assert!(second.verify(lab).is_err());
+            lab.pending = true;
+            assert!(lab.reservation().is_err());
+            lab.pending = false;
+            lab.state.as_mut().unwrap().mine = false;
+            assert!(lab.reservation().is_err());
+        })
+    });
 }

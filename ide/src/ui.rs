@@ -234,6 +234,11 @@ fn file_mark(p: &str) -> Div {
             .justify_center()
             .flex_none()
             .child(logo(16.));
+    } else if matches!(
+        p.rsplit('.').next(),
+        Some("sv" | "v" | "svh" | "vh" | "hex" | "mem" | "binmem")
+    ) {
+        ("chip", 0x78b7ff)
     } else if asm(p) {
         ("symbol-operator", GREEN)
     } else if p.ends_with(".ts") {
@@ -335,7 +340,7 @@ impl Ide {
             } else {
                 self.preference_key(&key.key, w, cx);
             }
-        } else if self.capturing_keyboard(w) {
+        } else if !self.rtl_active && self.capturing_keyboard(w) {
             self.device_key(key, false, event.is_held, cx);
         } else if self.prompt.is_some() {
             match key.key.as_str() {
@@ -346,6 +351,36 @@ impl Ide {
                 "enter" => self.submit(w, cx),
                 _ => return,
             }
+        } else if self.rtl_active && self.rtl.as_ref().is_some_and(|v| v.read(cx).modal_open()) {
+            return;
+        } else if key.key == "tab" && key.modifiers.control {
+            self.act(
+                if self.rtl_active {
+                    Action::Software
+                } else {
+                    Action::Rtl
+                },
+                w,
+                cx,
+            )
+        } else if self.rtl_active {
+            let a = match key.key.as_str() {
+                "f1" => Action::Ask(Prompt::Commands),
+                "i" if cmd && !shift => Action::Chat,
+                "f" if cmd && shift => Action::Ask(Prompt::Search),
+                "k" if cmd => Action::Ask(Prompt::Commands),
+                "p" if cmd && shift => Action::Ask(Prompt::Commands),
+                "p" if cmd => Action::Ask(Prompt::Open),
+                "q" if cmd => Action::Quit,
+                "," if cmd => Action::Preferences,
+                "o" if cmd => Action::Folder,
+                "s" if cmd && (shift || key.modifiers.alt) => Action::SaveAll,
+                "w" if cmd => Action::Close,
+                "f5" if shift => Action::Stop,
+                "f5" => Action::Run,
+                _ => return,
+            };
+            self.act(a, w, cx)
         } else {
             if cmd
                 && matches!(key.key.as_str(), "z" | "y")
@@ -459,7 +494,7 @@ impl Ide {
                     .size_full(),
             )
     }
-    fn document(&self, w: &Window, cx: &mut Cx) -> Div {
+    fn document_tabs(&self, w: &Window, cx: &mut Cx) -> Div {
         let mut tabs = row()
             .id("tabs")
             .overflow_x_scroll()
@@ -470,9 +505,13 @@ impl Ide {
             .bg(rgb(SIDE))
             .border_b_1()
             .border_color(rgb(EDGE));
+        #[cfg(not(target_family = "wasm"))]
+        let rtl = self.rtl_active;
+        #[cfg(target_family = "wasm")]
+        let rtl = false;
         for p in &self.project.tabs {
             let path = p.clone();
-            let active = p == &self.project.active;
+            let active = !rtl && p == &self.project.active;
             let name = p.rsplit('/').next().unwrap_or(p).to_owned();
             let dirty = self.project.dirty(p);
             let conflict = self.folders.conflicts.contains(p);
@@ -525,28 +564,120 @@ impl Ide {
             .child(close);
             tabs = tabs.child(tab);
         }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(view) = &self.rtl {
+            let items = view.read(cx).tabs().collect::<Vec<_>>();
+            for t in items {
+                let active = rtl && t.active;
+                let index = t.index;
+                let label = t.path.rsplit('/').next().unwrap_or(&t.path).to_owned();
+                let tab = hit(format!("rtl-{index}"), cx, move |s, w, c| {
+                    s.act(Action::RtlOp(ember_latch::Op::Tab(index)), w, c)
+                })
+                .h_full()
+                .relative()
+                .gap(px(8.))
+                .pl(px(13.))
+                .pr(px(8.))
+                .border_r_1()
+                .border_color(rgb(EDGE))
+                .tooltip(tip(t.path.clone()))
+                .text_color(rgb(if active { TEXT } else { MUTED }))
+                .when(active, |b| {
+                    b.bg(rgb(BG)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px(2.))
+                            .bg(rgb(ORANGE)),
+                    )
+                })
+                .when(!active, |b| {
+                    b.hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                })
+                .child(file_mark(&t.path))
+                .child(div().max_w(px(200.)).truncate().child(label))
+                .when(t.dirty, |b| {
+                    b.child(div().size(px(6.)).rounded_full().bg(rgb(ORANGE)))
+                })
+                .child(
+                    hit(format!("rtl-close-{index}"), cx, move |s, w, c| {
+                        s.close_hdl(index, w, c)
+                    })
+                    .size(px(19.))
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(|b| b.bg(rgb(ACTIVE)))
+                    .tooltip(tip("Close tab"))
+                    .child(glyph(
+                        "close",
+                        13.,
+                        if active { TEXT } else { FAINT },
+                    )),
+                );
+                tabs = tabs.child(tab);
+            }
+        }
         let compact = self.center_width(w) < 530.;
         let tabs = row()
             .w_full()
             .h(px(36.))
             .flex_none()
             .bg(rgb(SIDE))
-            .child(tabs)
-            .child(
-                hit("local-history", cx, |s, w, cx| {
-                    s.act(Action::History, w, cx)
-                })
-                .h_full()
-                .px_3()
-                .gap_1()
-                .border_l_1()
-                .border_b_1()
-                .border_color(rgb(EDGE))
-                .hover(|b| b.bg(rgb(HOVER)))
-                .tooltip(tip("Local history"))
-                .child(glyph("history", 17., TEXT))
-                .when(!compact, |b| b.child("History")),
-            );
+            .child(tabs);
+        #[cfg(not(target_family = "wasm"))]
+        if rtl {
+            return tabs
+                .child(shortcut(
+                    "rtl-palette",
+                    "terminal",
+                    "RTL commands",
+                    Action::Ask(Prompt::Commands),
+                    cx,
+                ))
+                .child(shortcut(
+                    "rtl-new",
+                    "new-file",
+                    "New RTL file",
+                    Action::RtlOp(ember_latch::Op::NewFile),
+                    cx,
+                ))
+                .child(shortcut(
+                    "rtl-setup",
+                    "circuit-board",
+                    "Pins, clock and hardware",
+                    Action::RtlOp(ember_latch::Op::Hw(ember_latch::HardwareAction::Show)),
+                    cx,
+                ))
+                .child(shortcut(
+                    "rtl-lab",
+                    "plug",
+                    "Board Lab and live UART",
+                    Action::Lab,
+                    cx,
+                ));
+        }
+        tabs.child(
+            hit("local-history", cx, |s, w, cx| {
+                s.act(Action::History, w, cx)
+            })
+            .h_full()
+            .px_3()
+            .gap_1()
+            .border_l_1()
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .hover(|b| b.bg(rgb(HOVER)))
+            .tooltip(tip("Local history"))
+            .child(glyph("history", 17., TEXT))
+            .when(!compact, |b| b.child("History")),
+        )
+    }
+    fn document(&self, w: &Window, cx: &mut Cx) -> Div {
+        let compact = self.center_width(w) < 530.;
+        let tabs = self.document_tabs(w, cx);
         let bar = row()
             .gap_1()
             .flex_none()
@@ -697,12 +828,17 @@ impl Ide {
                         .when(!key.is_empty(), |b| b.child(keycap(key))),
                 );
             }
-            col()
+            let body = col()
                 .flex_1()
                 .min_h_0()
                 .items_center()
                 .justify_center()
-                .child(start)
+                .child(start);
+            #[cfg(not(target_family = "wasm"))]
+            if self.rtl.is_some() {
+                return col().flex_1().min_h_0().child(tabs).child(body);
+            }
+            body
         }
     }
     #[cfg(not(target_family = "wasm"))]
@@ -1057,7 +1193,7 @@ impl Render for Ide {
             )
             .capture_key_down(cx.listener(Self::key))
             .capture_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
-                if s.capturing_keyboard(w) {
+                if !s.rtl_active && s.capturing_keyboard(w) {
                     s.device_key(&e.keystroke, true, false, cx);
                     cx.stop_propagation();
                     w.prevent_default();
@@ -1070,28 +1206,75 @@ impl Render for Ide {
                     .min_h_0()
                     .overflow_hidden()
                     .when(self.activity_bar, |b| b.child(self.rail(cx)))
-                    .when(self.explorer, |b| {
-                        b.child(self.explorer(cx).w(px(explorer_width)))
+                    .when(
+                        if self.rtl_active {
+                            self.rtl_files_panel
+                        } else {
+                            self.explorer
+                        },
+                        |b| {
+                            b.child(self.explorer(cx).w(px(if self.rtl_active {
+                                self.explorer_width.min(264.)
+                            } else {
+                                explorer_width
+                            })))
                             .child(divider(Divider::Files, cx))
-                    })
-                    .child(
-                        col()
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.document(w, cx))
-                            .child(self.bottom(w, cx)),
+                        },
                     )
+                    .child({
+                        let main = col().h_full().flex_1().min_w_0().overflow_hidden();
+                        if self.rtl_active
+                            && let Some(view) = self.rtl.clone()
+                        {
+                            let status = view
+                                .read(cx)
+                                .flash_status()
+                                .map(str::to_owned)
+                                .or_else(|| self.rtl_message.clone());
+                            main.child(self.document_tabs(w, cx))
+                                .when_some(status, |b, msg| {
+                                    b.child(
+                                        row()
+                                            .h(px(27.))
+                                            .bg(rgb(ACTIVE))
+                                            .px_2()
+                                            .flex_none()
+                                            .child(div().flex_1().truncate().child(msg.clone()))
+                                            .when(view.read(cx).flash_status().is_none(), |b| {
+                                                b.child(tool(
+                                                    "rtl-dismiss",
+                                                    "close",
+                                                    "Dismiss message",
+                                                    cx,
+                                                    |s, _, _| s.rtl_message = None,
+                                                ))
+                                            })
+                                            .id("rtl-notice")
+                                            .tooltip(tip(msg)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .relative()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .child(view),
+                                )
+                        } else {
+                            main.child(self.document(w, cx)).child(self.bottom(w, cx))
+                        }
+                    })
                     .when(self.chat_open, |b| {
                         b.child(divider(Divider::Chat, cx))
                             .child(self.chat_panel(cx).w(px(right_width)).h_full().flex_none())
                     })
-                    .when(self.inspector && !self.chat_open, |b| {
+                    .when(!self.rtl_active && self.inspector && !self.chat_open, |b| {
                         b.child(divider(Divider::Cpu, cx))
                             .child(self.cpu(cx).w(px(right_width)))
                     }),
             )
-            .child(foot)
+            .when(!self.rtl_active, |b| b.child(foot))
             .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
             .when(self.prefs.visible, |b| b.child(self.preferences(cx)))
             .when(self.history.visible(), |b| {

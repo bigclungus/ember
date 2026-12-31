@@ -8,6 +8,7 @@ publish = false
 ui-tests = ["gpui/test-support"]
 
 [dependencies]
+getrandom = "0.4"
 gpui = "0.3.0"
 gpui-kit = "1.1.0"
 gpui-component = "1.1.0"

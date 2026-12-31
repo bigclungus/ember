@@ -1,4 +1,5 @@
 use super::*;
+use ember_latch::{HardwareAction, Op};
 
 fn command(
     name: &'static str,
@@ -30,8 +31,21 @@ impl Ide {
             0.
         };
         let width = content_size(w).0 - reserved;
-        let running = self.frame.as_ref().is_some_and(|f| f.running);
-        let debugging = self.frame.as_ref().is_some_and(|f| !f.finished);
+        let rtl = self.rtl_active;
+        let active = self.rtl.as_ref().filter(|_| rtl).map(|v| v.read(cx));
+        let running = active.map_or_else(
+            || self.frame.as_ref().is_some_and(|f| f.running),
+            |s| s.playing(),
+        );
+        let (_, right, dock) = active.map(|s| s.panels()).unwrap_or((
+            self.explorer,
+            self.inspector,
+            self.panel != Panel::Hidden,
+        ));
+        let debugging = !rtl && self.frame.as_ref().is_some_and(|f| !f.finished);
+        let flash_busy =
+            self.flash.is_some() || self.rtl.as_ref().is_some_and(|s| s.read(cx).flash_active());
+        let show_flash = rtl || !self.project.rtl_files.is_empty();
         let compact = width < 1000.;
         let query_width = (width * 0.29).min(width - 660.).clamp(165., 410.);
         let (name, what, act) = if running {
@@ -52,68 +66,136 @@ impl Ide {
                     .hover(|b| b.bg(rgb(ACTIVE)))
             };
         let brand = row()
-            .flex_1()
-            .when(cfg!(target_os = "macos"), |b| b.pl(px(12.)))
+            .flex_none()
             .gap_1()
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(logo(27.))
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Ember"),
-                    )
-                    .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child("IDE")),
-            )
-            .child(div().h(px(19.)).w(px(1.)).mx(px(12.)).bg(rgb(EDGE)))
+            .when(cfg!(target_os = "macos"), |b| b.pl(px(12.)))
+            .child(logo(27.))
+            .when(!compact, |b| {
+                b.child(
+                    div()
+                        .text_size(px(16.))
+                        .mr_1()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Ember"),
+                )
+            })
+            .child(row().bg(rgb(BG)).p(px(2.)).rounded(px(6.)).children(
+                [("Software", false), ("RTL", true)].map(|(name, hardware)| {
+                    hit(name, cx, move |s, w, c| {
+                        s.act(
+                            if hardware {
+                                Action::Rtl
+                            } else {
+                                Action::Software
+                            },
+                            w,
+                            c,
+                        )
+                    })
+                    .h(px(25.))
+                    .px(px(9.))
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .text_color(rgb(if hardware == rtl { TEXT } else { MUTED }))
+                    .when(hardware == rtl, |b| {
+                        b.bg(rgb(ACTIVE)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(hardware != rtl, |b| b.hover(|b| b.bg(rgb(HOVER))))
+                    .child(name)
+                    .tooltip(tip(if hardware {
+                        "Verilog, simulation and boards · Ctrl Tab"
+                    } else {
+                        "Ember, assembly and CPU debugger · Ctrl Tab"
+                    }))
+                }),
+            ))
             .child(self.activity_button(cx).size(px(28.)))
             .child(layout(
                 "layout-panel",
                 "Toggle bottom panel",
-                self.panel != Panel::Hidden,
-                Action::Panel(if self.panel == Panel::Hidden {
-                    self.previous_panel
+                dock,
+                if rtl {
+                    Action::RtlOp(Op::Dock)
                 } else {
-                    self.panel
-                }),
+                    Action::Panel(if self.panel == Panel::Hidden {
+                        self.previous_panel
+                    } else {
+                        self.panel
+                    })
+                },
                 cx,
             ))
             .child(layout(
                 "layout-sidebar-right",
-                "Toggle CPU inspector",
-                self.inspector && !self.chat_open,
+                if rtl {
+                    "Toggle signal inspector"
+                } else {
+                    "Toggle CPU inspector"
+                },
+                right && !self.chat_open,
                 Action::ToggleInspector,
                 cx,
             ));
-        let quick = hit("quick", cx, |s, w, cx| s.ask(Prompt::Open, "", w, cx))
-            .w(px(query_width))
-            .h(px(29.))
-            .px_2()
-            .gap_2()
-            .bg(rgb(0x1a1e27))
-            .border_1()
-            .border_color(rgb(0x343a46))
-            .rounded(px(6.))
-            .hover(|b| b.bg(rgb(HOVER)).border_color(rgb(0x535d72)))
-            .child(glyph("search", 14., MUTED))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xb4bfd2))
-                    .child("Go to file…"),
-            )
-            .when(query_width > 185., |b| {
-                b.child(keycap(if cfg!(target_os = "macos") {
-                    "⌘ P"
-                } else {
-                    "Ctrl P"
-                }))
-            });
-        let mut actions = row().flex_1().justify_end().gap(px(3.));
-        if debugging {
+        let quick = hit("quick", cx, |s, w, cx| {
+            s.act(Action::Ask(Prompt::Open), w, cx)
+        })
+        .w(px(query_width))
+        .h(px(29.))
+        .px_2()
+        .gap_2()
+        .bg(rgb(0x1a1e27))
+        .border_1()
+        .border_color(rgb(0x343a46))
+        .rounded(px(6.))
+        .hover(|b| b.bg(rgb(HOVER)).border_color(rgb(0x535d72)))
+        .child(glyph("search", 14., MUTED))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.))
+                .text_color(rgb(0xb4bfd2))
+                .child("Go to file…"),
+        )
+        .when(query_width > 185., |b| {
+            b.child(keycap(if cfg!(target_os = "macos") {
+                "⌘ P"
+            } else {
+                "Ctrl P"
+            }))
+        });
+        let mut actions = row().flex_none().justify_end().gap(px(3.));
+        if rtl {
+            for (id, icon, help, op) in [
+                (
+                    "rtl-compile",
+                    "tools",
+                    "Build Verilator simulation",
+                    Op::Build,
+                ),
+                ("rtl-tests", "beaker", "Run testbench", Op::RunTests(false)),
+                (
+                    "rtl-route",
+                    "circuit-board",
+                    "Synthesize and route",
+                    Op::Hw(HardwareAction::Build(true)),
+                ),
+                (
+                    "rtl-prev",
+                    "debug-step-out",
+                    "Previous edge · Shift F10",
+                    Op::Back,
+                ),
+                ("rtl-next", "debug-step-over", "Next edge · F10", Op::Step),
+                (
+                    "rtl-restart",
+                    "debug-restart",
+                    "Restart simulation",
+                    Op::Restart,
+                ),
+            ] {
+                actions = actions.child(shortcut(id, icon, help, Action::RtlOp(op), cx));
+            }
+        } else if debugging {
             if !running {
                 for (id, name, help, step) in [
                     ("over", "debug-step-over", "Step over  ·  F10", Step::Over),
@@ -174,6 +256,30 @@ impl Ide {
                     cx,
                 ));
         }
+        if show_flash && width < 760. {
+            actions = actions.child(shortcut(
+                "flash",
+                "chip",
+                "Build & Flash to SRAM",
+                Action::Flash,
+                cx,
+            ));
+        } else if show_flash {
+            actions = actions.child(rule()).child(
+                command(
+                    "chip",
+                    if flash_busy {
+                        "Building…"
+                    } else {
+                        "Build & Flash"
+                    },
+                    "Build firmware, synthesize, route, pack and program SRAM",
+                    Action::Flash,
+                    cx,
+                )
+                .text_color(rgb(if flash_busy { MUTED } else { TEXT })),
+            );
+        }
         let run = hit("run", cx, move |s, w, cx| s.act(act.clone(), w, cx))
             .gap(px(6.))
             .pl(px(11.))
@@ -203,7 +309,15 @@ impl Ide {
                     .pr(px(12.))
                     .h_full()
                     .child(brand)
-                    .child(quick)
+                    .child(
+                        row()
+                            .px_1()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .overflow_hidden()
+                            .child(quick.min_w_0().overflow_hidden()),
+                    )
                     .child(actions.child(run)),
             )
     }
@@ -223,7 +337,11 @@ impl Ide {
                 "files",
                 "files",
                 "Explorer",
-                self.explorer,
+                if self.rtl_active {
+                    self.rtl_files_panel
+                } else {
+                    self.explorer
+                },
                 Action::ToggleExplorer,
             ),
             (
@@ -233,13 +351,35 @@ impl Ide {
                 false,
                 Action::Ask(Prompt::Search),
             ),
-            ("tests", "beaker", "Run tests", false, Action::Tests),
+            (
+                "tests",
+                "beaker",
+                if self.rtl_active {
+                    "RTL testbenches"
+                } else {
+                    "Run tests"
+                },
+                false,
+                if self.rtl_active {
+                    Action::RtlOp(Op::Tests)
+                } else {
+                    Action::Tests
+                },
+            ),
             (
                 "eval",
                 "symbol-variable",
-                "Evaluate expression",
+                if self.rtl_active {
+                    "Signal inspector"
+                } else {
+                    "Evaluate expression"
+                },
                 false,
-                Action::Value,
+                if self.rtl_active {
+                    Action::RtlOp(Op::Inspect(true))
+                } else {
+                    Action::Value
+                },
             ),
             (
                 "collab",
@@ -262,9 +402,17 @@ impl Ide {
             (
                 "rtl",
                 "chip",
-                "RTL workbench · Verilog, FPGA and UART",
-                false,
-                Action::Rtl,
+                if self.rtl_active {
+                    "RTL hierarchy"
+                } else {
+                    "RTL · Verilog, FPGA and UART"
+                },
+                self.rtl_active && self.rtl.as_ref().is_some_and(|v| v.read(cx).panels().0),
+                if self.rtl_active {
+                    Action::RtlOp(Op::Nav)
+                } else {
+                    Action::Rtl
+                },
             ),
             (
                 "help",

@@ -1,6 +1,8 @@
 # Ember Lab
 
-One Linux service owns one Tang Nano 20K. Open the **Lab** tab in the desktop IDE to see the holder, queue and countdown, watch serial output and optionally see HDMI. Everyone with a profile can spectate and join the queue. Only the current holder can program, reset or transmit.
+Open **Lab → Sign in** in Ember desktop. The default relay is `https://apps.clung.us/ember-lab`. Complete sign-in in your own browser and return to Ember. The IDE keeps the resulting session in memory. Each authorized user can see the holder, queue, countdown, serial output and optional HDMI preview. Only the current holder can program, reset or transmit.
+
+One Linux host owns the Tang Nano 20K. Both connection modes below share the same board lock, lease checks and hardware implementation. Run only one mode per board.
 
 ## Set up the USB host
 
@@ -13,7 +15,21 @@ openFPGALoader -b tangnano20k --detect
 ls -l /dev/serial/by-id/ /dev/ttyUSB*
 ```
 
-3. From the repo root, generate profiles for the people allowed to use this board. Replace the example names. This creates a new private directory, never overwrites existing profiles and prints no tokens.
+### Shared lab with outbound HTTPS
+
+From a trusted USB host run the bridge with a temporary in-memory key.
+
+```sh
+python3 -EsB lab/bridge.py --pair --tty /dev/ttyUSB1
+```
+
+Verify the public fingerprint printed on startup with the relay operator, who must approve that fingerprint before the bridge can accept requests. Pairing creates a fresh key on each invocation. For a persistent service use `--key-file /path/to/host.key` instead of `--pair`. Generate 32 random bytes as 64 hex digits in a private regular file owned by the service account with mode 0600. Keep this file outside the shared desktop and workspaces. Never send it to users.
+
+The bridge makes outbound HTTPS requests to the default relay and opens no listening port. The relay authenticates IDE users and sees the requests, bitstreams, serial traffic and preview frames. Only use `--relay` with a trusted HTTPS deployment. The bridge polls for commands while a programming operation runs, and sends each result once. On a lost response, check the board before issuing a new command. Restarting the bridge clears leases and the queue.
+
+### Standalone lab with private profiles
+
+For a private board on your own network, generate profiles for the people allowed to use it. Replace the example names. This creates a new private directory, never overwrites existing profiles and prints no tokens.
 
 ```sh
 python3 lab/provision.py ~/.config/ember/lab-private Alice Bob
@@ -22,13 +38,15 @@ python3 lab/server.py --keys ~/.config/ember/lab-private/keys.json --tty /dev/tt
 
 Keep the service running. The server binds to `127.0.0.1:9173`. An existing private key file must be owned by the service account with mode 0600. It maps display names to distinct, random bearer tokens of 32 to 128 URL-safe characters. Set `EMBER_LAB_KEYS_FILE` instead of `--keys` or supply the same JSON via `EMBER_LAB_KEYS` from a secret manager. Restart when rotating tokens, after any active programming finishes. In-memory reservations end on restart.
 
+### Hardware options for both modes
+
 The default UART is `/dev/ttyUSB1` at 115200 baud, 8N1. Prefer a stable path under `/dev/serial/by-id` when available. Set `--baud` to match the design or `--tty -` to run without serial. The reader reconnects after USB interruptions. `--loader` accepts an operator-selected path to openFPGALoader. Restart after installing it. The Lab programmer indicator shows loader availability. A successful device operation is needed to confirm JTAG connectivity.
 
 The service only accepts temporary SRAM loads by default. Start with **`--allow-flash`** if the group should also be able to overwrite persistent storage. The [reset command](https://trabucayre.github.io/openFPGALoader/guide/advanced.html) requests an FPGA reset, which can replace the current SRAM image. Treat all participants as trusted hardware developers. The service checks the GW2A-18C bitstream format and frame CRCs, but cannot verify pin voltages, circuit safety or bootloader behavior. Confirm constraints against the physical board before programming. Restrict direct USB access to the service account. Programs accessing the board directly bypass its reservations.
 
-## Connect an IDE
+## Connect an IDE to a standalone lab
 
-Privately give each person only their own `<name>.lab.json` file. Never share `keys.json`, put credentials in a workspace or display them in a shared terminal. Use a private channel such as SCP. A local client on a shared desktop should use a separate, limited participant identity.
+Privately give each person only their own `<name>.lab.json` file. Never share `keys.json`, put credentials in a workspace or display them in a shared terminal. Use a private channel such as SCP.
 
 In your own account install that file as `~/.config/ember/lab.json` with mode 0600. On a different computer, open an SSH tunnel and leave it running while using the IDE.
 
@@ -38,12 +56,13 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9173:127.0.0.1:9173 lab-user@boa
 
 The SSH account only needs permission to forward to the local lab port. It does not need USB access. For a container running the service, terminate SSH in the same network namespace. Alternatively, use a trusted HTTPS proxy that forwards the authorization and lease headers, allows 8 MiB bodies, waits at least 150 seconds for responses and disables caching, automatic retries and secret logging. Keep the backend on loopback.
 
-In **Lab**, click **Use local profile**. The profile contains `url` and `token`. If set, `EMBER_LAB_TOKEN` and optional `EMBER_LAB_URL` take priority. Alternatively enter the operator's HTTPS URL and your token in a private IDE window.
+In **Lab**, click **Sign in**. When the local profile contains both `url` and `token`, Ember uses it directly. Move the private profile aside to restore shared lab sign-in.
 
 ## Program and observe
 
 - **Take control** grants a 10-minute idle lease or puts you in the FIFO queue. Polling keeps your queue position for 30 seconds between polls. Watching the board doesn't renew ownership. Active device operations keep control until they finish, even across a client disconnect. **Release** hands off early. A stale lease cannot issue a new command after handoff.
-- Synthesize, route and pack the design in **Hardware**. In **Lab**, check the staged image and choose **Load SRAM** to try it. **Write flash** requires operator opt-in and a separate confirmation. Both accept single-image Apicula GW2A-18C `.fs` output up to 8 MiB, including compressed designs and initialized block RAM. The server runs a fixed loader command. It never executes uploaded HDL or build scripts.
+- For a configured Tang Nano 20K project, choose **Build & Flash**. Ember compiles the selected software, stages [the ROM image](../docs/firmware.md) and asks for confirmation before synthesis, routing, packing and a volatile SRAM load. The running software CPU session keeps its existing program. A standalone RTL design can run without software.
+- To inspect a build before programming, synthesize, route and pack the design in **Hardware**. In **Lab**, check the staged image and choose **Load SRAM** to try it. **Write flash** requires operator opt-in and a separate confirmation. Both accept single-image Apicula GW2A-18C `.fs` output up to 8 MiB, including compressed designs and initialized block RAM. The server runs a fixed loader command. It never executes uploaded HDL or build scripts.
 - For a firmware image included as ROM data, rebuild and pack after changing it. **Send raw** sends exactly the chosen binary bytes (up to 1 MiB) on UART. Use it only when a compatible bootloader is waiting. There is no implicit bootloader handshake. Check its response in the console. At low baud rates keep transfers below the 120-second timeout.
 - The UART console retains the latest 64 KiB in memory for all participants. Avoid sending secrets. A reported gap means output was overwritten or the server restarted. If a command times out or the connection drops, check the board state before manually retrying.
 
@@ -61,7 +80,7 @@ Start the service with `--preview ~/.config/ember/lab-private/preview.jpg`. The 
 
 ## Test without hardware
 
-Run `cd lab && python3 -m unittest test_server` on Linux. The tests use a fake programmer and a real pseudo-terminal. They cover simultaneous reservation attempts, queue expiry, stale operations, handoff during a blocked flash, bitstream validation, preview expiry and serial traffic in both directions.
+Run `python3 -B -m unittest discover -s lab` on Linux. The tests use a fake programmer, a mock relay and a real pseudo-terminal. They cover simultaneous reservation attempts, queue expiry, stale operations, handoff during a blocked flash, bitstream validation, preview expiry and serial traffic in both directions.
 
 ## Physical UART check
 

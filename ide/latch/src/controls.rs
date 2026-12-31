@@ -13,7 +13,6 @@ pub enum Op {
     Import,
     Export,
     Reveal,
-    Quit,
     Example,
     Probe,
     Load(PathBuf),
@@ -47,7 +46,6 @@ pub enum Op {
     Dock,
     Focus,
     Find,
-    Appearance,
     ShowConsole(bool),
     Inspect(bool),
     Signal(usize),
@@ -153,17 +151,16 @@ pub fn commands() -> Vec<Entry> {
         ("Quick open…", "⌘P", Modal(Popup::Files)),
         ("Save", "⌘S", Save),
         ("Save all", "⌥⌘S", SaveAll),
-        ("Save as…", "⇧⌘S", SaveAs),
+        ("Save as…", "", SaveAs),
         ("Reveal project folder", "", Reveal),
         ("Find in file", "⌘F", Find),
         ("Go to line…", "⌃G", Jump),
         ("Import VCD…", "", Import),
         ("Export VCD…", "", Export),
-        ("Focus editor", "⇧⌘F", Focus),
+        ("Focus editor", "", Focus),
         ("Toggle explorer", "⌘1", Nav),
         ("Toggle inspector", "⌘2", Right),
         ("Toggle bottom panel", "⌘J", Dock),
-        ("Switch appearance", "", Appearance),
         ("Open counter example", "", Example),
         ("Open Tang Nano 20K UART probe example", "", Probe),
         ("Keyboard shortcuts & controls", "", Help),
@@ -186,7 +183,7 @@ pub fn commands() -> Vec<Entry> {
 }
 
 impl Latch {
-    // Scope these bindings to the RTL window, so F10 in the software
+    // Scope these bindings to the RTL editor, so F10 in the software
     // debugger never advances a waveform (and vice versa).
     pub fn shortcut(&self, key: &Keystroke) -> Option<Op> {
         use Op::*;
@@ -419,7 +416,7 @@ impl Latch {
                 }
             }
             Open | Import => self.pick(op, w, c),
-            Quit | Load(_) | Example | Probe => self.leave(op, w, c),
+            Load(_) | Example | Probe => self.leave(op, w, c),
             NewFile | NewBench | NewProject | SaveAs | Export => self.output(op, w, c),
             Save | SaveAll => {
                 let r = if matches!(op, Save) {
@@ -445,6 +442,10 @@ impl Latch {
             Right => {
                 self.zoomed = false;
                 self.right = !self.right
+                    || (self.explorer && self.viewport.is_some_and(|v| v.size.width < px(735.)));
+                if self.right && self.viewport.is_some_and(|v| v.size.width < px(735.)) {
+                    self.explorer = false;
+                }
             }
             Dock => {
                 self.zoomed = false;
@@ -455,7 +456,11 @@ impl Latch {
             }
             Focus => self.zoomed = !self.zoomed,
             Inspect(b) => {
+                self.zoomed = false;
                 self.right = true;
+                if self.viewport.is_some_and(|v| v.size.width < px(735.)) {
+                    self.explorer = false;
+                }
                 self.inspect = b;
                 if !b {
                     self.watched = None;
@@ -476,14 +481,7 @@ impl Latch {
                     self.breakpoint(self.active, n, c)
                 }
             }
-            CloseTab => {
-                if self.tabs.len() > 1 {
-                    self.tabs.retain(|i| *i != self.active);
-                    self.activate(*self.tabs.last().unwrap(), None, w, c)
-                } else {
-                    self.leave(Quit, w, c)
-                }
-            }
+            CloseTab => self.close_document(self.active, w, c),
             Scope(scope) => {
                 self.right = true;
                 self.inspect = true;
@@ -587,14 +585,10 @@ impl Latch {
                     _ => v.cycle_radix(c),
                 })
             }
-            Appearance => {
-                self.appearance = (self.appearance + 1) % 3;
-                self.set_theme(w, c)
-            }
             Copy => c.write_to_clipboard(ClipboardItem::new_string(self.log.clone())),
             Jump => self.perform(Modal(Popup::Jump), w, c),
             Help => {
-                drop(w.prompt(PromptLevel::Info,"Latch · Verilog workbench",Some("⌘K   Commands        ⌘P   Open file in project\n⌘B   Save and build        ⌘R   Run or pause\nF10   Next edge        ⇧F10   Previous edge\nF9   Toggle breakpoint on a covered line\n⌥⌘R   Loop playback        ⌘U   Run testbench\n⌘Click or F12   Definition        ⌥⌘←   Go back\n⇧⌘I   Format document\n⌘I   Complete identifier        ⌘/   Comment lines\n\nSelect an RTL top to drive inputs, or a testbench to run its own stimulus. Drag across waveforms to seek. Option-click places a time reference. Use Inspect to choose traces and pin a bus to the board.\n\nOnly run trusted HDL. Builds use the local Verilator toolchain."),&["Done"],c));
+                drop(w.prompt(PromptLevel::Info,"Ember · RTL controls",Some("⌘K   Commands        ⌘P   Open file in project\n⌘B   Save and build        ⌘R   Run or pause\nF10   Next edge        ⇧F10   Previous edge\nF9   Toggle breakpoint on a covered line\n⌥⌘R   Loop playback        ⌘U   Run testbench\n⌘Click or F12   Definition        ⌥⌘←   Go back\n⇧⌘I   Format document\nCtrl Space   Complete identifier        ⌘/   Comment lines\n\nSelect an RTL top to drive inputs, or a testbench to run its own stimulus. Drag across waveforms to seek. Option-click places a time reference. Use Inspect to choose traces and pin a bus to the board.\n\nOnly run trusted HDL. Builds use the local Verilator toolchain."),&["Done"],c));
             }
         }
         c.notify()

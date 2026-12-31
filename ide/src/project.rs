@@ -18,7 +18,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 include!(concat!(env!("OUT_DIR"), "/refs.rs"));
 // Recheck the root and every component at write time. create_dir_all would
 // follow a symlink substituted for a folder since the last disk scan.
-fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
+pub(crate) fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
     ensure!(
         valid_path(path) && path.split('/').count() <= 32 && !path.split('/').any(excluded),
         "Choose a relative path outside hidden or generated directories"
@@ -203,6 +203,7 @@ impl Project {
             return Ok(p);
         }
         let root = path.canonicalize()?;
+        let mut rtl_files = BTreeSet::new();
         let mut pending = vec![root.clone()];
         let mut count = 0;
         while let Some(dir) = pending.pop() {
@@ -224,6 +225,15 @@ impl Project {
                             .replace(std::path::MAIN_SEPARATOR, "/"),
                     );
                     pending.push(target);
+                } else if e.file_type()?.is_file()
+                    && ember_latch::supports(rel)
+                    && rel.components().count() <= 9
+                    && !rel.iter().any(|p| p == "obj_dir")
+                {
+                    rtl_files.insert(
+                        rel.to_string_lossy()
+                            .replace(std::path::MAIN_SEPARATOR, "/"),
+                    );
                 } else if e.file_type()?.is_file() && supported(n) {
                     insert(
                         &mut files,
@@ -239,6 +249,7 @@ impl Project {
         p.dirs = dirs;
         p.dirs = p.checked_dirs(None, None)?;
         p.root = Some(root);
+        p.rtl_files = rtl_files;
         p.disk = p.files.clone();
         Ok(p)
     }

@@ -102,6 +102,9 @@ pub enum Action {
     ToggleActivityBar,
     ToggleExplorer,
     Rtl,
+    Software,
+    RtlOp(ember_latch::Op),
+    Flash,
     Lab,
     Firmware,
     UartFirmware,
@@ -161,7 +164,9 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Inspect stack", Panel(super::Panel::Stack)),
         ("Inspect compiler stages", Panel(super::Panel::Build)),
         ("Hardware", Panel(super::Panel::Board)),
-        ("Verilog & SystemVerilog · Latch RTL workbench", Rtl),
+        ("Switch to RTL · Verilog and SystemVerilog", Rtl),
+        ("Switch to software · Ember and ASM", Software),
+        ("Build & Flash · FPGA SRAM", Flash),
         ("FPGA lab · Reserve board, flash and UART", Lab),
         ("Export FPGA firmware for RTL · ROM", Firmware),
         ("Send firmware to UART bootloader…", UartFirmware),
@@ -181,6 +186,34 @@ fn palette() -> Vec<(&'static str, Action)> {
 }
 impl Ide {
     pub(crate) fn ask(&mut self, p: Prompt, initial: &str, w: &mut Window, cx: &mut Cx) {
+        self.rtl_search.clear();
+        if p == Prompt::Search
+            && !self.project.rtl_files.is_empty()
+            && let Some(root) = &self.project.root
+        {
+            if let Some(r) = &self.rtl
+                && r.read(cx).root() == root
+            {
+                self.rtl_search = r.read(cx).search_sources(cx);
+            }
+            // Read other on-disk HDL sources once when opening search, never
+            // on every keystroke. Live buffers win over saved versions.
+            let mut budget = 16 * 1024 * 1024;
+            for p in &self.project.rtl_files {
+                if self.rtl_search.contains_key(p) {
+                    continue;
+                }
+                if let Ok(file) = project::destination(root, p, false)
+                    && let Ok(meta) = file.symlink_metadata()
+                    && meta.is_file()
+                    && meta.len() <= budget.min(4 * 1024 * 1024)
+                    && let Ok(source) = std::fs::read_to_string(file)
+                {
+                    budget -= meta.len();
+                    self.rtl_search.insert(p.clone(), source);
+                }
+            }
+        }
         self.prompt = Some(p);
         self.select_choice(0);
         self.query.update(cx, |q, cx| {
@@ -241,6 +274,18 @@ impl Ide {
                 }
             }
             Prompt::Commands => {
+                if self.rtl_active {
+                    for (name, key, op) in ember_latch::commands() {
+                        add(
+                            if key.is_empty() {
+                                name
+                            } else {
+                                format!("{name}  ·  {key}")
+                            },
+                            Action::RtlOp(op),
+                        );
+                    }
+                }
                 for (l, a) in palette() {
                     add(l.into(), a)
                 }
@@ -262,7 +307,13 @@ impl Ide {
                 }
             }
             Prompt::Open => {
-                for p in self.project.files.keys().chain(self.references.keys()) {
+                for p in self
+                    .project
+                    .files
+                    .keys()
+                    .chain(self.project.rtl_files.iter())
+                    .chain(self.references.keys())
+                {
                     add(p.clone(), Action::Open(p.clone()))
                 }
             }
@@ -297,7 +348,7 @@ impl Ide {
                 }
             }
             Prompt::Search if !text.is_empty() => {
-                'files: for (p, source) in &self.project.files {
+                'files: for (p, source) in self.project.files.iter().chain(&self.rtl_search) {
                     for (index, line) in source.lines().enumerate() {
                         if let Some(col) = line.to_lowercase().find(&text) {
                             let at = Location {
@@ -330,6 +381,7 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
+        self.rtl_search.clear();
         self.folders.rename = None;
         self.focus_editor(w, cx);
     }
@@ -338,7 +390,14 @@ impl Ide {
         self.focus_editor(w, cx);
     }
     pub(crate) fn focus_editor(&self, w: &mut Window, cx: &mut Cx) {
-        if let Some(ed) = self.current() {
+        if self.rtl_active
+            && let Some(r) = &self.rtl
+        {
+            if r.read(cx).tabs().next().is_none() {
+                self.focus.focus(w, cx);
+            }
+            r.update(cx, |r, c| r.focus(w, c));
+        } else if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx);
         } else {
             self.focus.focus(w, cx);
@@ -364,6 +423,9 @@ impl Ide {
                 Prompt::RenameFolder => {
                     let old = rename_folder.ok_or_else(|| anyhow!("Choose a folder first"))?;
                     self.edit_folder(&old, Some(&value), w, cx)?;
+                }
+                Prompt::New if ember_latch::supports(std::path::Path::new(&value)) => {
+                    self.open_hdl(&value, true, None, w, cx)?
                 }
                 Prompt::New | Prompt::Rename => {
                     self.project.validate_new_file(&value)?;
@@ -412,8 +474,9 @@ impl Ide {
                 }
                 Prompt::NewWorkspace | Prompt::Fork => {
                     if p == Prompt::NewWorkspace {
-                        self.switchable()?;
+                        self.switchable(cx)?;
                     }
+                    self.switchable_rtl(cx)?;
                     let next = if p == Prompt::Fork {
                         self.project.fork(&value)?
                     } else {
@@ -438,7 +501,7 @@ impl Ide {
                     self.name = value.chars().take(28).collect();
                 }
                 Prompt::Join => {
-                    self.switchable()?;
+                    self.switchable(cx)?;
                     let session =
                         share::Session::join(&self.name, &value).map_err(anyhow::Error::msg)?;
                     self.replace(
@@ -482,7 +545,8 @@ impl Ide {
         );
         Ok(path.clone())
     }
-    pub(crate) fn switchable(&self) -> Result<()> {
+    pub(crate) fn switchable(&self, cx: &App) -> Result<()> {
+        self.switchable_rtl(cx)?;
         ensure!(
             !self.project.files.keys().any(|p| self.project.dirty(p)),
             "Save local edits before switching workspaces"
@@ -508,7 +572,14 @@ impl Ide {
             cx.notify();
             return false;
         }
-        if self.confirm_close || self.switchable().is_ok() {
+        if let Some(rtl) = &self.rtl {
+            if self.flash.is_some() || rtl.read(cx).flash_active() {
+                self.rtl_notice("Wait for programming to finish before closing", cx);
+                return false;
+            }
+            rtl.read(cx).remember();
+        }
+        if self.confirm_close || self.switchable(cx).is_ok() {
             self.flush_history();
             return true;
         }
@@ -548,7 +619,9 @@ impl Ide {
     pub fn close_tab(&mut self, p: &str, w: &mut Window, cx: &mut Cx) {
         self.project.tabs.retain(|t| t != p);
         self.editors.remove(p);
-        if self.project.active == p {
+        if self.project.active == p && self.rtl_active {
+            self.project.active = self.project.tabs.last().cloned().unwrap_or_default();
+        } else if self.project.active == p {
             self.project.active = String::new();
             if let Some(p) = self.project.tabs.last().cloned() {
                 self.open(&p, None, w, cx);
@@ -583,7 +656,7 @@ impl Ide {
                     .await;
                 let _ = cx.update(|w, cx| {
                     this.update(cx, |s, cx| {
-                        match s.switchable().and(result) {
+                        match s.switchable(cx).and(result) {
                             Ok(p) => s.replace(p, w, cx),
                             Err(e) => s.error(e),
                         }
@@ -690,11 +763,18 @@ impl Ide {
         }
         self.release_keyboard();
         if let Err(e) = self.perform(a, w, cx) {
-            self.error(e);
+            if self.rtl_active {
+                self.rtl_notice(e, cx)
+            } else {
+                self.error(e)
+            }
         }
         cx.notify();
     }
     fn perform(&mut self, a: Action, w: &mut Window, cx: &mut Cx) -> Result<()> {
+        if self.rtl_action(&a, w, cx)? {
+            return Ok(());
+        }
         let file = self.project.active.clone();
         match a {
             Action::Ask(p) => self.ask(p, if p == Prompt::Rename { &file } else { "" }, w, cx),
@@ -706,10 +786,15 @@ impl Ide {
                 self.modified(w, cx);
             }
             Action::Switch(name) => {
-                self.switchable()?;
+                self.switchable(cx)?;
                 self.replace(Project::load(&name)?, w, cx);
             }
             Action::Save | Action::SaveAll => {
+                if matches!(a, Action::SaveAll)
+                    && let Some(r) = &self.rtl
+                {
+                    r.update(cx, |r, c| r.save_all(w, c))?;
+                }
                 if self.project.guest {
                     self.ask(Prompt::Fork, "", w, cx);
                     return Ok(());
@@ -916,18 +1001,27 @@ impl Ide {
                 preferences::save_activity_bar(self.activity_bar)?;
             }
             Action::ToggleExplorer => self.explorer = !self.explorer,
-            Action::Rtl | Action::Lab | Action::UartFirmware => {
-                let target = match a {
-                    Action::Rtl => ember_latch::Target::Design,
-                    Action::UartFirmware => ember_latch::Target::Firmware(
-                        self.current_binary()?,
-                        self.build_target().to_string(),
-                    ),
-                    _ => ember_latch::Target::Board,
-                };
-                ember_latch::open(self.project.root.clone(), target, cx);
+            Action::Software => self.leave_rtl(w, cx),
+            Action::Rtl => {
+                self.enter_rtl(w, cx)?;
             }
-            Action::Firmware => self.export_firmware()?,
+            Action::RtlOp(op) => self.run_rtl(op, w, cx)?,
+            Action::Lab => self.run_rtl(ember_latch::Op::Lab, w, cx)?,
+            Action::Flash => self.build_and_flash(w, cx)?,
+            Action::UartFirmware => {
+                let image = self.current_binary()?;
+                let label = self.build_target().to_owned();
+                self.enter_rtl(w, cx)?.update(cx, |s, c| {
+                    s.offer_firmware(image, label, c);
+                    s.perform(ember_latch::Op::Lab, w, c)
+                });
+            }
+            Action::Firmware => {
+                self.export_firmware()?;
+                if self.rtl_active {
+                    self.rtl_message = Some(self.status.clone());
+                }
+            }
             Action::ToggleInspector if self.chat_open => {
                 self.close_chat(w, cx);
                 self.inspector = true;

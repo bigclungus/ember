@@ -2,7 +2,7 @@ use super::*;
 use anyhow::{Context as _, Result, ensure};
 use std::io::Write;
 impl Latch {
-    fn doc(
+    pub(super) fn doc(
         &self,
         path: PathBuf,
         saved: String,
@@ -146,9 +146,6 @@ impl Latch {
         self.docs[i]
             .editor
             .update(c, |e, c| e.set_project_symbols(symbols, c));
-        if let Some(position) = self.tabs.iter().position(|n| *n == i) {
-            self.tab_scroll.scroll_to_item(position);
-        }
         self.sync_editor(c);
         if let Some(line) = line {
             self.docs[i].editor.update(c, |e, c| e.goto(line, w, c))
@@ -176,6 +173,7 @@ impl Latch {
                 .unwrap_or_default();
             docs.push(self.doc(p.clone(), saved, breaks, w, c));
         }
+        self.cancel_flash(c);
         self.pause();
         self.docs = docs;
         self.source = path.clone();
@@ -196,7 +194,6 @@ impl Latch {
         self.resume_drive = false;
         self.back_stack.clear();
         self.forward_stack.clear();
-        self.tab_scroll = ScrollHandle::new();
         self.tests = testing::Suite::default();
         self.tests.selected = restore.and_then(|r| r.bench.clone());
         self.last_error = None;
@@ -261,7 +258,6 @@ impl Latch {
             self.now = 95;
         }
         self.search.update(c, |q, c| q.set_value("", w, c));
-        w.set_window_title(&format!("{} · Ember RTL", label(&path)));
         w.set_window_edited(false);
         self.open_hardware(w, c);
         self.activate(self.active, None, w, c);
@@ -322,11 +318,6 @@ impl Latch {
         }
     }
     fn finish_leave(&mut self, op: Op, w: &mut Window, c: &mut Context<Self>) {
-        if matches!(op, Op::Quit) {
-            let _ = self.session().write();
-            w.remove_window();
-            return;
-        }
         let probe = matches!(op, Op::Probe);
         let path = match op {
             Op::Example => project::example(),
@@ -399,7 +390,7 @@ impl Latch {
         })
         .detach()
     }
-    fn write_output(
+    pub(super) fn write_output(
         &mut self,
         op: Op,
         mut p: PathBuf,
@@ -472,7 +463,6 @@ impl Latch {
             self.docs.push(d);
             if self.source.is_file() && self.docs.iter().all(|d| d.path.starts_with(&self.root)) {
                 self.source = self.root.clone();
-                w.set_window_title(&format!("{} · Ember RTL", label(&self.root)));
             }
             if self.top.is_empty() {
                 self.top = self

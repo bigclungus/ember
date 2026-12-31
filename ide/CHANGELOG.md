@@ -1,5 +1,11 @@
 # Ember IDE changelog
 
+## 0.1.30
+
+- Work on Ember, ASM and Verilog in one desktop window. Use the shared file tree, tabs and Quick Open, or press Ctrl+Tab to switch between Software and RTL. Each debugger keeps its state.
+- Use **Build & Flash** to compile the current software, stage the ROM image, synthesize, route, check timing, pack and load the reserved Tang Nano 20K into SRAM. Check the design and pins before confirming. Persistent flash stays intact.
+- Sign in through the browser from **RTL → Lab** to reserve the shared board and use the live UART. The shared service address is built in. Self-hosted labs can override it in settings.
+
 ## 0.1.29
 
 - Open Latch from **FPGA → RTL Workbench** in the current local folder. Edit Verilog and SystemVerilog, run Verilator testbenches and inspect live I/O, breakpoints and waveforms independently of the software CPU debugger.
