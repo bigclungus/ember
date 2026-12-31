@@ -131,6 +131,8 @@ impl Ide {
                     }
                     s.chat.config = false;
                     s.chat.preview = None;
+                    #[cfg(not(target_family = "wasm"))]
+                    s.sync_account(w, cx);
                     if s.chat.connection.is_some() {
                         s.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
                     }
@@ -162,7 +164,11 @@ impl Ide {
                     },
                 ));
             }
-            if c.connection.is_some() || c.running.is_none() {
+            #[cfg(not(target_family = "wasm"))]
+            let signing_in = self.account.read(cx).signing_in();
+            #[cfg(target_family = "wasm")]
+            let signing_in = false;
+            if c.connection.is_some() || (!signing_in && c.running.is_none()) {
                 bar = bar.child(tool(
                     "chat-settings",
                     "settings-gear",
@@ -184,7 +190,18 @@ impl Ide {
 
     fn chat_sign_in(&self, cx: &mut Cx) -> Div {
         let c = &self.chat;
-        let busy = c.running.is_some();
+        #[cfg(not(target_family = "wasm"))]
+        let (signing_in, signed_in, error) = {
+            let account = self.account.read(cx);
+            (
+                account.signing_in(),
+                account.bearer().is_some(),
+                account.error().map(str::to_owned),
+            )
+        };
+        #[cfg(target_family = "wasm")]
+        let (signing_in, signed_in, error) = (false, false, None::<String>);
+        let busy = signing_in || c.running.is_some();
         let mut body = col()
             .w_full()
             .max_w(px(300.))
@@ -199,31 +216,54 @@ impl Ide {
                     .bg(rgb(0x33221f))
                     .child(glyph("sparkle", 26., ORANGE)),
             )
-            .child(chat_title(if busy {
+            .child(chat_title(if busy && !signed_in {
                 "Confirm sign-in"
+            } else if signed_in {
+                "Ember Chat"
             } else {
                 "Chat with Ember"
             }));
         if busy {
+            let message = if signing_in {
+                "Finish signing in to Chat and Lab in your browser.".to_owned()
+            } else {
+                c.status.clone()
+            };
             body = body
                 .child(
                     div()
                         .text_center()
                         .text_color(rgb(TEXT))
                         .line_height(px(20.))
-                        .child(c.status.clone()),
+                        .child(message),
                 )
                 .child(command(
                     "chat-cancel",
                     "close",
-                    "Cancel sign-in",
+                    if signed_in {
+                        "Cancel"
+                    } else {
+                        "Cancel sign-in"
+                    },
                     cx,
-                    |s, _, _| {
+                    |s, _, _cx| {
+                        #[cfg(not(target_family = "wasm"))]
+                        if s.account.read(_cx).signing_in() {
+                            s.account.update(_cx, |a, c| a.sign_out(c));
+                        }
                         s.chat.cancel();
                         s.chat.status.clear();
                     },
                 ));
         } else {
+            #[cfg(not(target_family = "wasm"))]
+            let title = if signed_in {
+                "Load models"
+            } else {
+                "Sign in to Ember"
+            };
+            #[cfg(target_family = "wasm")]
+            let title = "Sign in with Pocket ID";
             body = body
                 .child(
                     div()
@@ -231,16 +271,34 @@ impl Ide {
                         .text_size(px(13.))
                         .line_height(px(20.))
                         .text_color(rgb(MUTED))
-                        .child(
-                            "Ask about your project, explain a build error or work with an agent.",
-                        ),
+                        .child(if signed_in {
+                            "Signed in to Ember Lab."
+                        } else if cfg!(target_family = "wasm") {
+                            "Ask about your project, explain a build error or work with an agent."
+                        } else {
+                            "One sign-in for Chat and Lab lasts 24 hours."
+                        }),
                 )
                 .child(primary(
-                    "pocket-id",
-                    "Sign in with Pocket ID",
-                    "sign-in",
+                    if cfg!(target_family = "wasm") {
+                        "pocket-id"
+                    } else {
+                        "ember-account"
+                    },
+                    title,
+                    if signed_in { "refresh" } else { "sign-in" },
                     cx,
-                    |s, w, cx| s.chat.sign_in(w, cx),
+                    |s, w, cx| {
+                        #[cfg(target_family = "wasm")]
+                        s.chat.sign_in(w, cx);
+                        #[cfg(not(target_family = "wasm"))]
+                        if s.account.read(cx).bearer().is_some() {
+                            s.sync_account(w, cx);
+                        } else {
+                            s.chat.status.clear();
+                            s.account.update(cx, |a, c| a.sign_in(w, c));
+                        }
+                    },
                 ))
                 .child(
                     div()
@@ -249,8 +307,23 @@ impl Ide {
                         .text_color(rgb(MUTED))
                         .child("Workspace context is included when you send a message."),
                 );
-            if !c.status.is_empty() {
+            if let Some(error) = error {
+                body = body.child(div().text_color(rgb(RED)).child(error));
+            } else if !c.status.is_empty() {
                 body = body.child(status(c));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            if signed_in {
+                body = body.child(command(
+                    "chat-sign-out",
+                    "sign-out",
+                    "Sign out of Chat and Lab",
+                    cx,
+                    |s, w, cx| {
+                        s.account.update(cx, |a, c| a.sign_out(c));
+                        s.chat = Chat::new(w, cx);
+                    },
+                ));
             }
         }
         col().flex_1().min_h_0().child(
@@ -270,14 +343,19 @@ impl Ide {
         let c = &self.chat;
         let mut form = col().w_full().gap_3().p_4().flex_none();
         if let Some(conn) = &c.connection {
-            let pocket = conn.relay.is_pocket();
+            let hosted = conn.relay.is_hosted();
+            let provider = if cfg!(target_family = "wasm") {
+                "Pocket ID"
+            } else {
+                "Ember Lab"
+            };
             form = form.child(caption("CONNECTION")).child(
                 row()
                     .flex_none()
                     .gap_2()
                     .child(glyph("account", 16., GREEN))
-                    .child(div().min_w_0().flex_1().truncate().child(if pocket {
-                        "Pocket ID"
+                    .child(div().min_w_0().flex_1().truncate().child(if hosted {
+                        provider
                     } else {
                         "Custom relay"
                     }))
@@ -285,22 +363,45 @@ impl Ide {
                         command(
                             "chat-off",
                             "sign-out",
-                            if pocket { "Sign out" } else { "Disconnect" },
+                            if hosted { "Sign out" } else { "Disconnect" },
                             cx,
                             |s, w, cx| {
                                 if let Some(connection) = s.chat.connection.take() {
                                     #[cfg(not(target_family = "wasm"))]
-                                    std::thread::spawn(move || connection.relay.disconnect());
+                                    if connection.relay.is_hosted() {
+                                        s.account.update(cx, |a, c| a.sign_out(c));
+                                    }
                                     #[cfg(target_family = "wasm")]
                                     connection.relay.disconnect();
                                 }
                                 s.chat = Chat::new(w, cx);
+                                #[cfg(not(target_family = "wasm"))]
+                                s.sync_account(w, cx);
                             },
                         )
                         .text_color(rgb(RED)),
                     ),
             );
-            if !pocket {
+            #[cfg(not(target_family = "wasm"))]
+            if hosted {
+                form = form
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Sign out ends your session in Chat and Lab."),
+                    )
+                    .child(row().child(command(
+                        "custom-relay",
+                        "plug",
+                        "Use a custom relay",
+                        cx,
+                        |s, w, cx| {
+                            s.chat = Chat::new(w, cx);
+                            s.chat.config = true;
+                        },
+                    )));
+            }
+            if !hosted {
                 form = form.child(div().text_color(rgb(MUTED)).child(conn.relay.base.clone()));
             }
             form = form

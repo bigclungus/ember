@@ -97,6 +97,9 @@ enum Work {
 }
 
 struct Ide {
+    // The account lives for the window. Chat buffers and the RTL view are
+    // project-specific and can be replaced without starting another login.
+    account: Entity<ember_latch::Account>,
     rtl: Option<Entity<ember_latch::Latch>>,
     rtl_root: std::path::PathBuf,
     rtl_search: std::collections::BTreeMap<String, String>,
@@ -210,6 +213,12 @@ impl Ide {
         ide
     }
     fn with_project(project: Project, status: String, w: &mut Window, cx: &mut Cx) -> Self {
+        let account = cx.new(|_| ember_latch::Account::default());
+        cx.observe_in(&account, w, |s, _, w, cx| {
+            s.sync_account(w, cx);
+            cx.notify();
+        })
+        .detach();
         let index = Rc::new(RefCell::new(language::Index::default()));
         let listing = cx.new(|cx| language::editor(LISTING, "", &index, w, cx));
         let query = cx.new(|cx| InputState::new(w, cx));
@@ -224,6 +233,7 @@ impl Ide {
         })
         .detach();
         let mut s = Self {
+            account,
             project,
             history: Default::default(),
             history_store: Default::default(),

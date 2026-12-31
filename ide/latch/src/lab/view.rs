@@ -55,6 +55,7 @@ fn action(title: &'static str, op: Command, lab: &Lab, c: &Context<Latch>) -> St
 impl Latch {
     fn connection(&self, c: &Context<Self>) -> Div {
         let lab = &self.lab;
+        let account = lab.account.read(c);
         let t = theme(c);
         col().flex_1().min_w_0().child(
             col()
@@ -67,7 +68,14 @@ impl Latch {
                 .child(
                     row()
                         .gap_2()
-                        .child(dot(if lab.signing_in { t.amber } else { t.faint }, 7.))
+                        .child(dot(
+                            if account.signing_in() {
+                                t.amber
+                            } else {
+                                t.faint
+                            },
+                            7.,
+                        ))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -76,19 +84,22 @@ impl Latch {
                         .child(bar(t))
                         .child(div().text_color(t.sub).child("Shared FPGA and UART")),
                 )
-                .child(div().text_color(t.sub).child(if lab.signing_in {
-                    lab.message.clone()
+                .child(div().text_color(t.sub).child(if account.signing_in() {
+                    "Continue in your browser. The IDE will connect automatically."
+                } else if lab.pending {
+                    "Waiting for the previous board command to finish."
+                } else if account.private() {
+                    "Connect to the private Lab in your settings."
                 } else {
-                    "Sign in to watch the serial console or reserve the board for programming."
-                        .into()
+                    "Sign in once for Lab and Chat. The session lasts 24 hours."
                 }))
-                .child(row().child(if lab.signing_in {
-                    button("lab-cancel", "Cancel", true, c, |s, w, c| {
-                        s.disconnect_lab(w, c)
+                .child(row().child(if account.signing_in() {
+                    button("lab-cancel", "Cancel", true, c, |s, _, c| {
+                        s.disconnect_lab(c)
                     })
                     .bg(t.soft)
                 } else {
-                    button("lab-login-action", "Sign in", true, c, |s, w, c| {
+                    button("lab-login-action", "Sign in", !lab.pending, c, |s, w, c| {
                         s.sign_in(w, c)
                     })
                     .px_3()
@@ -100,6 +111,9 @@ impl Latch {
                 })
                 .when_some(lab.firmware.as_ref(), |b, img| {
                     b.child(format!("Firmware · {}", img.summary))
+                })
+                .when_some(account.error().map(str::to_owned), |b, e| {
+                    b.child(div().text_color(t.red).child(e))
                 })
                 .when_some(lab.alert.clone(), |b, a| {
                     b.child(div().text_color(t.red).child(a))
@@ -353,8 +367,11 @@ impl Latch {
         let Some(client) = &lab.client else {
             return root.child(self.connection(c));
         };
-        let disconnect = button("lab-disconnect", "Sign out", !lab.pending, c, |s, w, c| {
-            s.disconnect_lab(w, c)
+        let disconnect = button("lab-disconnect", "Sign out", !lab.pending, c, |s, _, c| {
+            s.disconnect_lab(c)
+        })
+        .when(!lab.account.read(c).private(), |b| {
+            b.tooltip(|w, c| Tooltip::new("Sign out of Lab and Chat").build(w, c))
         });
         let head = row()
             .flex_none()

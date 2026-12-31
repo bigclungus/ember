@@ -19,6 +19,7 @@ mod waves;
 
 pub use controls::{Op, Popup, commands};
 pub use fpga::Action as HardwareAction;
+pub use lab::Account;
 pub use project::allowed as supports;
 mod embedded;
 use editor::{Editor, EditorEvent};
@@ -123,6 +124,16 @@ pub struct Latch {
 }
 impl Latch {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let account = cx.new(|_| Account::default());
+        Self::new_with_account(path, account, window, cx)
+    }
+
+    pub fn new_with_account(
+        path: Option<PathBuf>,
+        account: Entity<Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let waves = cx.new(|_| Waves::new());
         let session = Session::read();
         let query =
@@ -151,7 +162,7 @@ impl Latch {
             browser: inspect::Browser::new(window, cx),
             tests: testing::Suite::default(),
             fpga: fpga::Panel::new(window, cx),
-            lab: lab::Lab::new(window, cx),
+            lab: lab::Lab::new(account, window, cx),
             left_width: if session.left >= 160. {
                 session.left
             } else {

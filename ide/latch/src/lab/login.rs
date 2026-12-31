@@ -13,7 +13,7 @@ const TOKEN_ENDPOINT: &str = "https://auth.jxh.io/api/oidc/token";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+pub(super) struct Settings {
     url: String,
     // Optional backwards compatibility for a private, standalone USB host.
     token: Option<String>,
@@ -25,6 +25,19 @@ impl Default for Settings {
             url: DEFAULT_URL.into(),
             token: None,
         }
+    }
+}
+
+impl Settings {
+    // A standalone board profile belongs to Lab alone. Never let it
+    // change the endpoint used by the main IDE account.
+    pub(super) fn profile() -> Result<Option<Self>> {
+        let Some(home) = std::env::home_dir().filter(|p| p.is_absolute()) else {
+            return Ok(None);
+        };
+        let config = settings(&home.join(".config/ember/lab.json"))?;
+        let custom = config.token.is_some() || client::base(&config.url)? != DEFAULT_URL;
+        Ok(custom.then_some(config))
     }
 }
 
@@ -73,15 +86,16 @@ struct Identity {
 #[derive(Deserialize)]
 struct Session {
     token: String,
+    expires: Option<u64>,
 }
 
 impl Login {
-    pub fn start() -> Result<Start> {
-        // Never derive a callback or destination from workspace files.
-        let mut config = Settings::default();
-        if let Some(home) = std::env::home_dir().filter(|p| p.is_absolute()) {
-            config = settings(&home.join(".config/ember/lab.json"))?;
-        }
+    pub fn start(private: bool) -> Result<Start> {
+        let config = if private {
+            Settings::profile()?.context("Private Lab profile removed. Reopen the workspace.")?
+        } else {
+            Settings::default()
+        };
         Self::begin(config)
     }
 
@@ -224,7 +238,11 @@ impl Login {
             .limit(4096)
             .read_json()
             .context("Invalid lab session response")?;
-        Ok(Some(Client::signed_in(&self.base, &session.token)?))
+        Ok(Some(Client::signed_in(
+            &self.base,
+            &session.token,
+            session.expires,
+        )?))
     }
 }
 

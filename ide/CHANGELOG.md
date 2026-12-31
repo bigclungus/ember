@@ -1,5 +1,10 @@
 # Ember IDE changelog
 
+## 0.1.31
+
+- Sign in once from Chat or Lab in Ember desktop. Both use the same 24-hour session, even when switching workspaces. Each workspace still starts with a fresh chat.
+- Sign out from either panel to disconnect both. Private relay and board profiles stay separate, and the shared board keeps its usual reservation timeout.
+
 ## 0.1.30
 
 - Work on Ember, ASM and Verilog in one desktop window. Use the shared file tree, tabs and Quick Open, or press Ctrl+Tab to switch between Software and RTL. Each debugger keeps its state.

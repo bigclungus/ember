@@ -12,7 +12,7 @@ impl Ide {
             if let Some(dir) = &root {
                 ensure!(dir.is_dir(), "Reopen the missing project folder");
             }
-            let rtl = cx.new(|c| Latch::new(root, w, c));
+            let rtl = cx.new(|c| Latch::new_with_account(root, self.account.clone(), w, c));
             cx.observe_in(&rtl, w, |s, view, w, c| {
                 if s.rtl.as_ref() != Some(&view) {
                     return;

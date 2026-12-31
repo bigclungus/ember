@@ -23,7 +23,7 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub(super) fn is_pocket(&self) -> bool {
+    pub(super) fn is_hosted(&self) -> bool {
         self.hosted
     }
     pub(super) fn disconnect(&self) {

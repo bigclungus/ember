@@ -1,6 +1,6 @@
 # Ember Lab
 
-Open **Lab → Sign in** in Ember desktop. The default relay is `https://apps.clung.us/ember-lab`. Complete sign-in in your own browser and return to Ember. The IDE keeps the resulting session in memory. Each authorized user can see the holder, queue, countdown, serial output and optional HDMI preview. Only the current holder can program, reset or transmit.
+Sign in from **Lab** or **Chat** in Ember desktop. The default relay is `https://apps.clung.us/ember-lab`. Complete sign-in in your browser and return to Ember. Both panels share a single in-memory session for up to 24 hours. Switching workspaces keeps it active. Signing out of either panel ends it for both. A board reservation has its own shorter timeout. Each authorized user can see the holder, queue, countdown, serial output and optional HDMI preview. Only the current holder can program, reset or transmit.
 
 One Linux host owns the Tang Nano 20K. Both connection modes below share the same board lock, lease checks and hardware implementation. Run only one mode per board.
 

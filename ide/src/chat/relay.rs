@@ -24,10 +24,16 @@ use std::{
 };
 
 #[cfg(not(target_family = "wasm"))]
+const LAB_RELAY: &str = "https://apps.clung.us/ember-lab/relay";
+
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub(super) struct Relay {
     pub base: String,
-    token: String,
+    token: Arc<str>,
+    // Only the built-in connection may invalidate the shared session. The
+    // worker and UI share this flag even when Pi wraps transport errors.
+    rejected: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -50,11 +56,31 @@ impl Relay {
         }
         Ok(Self {
             base: url.as_str().trim_end_matches('/').into(),
-            token,
+            token: token.into(),
+            rejected: None,
         })
     }
 
+    pub fn lab(token: &str) -> Self {
+        Self {
+            base: LAB_RELAY.into(),
+            token: token.into(),
+            rejected: Some(Arc::new(AtomicBool::new(false))),
+        }
+    }
+
+    pub fn is_hosted(&self) -> bool {
+        self.rejected.is_some()
+    }
+
+    pub fn lab_session(&self) -> Option<(&str, bool)> {
+        Some((&self.token, self.rejected.as_ref()?.load(Ordering::Acquire)))
+    }
+
     fn request(&self, path: &str, post: Option<&Value>, timeout: u64) -> Result<ureq::Body> {
+        if self.is_hosted() {
+            ensure!(self.base == LAB_RELAY, "Invalid hosted relay address");
+        }
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -81,9 +107,13 @@ impl Relay {
         })?;
         match response.status().as_u16() {
             200..=299 => Ok(response.into_body()),
-            401 | 403 if self.base == super::login::RELAY => {
-                bail!("Pocket ID session rejected. Sign out in Chat settings and sign in again.")
+            401 if self.is_hosted() => {
+                if let Some(rejected) = &self.rejected {
+                    rejected.store(true, Ordering::Release);
+                }
+                bail!("Your Ember session expired. Sign in again.")
             }
+            403 if self.is_hosted() => bail!("Your Ember account cannot use Chat."),
             401 | 403 => bail!("Check the relay token or reconnect"),
             429 => bail!("Relay busy or rate limited. Retry later."),
             413 => {
@@ -117,16 +147,6 @@ impl Relay {
             .take(500)
             .map(String::from)
             .collect())
-    }
-
-    pub fn is_pocket(&self) -> bool {
-        self.base == super::login::RELAY
-    }
-
-    pub fn disconnect(&self) {
-        if self.is_pocket() {
-            let _ = self.request("disconnect", Some(&json!({})), 10);
-        }
     }
 }
 
@@ -640,6 +660,15 @@ mod tests {
         ] {
             assert!(Relay::new(bad, String::new()).is_err());
         }
+        // A user-selected endpoint never inherits or invalidates a Lab login.
+        let private = Relay::new(LAB_RELAY, "private".into()).unwrap();
+        assert!(!private.is_hosted() && private.lab_session().is_none());
+        let lab = Relay::lab("test");
+        assert_eq!(lab.base, LAB_RELAY);
+        assert_eq!(lab.lab_session(), Some(("test", false)));
+        let worker = lab.clone();
+        worker.rejected.unwrap().store(true, Ordering::Release);
+        assert_eq!(lab.lab_session(), Some(("test", true)));
         let relay = Relay::new("http://[::1]:1234/", String::new()).unwrap();
         assert_eq!(relay.base, "http://[::1]:1234/v1");
         assert_eq!(

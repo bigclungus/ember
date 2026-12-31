@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Cursor, Read},
     path::Path,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) const DEFAULT_URL: &str = "https://apps.clung.us/ember-lab";
@@ -48,7 +48,7 @@ impl State {
 pub(super) struct Expired;
 impl std::fmt::Display for Expired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Lab session expired. Sign in again.")
+        f.write_str("Session expired. Sign in again.")
     }
 }
 impl std::error::Error for Expired {}
@@ -58,6 +58,7 @@ pub(super) struct Client {
     token: String,
     http: ureq::Agent,
     oidc: bool,
+    expires: Option<SystemTime>,
 }
 
 pub(super) fn http(timeout: u64) -> ureq::Agent {
@@ -138,17 +139,47 @@ impl Client {
             token: token.into(),
             http: http(5),
             oidc: false,
+            expires: None,
         })
     }
 
-    pub fn signed_in(url: &str, token: &str) -> Result<Self> {
+    pub fn signed_in(url: &str, token: &str, expires: Option<u64>) -> Result<Self> {
         ensure!(
             token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit()),
             "Invalid lab session"
         );
         let mut session = Self::new(url, token)?;
         session.oidc = true;
+        session.expires = expires
+            .map(|ms| {
+                UNIX_EPOCH
+                    .checked_add(Duration::from_millis(ms))
+                    .context("Invalid session expiry")
+            })
+            .transpose()?;
+        ensure!(
+            session.url != DEFAULT_URL || session.expires.is_some(),
+            "Missing session expiry"
+        );
+        ensure!(!session.expired(), Expired);
         Ok(session)
+    }
+
+    pub fn shared_bearer(&self) -> Option<&str> {
+        (self.oidc && self.url == DEFAULT_URL && !self.expired()).then_some(self.token.as_str())
+    }
+
+    pub fn remaining(&self) -> Option<Duration> {
+        self.expires.map(|expiry| {
+            expiry
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+                .min(Duration::from_secs(24 * 3600))
+        })
+    }
+
+    pub fn expired(&self) -> bool {
+        self.remaining().is_some_and(|ttl| ttl.is_zero())
     }
 
     pub fn label(&self) -> &str {

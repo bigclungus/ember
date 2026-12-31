@@ -5,6 +5,8 @@ use client::{Client, Command, FS_LIMIT, State, UART_LIMIT};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
+mod account;
+pub use account::Account;
 mod client;
 mod login;
 mod view;
@@ -108,7 +110,7 @@ impl Reservation {
 }
 
 pub(super) struct Lab {
-    signing_in: bool,
+    account: Entity<Account>,
     line: Entity<InputState>,
     client: Option<Arc<Client>>,
     state: Option<State>,
@@ -134,7 +136,10 @@ pub(super) struct Lab {
 }
 
 impl Lab {
-    pub fn new(w: &mut Window, c: &mut Context<Latch>) -> Self {
+    pub fn new(account: Entity<Account>, w: &mut Window, c: &mut Context<Latch>) -> Self {
+        let account = Account::for_lab(account, c);
+        c.observe_in(&account, w, |s, _, w, c| s.sync_account(w, c))
+            .detach();
         let line = c.new(|c| InputState::new(w, c).placeholder("Transmit on UART · Enter sends"));
         c.subscribe_in(&line, w, |s, _, event, w, c| {
             if matches!(event, InputEvent::PressEnter { .. }) && s.tab == DockTab::Lab && s.dock {
@@ -143,9 +148,9 @@ impl Lab {
         })
         .detach();
         Self {
-            signing_in: false,
+            client: account.read(c).client().cloned(),
+            account,
             line,
-            client: None,
             state: None,
             alert: None,
             error: None,
@@ -178,6 +183,7 @@ impl Lab {
             !self.pending && self.confirmation.is_none(),
             "Finish the pending Lab command first."
         );
+        ensure!(!client.expired(), client::Expired);
         let Some(state) = &self.state else {
             bail!("Wait for Lab to connect, then run Build & Flash again.");
         };
@@ -212,7 +218,7 @@ impl Lab {
     }
 
     fn authorized(&self, op: Command) -> bool {
-        if self.pending {
+        if self.pending || self.client.as_ref().is_none_or(|v| v.expired()) {
             return false;
         }
         let Some(s) = &self.state else { return false };
@@ -297,109 +303,40 @@ impl Latch {
     }
 
     fn sign_in(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.lab.signing_in || self.lab.client.is_some() || self.lab.pending {
-            return;
-        }
-        self.lab.version += 1;
-        let version = self.lab.version;
-        self.lab.signing_in = true;
-        self.lab.alert = None;
-        self.lab.message = "Opening sign-in…".into();
-        c.notify();
-        c.spawn_in(w, async move |view, c| {
-            let result: anyhow::Result<Client> = async {
-                let auth = c
-                    .background_executor()
-                    .spawn(async { login::Login::start() })
-                    .await?;
-                let (flow, url) = match auth {
-                    login::Start::Private(client) => return Ok(client),
-                    login::Start::Browser(flow, url) => (Arc::new(flow), url),
-                };
-                let opened = c.update(|_, c| {
-                    view.update(c, |s, c| {
-                        if s.lab.version != version {
-                            return false;
-                        }
-                        s.lab.message =
-                            "Continue in your browser. This panel will connect automatically."
-                                .into();
-                        c.open_url(&url);
-                        c.notify();
-                        true
-                    })
-                });
-                anyhow::ensure!(matches!(opened, Ok(Ok(true))), "Sign-in cancelled");
-                let deadline = Instant::now() + Duration::from_secs(300);
-                loop {
-                    c.background_executor().timer(Duration::from_secs(1)).await;
-                    anyhow::ensure!(Instant::now() < deadline, "Sign-in expired. Try again.");
-                    let active = c.update(|_, c| view.update(c, |s, _| s.lab.version == version));
-                    anyhow::ensure!(matches!(active, Ok(Ok(true))), "Sign-in cancelled");
-                    let poll = flow.clone();
-                    if let Some(client) = c
-                        .background_executor()
-                        .spawn(async move { poll.poll() })
-                        .await?
-                    {
-                        return Ok(client);
-                    }
-                }
-            }
-            .await;
-            // A reply can race Cancel or closing the IDE. Revoke a late session
-            // instead of allowing it to connect a subsequent attempt.
-            let mut result = Some(result);
-            let _ = c.update(|w, c| {
-                view.update(c, |s, c| {
-                    if s.lab.version != version {
-                        return;
-                    }
-                    s.lab.signing_in = false;
-                    s.lab.message.clear();
-                    match result.take().unwrap() {
-                        Ok(client) => {
-                            s.lab.client = Some(Arc::new(client));
-                            s.lab.error = None;
-                            s.start_lab(w, c);
-                        }
-                        Err(err) => s.lab.alert = Some(err.to_string()),
-                    }
-                    c.notify();
-                })
-            });
-            if let Some(Ok(client)) = result {
-                c.background_executor()
-                    .spawn(async move {
-                        let _ = client.logout();
-                    })
-                    .detach();
-            }
-        })
-        .detach();
-    }
-
-    fn expire_lab(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        self.disconnect_lab(w, c);
-        self.lab.alert = Some(client::Expired.to_string());
-        c.notify();
-    }
-
-    fn disconnect_lab(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.lab.pending {
             return;
         }
+        self.lab.alert = None;
+        self.lab.account.update(c, |a, c| a.sign_in(w, c));
+    }
+
+    fn expire_lab(&mut self, c: &mut Context<Self>) {
+        if let Some(old) = &self.lab.client {
+            self.lab.account.update(c, |a, c| a.expire_client(old, c));
+        }
+    }
+
+    fn disconnect_lab(&mut self, c: &mut Context<Self>) {
+        if !self.lab.pending {
+            self.lab.account.update(c, |a, c| a.sign_out(c));
+        }
+    }
+
+    // The account may have been opened before this workspace existed, and
+    // either pane can sign it out. Never carry a lease or a console over
+    // to a subsequent identity. An already submitted command keeps its
+    // pending flag until its callback returns.
+    fn sync_account(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let next = self.lab.account.read(c).client().cloned();
+        match (&self.lab.client, &next) {
+            (None, None) => return c.notify(),
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => return,
+            _ => {}
+        }
         self.cancel_flash(c);
         self.lab.version += 1;
-        self.lab.signing_in = false;
         self.lab.message.clear();
-        if let Some(client) = self.lab.client.take() {
-            c.background_executor()
-                .spawn(async move {
-                    let _ = client.logout();
-                })
-                .detach();
-        }
+        self.lab.client = next;
         self.lab.state = None;
         self.lab.alert = None;
         self.lab.error = None;
@@ -408,6 +345,9 @@ impl Latch {
         self.lab.confirmation = None;
         self.lab.terminal = Terminal::default();
         self.lab.line.update(c, |q, c| q.set_value("", w, c));
+        if self.tab == DockTab::Lab && self.dock {
+            self.start_lab(w, c);
+        }
         c.notify();
     }
 
@@ -497,7 +437,7 @@ impl Latch {
                                 if lab.pending {
                                     return Some(1000);
                                 }
-                                s.expire_lab(w, c);
+                                s.expire_lab(c);
                                 return None;
                             }
                             Err(e) => {
@@ -639,6 +579,7 @@ impl Latch {
         }
         .into();
         c.notify();
+        let owner = client.clone();
         c.spawn_in(w, async move |view, c| {
             let result = c
                 .background_executor()
@@ -649,9 +590,13 @@ impl Latch {
                     let lab = &mut s.lab;
                     lab.pending = false;
                     lab.programming = false;
+                    if !lab.client.as_ref().is_some_and(|v| Arc::ptr_eq(v, &owner)) {
+                        c.notify();
+                        return;
+                    }
                     lab.message.clear();
                     if matches!(&result, Err(e) if e.is::<client::Expired>()) {
-                        s.expire_lab(w, c);
+                        s.expire_lab(c);
                         return;
                     }
                     match result {

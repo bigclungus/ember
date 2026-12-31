@@ -1,12 +1,10 @@
-//! RelayPool chat. Credentials, drafts, history and tool requests belong only to
-//! this window. Switching workspaces drops the session and cancels its job.
+//! Each workspace has a fresh chat and cancels outstanding jobs when closed.
+//! The signed-in IDE account outlives the workspace. Private relays stay local.
 #[cfg(target_family = "wasm")]
 #[path = "chat/browser.rs"]
 mod browser;
 #[path = "chat/context.rs"]
 mod context;
-#[cfg(not(target_family = "wasm"))]
-mod login;
 #[path = "chat/relay.rs"]
 mod relay;
 use crate::{
@@ -224,6 +222,8 @@ pub(crate) struct Chat {
     custom: Field,
     question: Entity<TextareaState>,
     connection: Option<Connection>,
+    #[cfg(not(target_family = "wasm"))]
+    loading: Option<Relay>,
     config: bool,
     agent: bool,
     running: Option<Running>,
@@ -263,6 +263,8 @@ impl Chat {
             custom: field("Custom model ID (optional)", false, w, cx),
             question,
             connection: None,
+            #[cfg(not(target_family = "wasm"))]
+            loading: None,
             config: false,
             agent: false,
             running: None,
@@ -280,6 +282,8 @@ impl Chat {
 
     fn cancel(&mut self) {
         self.write = None;
+        #[cfg(not(target_family = "wasm"))]
+        self.loading.take();
         if let Some(job) = self.running.take() {
             #[cfg(not(target_family = "wasm"))]
             job.1.store(true, Ordering::Relaxed);
@@ -328,20 +332,28 @@ impl Chat {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn sign_in(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.running.is_some() {
-            return;
+    fn lab_session(&self) -> Option<(&str, bool)> {
+        self.connection
+            .as_ref()
+            .map(|c| &c.relay)
+            .or(self.loading.as_ref())
+            .and_then(Relay::lab_session)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn load_models(&mut self, relay: Relay, w: &mut Window, cx: &mut Cx) {
+        // Drop the masked input, including its undo history, after handoff.
+        self.key = field("API token (optional)", true, w, cx);
+        self.clear();
+        if relay.is_hosted() {
+            self.loading = Some(relay.clone());
         }
-        match login::Login::start() {
-            Ok((login, url, short)) => {
-                self.key = field("API token (optional)", true, w, cx);
-                self.clear();
-                self.status = format!("Confirm {short} in your browser to sign in with Pocket ID.");
-                self.spawn(move |job| login.connect(job));
-                cx.open_url(&url);
-            }
-            Err(_) => self.status = "Could not start the local sign-in callback.".into(),
-        }
+        self.status = "Loading models…".into();
+        self.spawn(move |job| {
+            let models = relay.models()?;
+            let _ = job.tx.send(Reply::Connected(relay, models));
+            Ok(())
+        });
         cx.notify();
     }
 
@@ -360,16 +372,7 @@ impl Chat {
                 return;
             }
         };
-        // Drop the masked input, including its undo history, after handoff.
-        self.key = field("API token (optional)", true, w, cx);
-        self.clear();
-        self.status = "Loading models…".into();
-        self.spawn(move |job| {
-            let models = relay.models()?;
-            let _ = job.tx.send(Reply::Connected(relay, models));
-            Ok(())
-        });
-        cx.notify();
+        self.load_models(relay, w, cx);
     }
 
     fn next_reply(&self) -> Option<Reply> {
@@ -395,6 +398,8 @@ impl Chat {
             match msg {
                 Reply::Connected(relay, models) => {
                     self.status.clear();
+                    #[cfg(not(target_family = "wasm"))]
+                    self.loading.take();
                     self.connection = Some(Connection::new(relay, models, w, cx));
                     self.config = false;
                     self.running = None;
@@ -496,8 +501,48 @@ impl Drop for Chat {
 mod panel;
 
 impl Ide {
+    // Drop the old receiver before a stale model list, streamed answer or
+    // workspace write can arrive. A late 401 only affects its own account.
+    #[cfg(not(target_family = "wasm"))]
+    fn check_chat_session(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
+        let Some((token, rejected)) = self.chat.lab_session() else {
+            return false;
+        };
+        if self.account.read(cx).bearer() == Some(token) {
+            if !rejected {
+                return false;
+            }
+            self.account.update(cx, |a, c| a.invalidate(token, c));
+        }
+        self.chat = Chat::new(w, cx);
+        true
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn default_chat_relay(&self, cx: &Cx) -> Option<Relay> {
+        if !self.chat_open
+            || self.chat.config
+            || self.chat.connection.is_some()
+            || self.chat.running.is_some()
+        {
+            return None;
+        }
+        self.account.read(cx).bearer().map(Relay::lab)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn sync_account(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.check_chat_session(w, cx);
+        if let Some(relay) = self.default_chat_relay(cx) {
+            self.chat.load_models(relay, w, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn start_chat(&mut self, w: &mut Window, cx: &mut Cx) {
         self.chat_open = true;
+        #[cfg(not(target_family = "wasm"))]
+        self.sync_account(w, cx);
         if self.chat.connection.is_some() && !self.chat.config && self.chat.preview.is_none() {
             self.chat.question.update(cx, |ed, cx| ed.focus(w, cx));
         }
@@ -552,6 +597,11 @@ impl Ide {
     }
 
     fn ask_chat(&mut self, w: &mut Window, cx: &mut Cx) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.check_chat_session(w, cx) {
+            cx.notify();
+            return;
+        }
         if self.chat.running.is_some() {
             return;
         }
@@ -599,6 +649,10 @@ impl Ide {
     // Serialize changes on the UI thread, acknowledging only a committed
     // edit. The relay worker cannot race ahead with a stale file snapshot.
     pub(crate) fn poll_chat(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if self.check_chat_session(w, cx) {
+            return true;
+        }
         let changed = self.chat.poll(w, cx);
         if let Some((patch, ack)) = self.chat.write.take() {
             let result = self.write_chat(patch, w, cx);
@@ -738,6 +792,56 @@ impl Ide {
         self.status = format!("Agent wrote {path}");
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
+#[gpui::test]
+fn account_changes_cancel_only_shared_chat(cx: &mut gpui::TestAppContext) {
+    use crate::{Files, Project};
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        let mut p = Project::from_files("Chat", Files::new());
+        p.guest = true;
+        Ide::with_project(p, "Ready".into(), w, cx)
+    });
+    let token = "a".repeat(64);
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.account.update(cx, |a, c| a.set_test_session(&token, c));
+            s.sync_account(w, cx);
+            assert!(s.chat.running.is_none() && s.default_chat_relay(cx).is_none());
+
+            // Simulate a completed model request without contacting the relay.
+            s.chat_open = true;
+            let relay = s.default_chat_relay(cx).unwrap();
+            assert!(relay.lab_session() == Some((token.as_str(), false)));
+            s.chat.connection = Some(Connection::new(relay, vec![], w, cx));
+            s.start_chat(w, cx);
+            assert!(s.default_chat_relay(cx).is_none());
+            let (tx, rx) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            s.chat.running = Some((rx, cancelled.clone()));
+            assert!(
+                tx.send(Reply::Answer("private".into(), "late".into()))
+                    .is_ok()
+            );
+            s.account.update(cx, |a, c| a.invalidate(&token, c));
+            assert!(s.poll_chat(w, cx));
+            assert!(cancelled.load(Ordering::Relaxed));
+            assert!(s.chat.connection.is_none() && s.chat.history.is_empty());
+            assert!(tx.send(Reply::Turn).is_err());
+
+            // Signing into Lab must leave an explicit private account alone.
+            let private = Relay::new("http://localhost:1234", "other".into()).unwrap();
+            s.chat.connection = Some(Connection::new(private, vec![], w, cx));
+            s.account.update(cx, |a, c| a.set_test_session(&token, c));
+            s.sync_account(w, cx);
+            assert!(s.default_chat_relay(cx).is_none());
+            s.account.update(cx, |a, c| a.invalidate(&token, c));
+            s.sync_account(w, cx);
+            assert!(!s.chat.connection.as_ref().unwrap().relay.is_hosted());
+        });
+    });
 }
 
 #[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
