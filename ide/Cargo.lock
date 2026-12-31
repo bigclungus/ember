@@ -232,7 +232,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1906,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ide"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1918,6 +1917,7 @@ dependencies = [
  "ember-asm",
  "ember-compiler",
  "ember-cpu",
+ "ember-latch",
  "flate2",
  "gpui",
  "gpui-component",
@@ -1949,6 +1949,28 @@ dependencies = [
  "url",
  "yrs",
  "zip",
+]
+
+[[package]]
+name = "ember-latch"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "base64 0.21.7",
+ "directories",
+ "gpui",
+ "gpui-component",
+ "gpui-kit",
+ "hex",
+ "image",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-systemverilog",
+ "ureq",
+ "url",
 ]
 
 [[package]]
@@ -3935,7 +3957,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -7723,7 +7745,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.21.7",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -8318,7 +8340,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -8782,6 +8804,16 @@ name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-systemverilog"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d24502baf857f6e2b075da31a5ac3a4ecf1297224b29c87ab7ddeadf897542f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "tree-sitter-toml-ng"
@@ -9624,7 +9656,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

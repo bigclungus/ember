@@ -29,6 +29,7 @@ def versions():
     packages = read_toml(IDE / "Cargo.lock")["package"]
     for label, name in [
         ("Ember IDE", "ember-ide"),
+        ("Latch RTL", "ember-latch"),
         ("CPU", "ember-cpu"),
         ("Assembler (ASM)", "ember-asm"),
         ("Compiler", "ember-compiler"),

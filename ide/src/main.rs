@@ -8,6 +8,7 @@ mod commands;
 mod devices;
 mod display;
 mod engine;
+mod firmware;
 mod folders;
 mod hardware;
 mod history;
@@ -827,6 +828,7 @@ impl Ide {
                 } else if !self.changed && self.logs.front() != Some(&m) {
                     self.log(m);
                 }
+                self.changed = true;
             }
         }
         cx.notify();
@@ -972,6 +974,7 @@ fn main() {
             preferences::initialize(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    ember_latch::clear_cache();
                     cx.quit()
                 }
             })

@@ -4,6 +4,10 @@ Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Wind
 
 [Download the latest release](https://github.com/bigclungus/ember/releases/latest). For the portable tarball, Arch, Debian and Fedora packages, system dependencies and Linux updates, see [Linux installation](LINUX.md). See [builds, updates and signing](RELEASE.md) for the distribution process. Test these early builds on a copy of your project.
 
+## Verilog and FPGA development
+
+Open **FPGA → RTL Workbench** or search for **RTL** in the command palette. The [Latch guide](latch/README.md) walks through a Tang Nano 20K project, Verilator simulation, synthesis, routing and programming. Use [firmware export](../docs/firmware.md) to connect an Ember or ASM build to your design. [Board Lab and UART](../lab/README.md) supports private shared access to a physical board.
+
 ## Install or update on Linux
 
 Run this as your desktop user on x86-64 Linux. Arch uses [Option 2](LINUX.md#option-2-system-wide-arch-package) and asks for confirmation through `sudo pacman -U`. New installations on Debian, Ubuntu and Fedora use apt or dnf. Other distributions get the per-user install.

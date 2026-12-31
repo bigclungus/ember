@@ -101,6 +101,10 @@ pub enum Action {
     Panel(Panel),
     ToggleActivityBar,
     ToggleExplorer,
+    Rtl,
+    Lab,
+    Firmware,
+    UartFirmware,
     ToggleInspector,
     Preferences,
     CheckUpdate,
@@ -157,6 +161,10 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Inspect stack", Panel(super::Panel::Stack)),
         ("Inspect compiler stages", Panel(super::Panel::Build)),
         ("Hardware", Panel(super::Panel::Board)),
+        ("Verilog & SystemVerilog · Latch RTL workbench", Rtl),
+        ("FPGA lab · Reserve board, flash and UART", Lab),
+        ("Export FPGA firmware for RTL · ROM", Firmware),
+        ("Send firmware to UART bootloader…", UartFirmware),
         ("Attach device", Ask(Prompt::Device)),
         ("Peripheral SDK", Open(SDK.into())),
         ("Live devices", Panel(super::Panel::Devices)),
@@ -908,6 +916,18 @@ impl Ide {
                 preferences::save_activity_bar(self.activity_bar)?;
             }
             Action::ToggleExplorer => self.explorer = !self.explorer,
+            Action::Rtl | Action::Lab | Action::UartFirmware => {
+                let target = match a {
+                    Action::Rtl => ember_latch::Target::Design,
+                    Action::UartFirmware => ember_latch::Target::Firmware(
+                        self.current_binary()?,
+                        self.build_target().to_string(),
+                    ),
+                    _ => ember_latch::Target::Board,
+                };
+                ember_latch::open(self.project.root.clone(), target, cx);
+            }
+            Action::Firmware => self.export_firmware()?,
             Action::ToggleInspector if self.chat_open => {
                 self.close_chat(w, cx);
                 self.inspector = true;

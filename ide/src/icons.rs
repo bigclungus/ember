@@ -185,6 +185,9 @@ impl AssetSource for Assets {
         if let Some(data) = bytes(path) {
             return Ok(Some(Cow::Borrowed(data)));
         }
+        #[cfg(not(target_family = "wasm"))]
+        return ember_latch::Assets.load(path);
+        #[cfg(target_family = "wasm")]
         KitAssets.load(path)
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {

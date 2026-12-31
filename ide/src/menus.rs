@@ -20,6 +20,10 @@ gpui::actions!(
         Palette,
         ToggleActivityBar,
         ToggleListing,
+        OpenRtl,
+        OpenLab,
+        ExportFirmware,
+        SendFirmware,
         BuildProject,
         TestProject,
         RunProgram,
@@ -89,6 +93,12 @@ pub fn init(cx: &mut App) {
             M::action("Debug from Entry", DebugProgram),
             M::action("Stop", StopProgram),
         ]),
+        Menu::new("FPGA").items([
+            M::action("RTL Workbench…", OpenRtl),
+            M::action("Export Firmware for RTL", ExportFirmware),
+            M::action("Board Lab and UART…", OpenLab),
+            M::action("Send Firmware to UART Bootloader…", SendFirmware),
+        ]),
         Menu::new("Help").items([M::action("Ember Manual", ShowManual)]),
     ]);
 }
@@ -108,6 +118,7 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         OpenFolder=>Action::Folder,RefreshFolder=>Action::RefreshFolder,
         ReloadFile=>Action::ReloadFile,SaveFile=>Action::Save,SaveAll=>Action::SaveAll,
         LocalHistory=>Action::History,
+        OpenRtl=>Action::Rtl,OpenLab=>Action::Lab,ExportFirmware=>Action::Firmware,SendFirmware=>Action::UartFirmware,
         CloseTab=>Action::Close, QuickOpen=>Action::Ask(Prompt::Open),SearchAll=>Action::Ask(Prompt::Search),Palette=>Action::Ask(Prompt::Commands),
         ToggleActivityBar=>Action::ToggleActivityBar,
         ToggleListing=>Action::Split,BuildProject=>Action::Build,TestProject=>Action::Tests,RunProgram=>Action::Run,DebugProgram=>Action::Debug,StopProgram=>Action::Stop,

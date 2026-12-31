@@ -260,6 +260,13 @@ impl Ide {
                 Action::Chat,
             ),
             (
+                "rtl",
+                "chip",
+                "RTL workbench · Verilog, FPGA and UART",
+                false,
+                Action::Rtl,
+            ),
+            (
                 "help",
                 "book",
                 "Ember manual",

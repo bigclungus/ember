@@ -117,6 +117,9 @@ jobs:
       - name: Test desktop release and retry behavior
         if: runner.os == 'Linux'
         run: node --test ide/packaging/*.test.mjs
+      - name: Test board service, reservations and serial I/O
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s lab
       - name: Install GPUI and audio build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -169,7 +172,7 @@ jobs:
         run: |
           flags=()
           if [[ "$RUNNER_OS" == Linux ]]; then flags+=(--features ui-tests); fi
-          cargo test --manifest-path ide/Cargo.toml --release --locked "${flags[@]}"
+          cargo test --manifest-path ide/Cargo.toml --release --locked --workspace "${flags[@]}"
       - name: Package portable Linux build
         if: runner.os == 'Linux'
         run: |

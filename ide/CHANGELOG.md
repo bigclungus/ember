@@ -1,5 +1,12 @@
 # Ember IDE changelog
 
+## 0.1.29
+
+- Open Latch from **FPGA → RTL Workbench** in the current local folder. Edit Verilog and SystemVerilog, run Verilator testbenches and inspect live I/O, breakpoints and waveforms independently of the software CPU debugger.
+- Export an Ember or ASM build as a ROM image. Synthesize and route a Gowin design, check timing, pack it and load it on a Tang Nano 20K from the IDE.
+- Reserve a shared board in **Board Lab and UART**, watch serial output, queue for control, reset, program SRAM or send firmware to a compatible bootloader. The Linux host can opt in to persistent flash and HDMI capture.
+- Try **Open Tang Nano 20K UART probe example** from the RTL command palette. FPGA tools and the USB host service are installed separately.
+
 ## 0.1.28
 
 - Keep Ask and Agent working across tool calls when a relay returns extra response metadata or splits a reasoning item across stream events.

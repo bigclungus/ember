@@ -37,7 +37,7 @@ fn mark(action: &Action) -> Div {
         UpdateDeps | CheckUpdate => "cloud-download",
         ToggleActivityBar => "layout-activitybar-left",
         ToggleExplorer => "files",
-        ToggleInspector => "chip",
+        ToggleInspector | Rtl | Lab | Firmware | UartFirmware => "chip",
         Preferences => "settings-gear",
         Quit => "sign-out",
         _ => "chevron-right",
