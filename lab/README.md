@@ -1,6 +1,6 @@
 # Ember Lab
 
-Sign in from **Lab** or **Chat** in Ember desktop. The default relay is `https://apps.clung.us/ember-lab`. Complete sign-in in your browser and return to Ember. Both panels share a single in-memory session for up to 24 hours. Switching workspaces keeps it active. Signing out of either panel ends it for both. A board reservation has its own shorter timeout. Each authorized user can see the holder, queue, countdown, serial output and optional HDMI preview. Only the current holder can program, reset or transmit.
+Sign in from **Lab** or **Chat** in Ember desktop. The default relay is `https://apps.clung.us/ember-lab`. Complete sign-in in your browser and return to Ember. Both panels share a single session for up to 24 hours. Ember saves the hosted session in your operating system’s credential store so you can restart the IDE without resetting the expiry. If the store is unavailable, sign-in lasts only until the IDE closes or the session expires. Signing out of either panel ends it for both. A board reservation has its own shorter timeout. Each authorized user can see the holder, queue, countdown, serial output and optional HDMI preview. Only the current holder can program, reset or transmit.
 
 One Linux host owns the Tang Nano 20K. Both connection modes below share the same board lock, lease checks and hardware implementation. Run only one mode per board.
 
@@ -68,6 +68,8 @@ In **Lab**, click **Sign in**. When the local profile contains both `url` and `t
 
 ## Optional live HDMI
 
+Sign in and select **RTL → Lab → HDMI** to watch without taking control. You can open the viewer before capture starts. It retries automatically when the signal returns.
+
 On the host connect the Tang's HDMI output to a dedicated USB video capture device. Check that the chosen input really is the board before sharing it. In a private directory have a capture process atomically update a JPEG. For example, with a compatible V4L2 device and FFmpeg installed, run the following in a separate terminal as the service user.
 
 ```sh
@@ -76,7 +78,7 @@ ffmpeg -nostdin -loglevel error -f v4l2 -i /dev/video0 -vf 'fps=3,scale=960:-2' 
   -c:v mjpeg -q:v 4 -f image2 -update 1 -atomic_writing 1 -y ~/.config/ember/lab-private/preview.jpg
 ```
 
-Start the service with `--preview ~/.config/ember/lab-private/preview.jpg`. The IDE can display frames up to 2 MiB. Frames older than five seconds are hidden. The service never opens a camera on its own.
+Pass `--preview ~/.config/ember/lab-private/preview.jpg` to the bridge or standalone server. For a system service, use an absolute path readable inside its sandbox. A unit with `ProtectHome=yes` needs a location outside home directories. If the IDE keeps waiting for frames, verify that the running bridge uses the same file as the capture process and that its account can read it. The service accepts JPEG files up to 2 MiB with a modification time less than five seconds old. It never opens a camera on its own.
 
 ## Test without hardware
 

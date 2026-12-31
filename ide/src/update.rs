@@ -437,3 +437,48 @@ mod tests {
         assert_eq!(out, b"ok");
     }
 }
+
+#[cfg(all(test, debug_assertions, feature = "ui-tests"))]
+#[gpui::test]
+fn mode_switch_preserves_toolbar_and_update_access(cx: &mut gpui::TestAppContext) {
+    use crate::{Ide, Panel, Project};
+    use gpui::{Modifiers, px, size};
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("main.mbr"), "fn main() {}").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        let mut ide =
+            Ide::with_project(Project::open(folder.path()).unwrap(), "Ready".into(), w, c);
+        ide.activity_bar = true;
+        ide.update = select(
+            &[tests::release("ide-v1.0.0", "exe")],
+            Package::App("exe"),
+            &Version::new(0, 1, 0),
+        )
+        .unwrap();
+        ide
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| w.draw(c).clear(c));
+        ["Software", "RTL", "quick", "install", "run"].map(|key| {
+            cx.debug_bounds(key)
+                .unwrap_or_else(|| panic!("{key} missing"))
+        })
+    };
+    for width in [950., 1080., 1440.] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        let bounds = draw(cx);
+        let share = cx.debug_bounds("collab").unwrap();
+        cx.simulate_click(share.center(), Modifiers::none());
+        cx.read(|c| assert!(ide.read(c).panel == Panel::Share));
+        cx.simulate_click(bounds[1].center(), Modifiers::none());
+        assert_eq!(draw(cx), bounds);
+        cx.read(|c| assert!(ide.read(c).rtl_active));
+        assert!(cx.debug_bounds("collab").is_none());
+        cx.simulate_click(bounds[0].center(), Modifiers::none());
+        assert_eq!(draw(cx), bounds);
+        cx.read(|c| assert!(!ide.read(c).rtl_active && ide.read(c).panel == Panel::Share));
+        cx.simulate_click(share.center(), Modifiers::none());
+    }
+}

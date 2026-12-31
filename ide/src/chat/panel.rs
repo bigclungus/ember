@@ -390,6 +390,10 @@ impl Ide {
                             .text_color(rgb(MUTED))
                             .child("Sign out ends your session in Chat and Lab."),
                     )
+                    .when_some(
+                        self.account.read(cx).error().map(str::to_owned),
+                        |b, err| b.child(div().text_color(rgb(RED)).child(err)),
+                    )
                     .child(row().child(command(
                         "custom-relay",
                         "plug",

@@ -80,7 +80,15 @@ impl Latch {
         }
         c.notify();
     }
+    pub fn suspend(&mut self, w: &mut Window) {
+        self.suspended = true;
+        self.lab.clear_preview(w);
+        self.remember();
+    }
     pub fn resume(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if std::mem::take(&mut self.suspended) && self.tab == DockTab::Lab && self.dock {
+            self.start_lab(w, c);
+        }
         if self.tabs.is_empty() && !self.docs.is_empty() {
             self.activate(self.active, None, w, c)
         } else {

@@ -68,6 +68,7 @@ enum DockTab {
 }
 pub struct Latch {
     viewport: Option<Bounds<Pixels>>,
+    suspended: bool,
     docs: Vec<Document>,
     active: usize,
     tabs: Vec<usize>,
@@ -124,7 +125,7 @@ pub struct Latch {
 }
 impl Latch {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let account = cx.new(|_| Account::default());
+        let account = cx.new(Account::new);
         Self::new_with_account(path, account, window, cx)
     }
 
@@ -154,6 +155,7 @@ impl Latch {
             drives: vec![],
             pristine: false,
             viewport: None,
+            suspended: false,
             explorer: true,
             right: true,
             dock: true,

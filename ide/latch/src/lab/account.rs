@@ -5,6 +5,13 @@ use super::{
     login, *,
 };
 
+const KEYCHAIN_USER: &str = "Ember IDE";
+
+enum KeychainChange {
+    Save(Vec<u8>),
+    Forget(Vec<u8>),
+}
+
 #[derive(Default)]
 pub struct Account {
     client: Option<Arc<Client>>,
@@ -12,11 +19,97 @@ pub struct Account {
     signing_in: bool,
     error: Option<String>,
     expiry: Option<Task<()>>,
+    keychain: Option<Task<()>>,
     // A host override gets a separate account, used exclusively by Lab.
     private: bool,
 }
 
 impl Account {
+    pub fn new(c: &mut Context<Self>) -> Self {
+        let read = c.read_credentials(client::DEFAULT_URL);
+        c.spawn(async move |view, c| {
+            if let Ok(Some((user, bytes))) = read.await
+                && user == KEYCHAIN_USER
+            {
+                let _ = view.update(c, |s, c| s.restore(bytes, c));
+            }
+        })
+        .detach();
+        c.on_app_quit(|s, _| {
+            let pending = s.keychain.take();
+            async move {
+                if let Some(task) = pending {
+                    task.await;
+                }
+            }
+        })
+        .detach();
+        Self::default()
+    }
+
+    fn restore(&mut self, bytes: Vec<u8>, c: &mut Context<Self>) {
+        // A slow unlock must never override a new sign-in or a sign-out.
+        if self.version != 0 || self.private {
+            return;
+        }
+        match Client::from_saved_session(&bytes) {
+            Ok(client) => {
+                self.version += 1;
+                self.connect(client, c);
+                c.notify();
+            }
+            Err(_) => self.update_keychain(KeychainChange::Forget(bytes), c),
+        }
+    }
+
+    fn update_keychain(&mut self, change: KeychainChange, c: &mut Context<Self>) {
+        if self.private {
+            return;
+        }
+        // Serialize writes with sign-out, even if the keychain prompts for access.
+        let previous = self.keychain.take();
+        let version = self.version;
+        self.keychain = Some(c.spawn(async move |view, c| {
+            if let Some(task) = previous {
+                task.await;
+            }
+            let (result, message) = match change {
+                KeychainChange::Save(bytes) => (
+                    c.update(|c| c.write_credentials(client::DEFAULT_URL, KEYCHAIN_USER, &bytes))
+                        .await,
+                    "Couldn’t save this session. Unlock your credential store and sign in again to stay signed in after restarting.",
+                ),
+                KeychainChange::Forget(bytes) => {
+                    // Another IDE instance may already have signed in again.
+                    let result = match c.update(|c| c.read_credentials(client::DEFAULT_URL)).await {
+                        Ok(Some((user, stored))) if user == KEYCHAIN_USER && stored == bytes => {
+                            c.update(|c| c.delete_credentials(client::DEFAULT_URL)).await
+                        }
+                        Ok(_) => Ok(()),
+                        Err(e) => Err(e),
+                    };
+                    (result, "Couldn’t remove the saved session from your credential store.")
+                }
+            };
+            if result.is_err() {
+                let _ = view.update(c, |s, c| {
+                    if s.version == version {
+                        s.error = Some(message.into());
+                        c.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    fn clear_session(&mut self, c: &mut Context<Self>) -> Option<Arc<Client>> {
+        let client = self.client.take()?;
+        if let Some(bytes) = client.saved_session() {
+            self.update_keychain(KeychainChange::Forget(bytes), c);
+        }
+        Some(client)
+    }
+
     pub(super) fn for_lab(shared: Entity<Self>, c: &mut Context<Latch>) -> Entity<Self> {
         match login::Settings::profile() {
             Ok(None) => shared,
@@ -110,7 +203,12 @@ impl Account {
                     }
                     s.signing_in = false;
                     match result.take().unwrap() {
-                        Ok(client) => s.connect(client, c),
+                        Ok(client) => {
+                            if let Some(bytes) = client.saved_session() {
+                                s.update_keychain(KeychainChange::Save(bytes), c);
+                            }
+                            s.connect(client, c);
+                        }
                         Err(err) => s.error = Some(err.to_string()),
                     }
                     c.notify();
@@ -147,7 +245,7 @@ impl Account {
         self.expiry = None;
         self.signing_in = false;
         self.error = None;
-        if let Some(client) = self.client.take() {
+        if let Some(client) = self.clear_session(c) {
             let version = self.version;
             c.spawn(async move |view,c| {
                 if c.background_executor().spawn(async move {client.logout()}).await.is_err() {
@@ -182,7 +280,7 @@ impl Account {
 
     fn expire(&mut self, c: &mut Context<Self>) {
         self.version += 1;
-        self.client = None;
+        self.clear_session(c);
         self.error = Some(client::Expired.to_string());
         c.notify();
     }
@@ -214,6 +312,41 @@ mod tests {
         sync::Arc,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn saved_session_retains_its_absolute_expiration_and_only_accepts_hosted_sign_in() {
+        let token = "a".repeat(64);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let end = Some(now + 60_000);
+        let client = Client::signed_in(DEFAULT_URL, &token, end).unwrap();
+        let saved = client.saved_session().unwrap();
+        let restored = Client::from_saved_session(&saved).unwrap();
+        assert_eq!(restored.shared_bearer(), Some(token.as_str()));
+        assert!(restored.remaining().unwrap() <= Duration::from_secs(60));
+        assert!(restored.saved_session().unwrap() == saved);
+        for invalid in [
+            serde_json::json!({"token":token,"expires":now - 1}),
+            serde_json::json!({"token":token}),
+            serde_json::json!({"token":"bad","expires":end}),
+        ] {
+            assert!(Client::from_saved_session(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        }
+        assert!(
+            Client::new(DEFAULT_URL, &token)
+                .unwrap()
+                .saved_session()
+                .is_none()
+        );
+        assert!(
+            Client::signed_in("https://example.org/lab", &token, end)
+                .unwrap()
+                .saved_session()
+                .is_none()
+        );
+    }
 
     #[test]
     fn hosted_credential_never_comes_from_private_settings() {
@@ -248,6 +381,35 @@ mod tests {
                 .is_none()
         );
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn restoring_an_account_respects_sign_out_and_newer_sessions(cx: &mut gpui::TestAppContext) {
+    let account = cx.new(Account::new);
+    let token = "a".repeat(64);
+    let newer = "b".repeat(64);
+    let saved = cx.new(Account::new).update(cx, |s, c| {
+        s.set_test_session(&token, c);
+        s.client().unwrap().saved_session().unwrap()
+    });
+    account.update(cx, |s, c| {
+        s.restore(saved.clone(), c);
+        assert_eq!(s.bearer(), Some(token.as_str()));
+        s.invalidate(&token, c);
+        assert!(s.keychain.is_some());
+        s.restore(saved.clone(), c);
+        assert!(s.bearer().is_none());
+        s.set_test_session(&newer, c);
+        s.restore(saved.clone(), c);
+        assert_eq!(s.bearer(), Some(newer.as_str()));
+    });
+    cx.new(Account::new).update(cx, |s, c| {
+        s.sign_out(c);
+        s.restore(saved, c);
+        assert!(s.bearer().is_none());
+    });
+    cx.run_until_parked();
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

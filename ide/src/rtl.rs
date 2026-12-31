@@ -73,7 +73,7 @@ impl Ide {
                 if r.modal_open() {
                     r.perform(Op::Dismiss, w, c)
                 }
-                r.remember()
+                r.suspend(w)
             });
         }
         w.set_window_title(&format!("{}  ·  Ember", self.project.name));

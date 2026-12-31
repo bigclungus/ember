@@ -28,6 +28,7 @@ pub(super) struct State {
     pub serial: String,
     pub cursor: u64,
     pub lost: bool,
+    #[serde(default)]
     pub preview: bool,
     pub programmer: bool,
     pub persistent: bool,
@@ -52,6 +53,12 @@ impl std::fmt::Display for Expired {
     }
 }
 impl std::error::Error for Expired {}
+
+#[derive(Deserialize, serde::Serialize)]
+pub(super) struct Session {
+    pub token: String,
+    pub expires: Option<u64>,
+}
 
 pub(super) struct Client {
     pub url: String,
@@ -163,6 +170,25 @@ impl Client {
         );
         ensure!(!session.expired(), Expired);
         Ok(session)
+    }
+
+    // Only persist the hosted session and its original absolute deadline.
+    // Never accept a destination from the credential store.
+    pub fn saved_session(&self) -> Option<Vec<u8>> {
+        if !self.oidc || self.url != DEFAULT_URL {
+            return None;
+        }
+        let ms = self.expires?.duration_since(UNIX_EPOCH).ok()?.as_millis();
+        serde_json::to_vec(&Session {
+            token: self.token.clone(),
+            expires: Some(ms.try_into().ok()?),
+        })
+        .ok()
+    }
+
+    pub fn from_saved_session(bytes: &[u8]) -> Result<Self> {
+        let session: Session = serde_json::from_slice(bytes)?;
+        Self::signed_in(DEFAULT_URL, &session.token, session.expires)
     }
 
     pub fn shared_bearer(&self) -> Option<&str> {
@@ -280,18 +306,27 @@ impl Client {
     }
 
     pub fn picture(&self) -> Result<image::RgbaImage> {
+        ensure!(!self.expired(), Expired);
         let response = self
             .http
             .get(format!("{}/preview.jpg", self.url))
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
-            .context("HDMI preview unavailable")?;
-        ensure!(response.status().is_success(), "HDMI capture unavailable");
+            .context("Cannot reach HDMI preview. Retrying…")?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(Expired.into()),
+            404 => {
+                bail!("Waiting for HDMI frames. Check the Lab host’s capture and --preview path.")
+            }
+            n => bail!("HDMI preview unavailable (HTTP {n}). Retrying…"),
+        }
         let bytes = response
             .into_body()
             .with_config()
             .limit(2 * 1024 * 1024)
-            .read_to_vec()?;
+            .read_to_vec()
+            .context("Could not read HDMI frame. Retrying…")?;
         let mut decoder =
             image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
         let mut limits = image::Limits::default();
@@ -299,7 +334,10 @@ impl Client {
         limits.max_image_height = Some(2160);
         limits.max_alloc = Some(64 * 1024 * 1024);
         decoder.limits(limits);
-        let mut pixels = decoder.decode()?.into_rgba8();
+        let mut pixels = decoder
+            .decode()
+            .context("Invalid HDMI frame. Retrying…")?
+            .into_rgba8();
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2); // GPUI uses BGRA.
         }
@@ -308,13 +346,12 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     // Exercise the actual host protocol without opening any USB devices.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn lab_service_hands_off_between_two_ides() -> Result<()> {
+    pub fn host(preview: Option<&Path>) -> Result<(impl Drop, String)> {
         use std::io::{BufRead, BufReader};
         use std::process::{Child, Command as Process, Stdio};
         struct Fixture(Child);
@@ -335,21 +372,32 @@ mod tests {
 from server import Bench, Server
 from board import UART
 from types import SimpleNamespace
+from pathlib import Path
+import sys
 uart = UART(None, 115200)
 uart.ring.extend(b"OK\r\n")
 uart.cursor += 4
-with Server(("127.0.0.1", 0), Bench(uart, SimpleNamespace(loader=None, allow_flash=False)),
-            {"one": "a"*40, "two": "b"*40}) as server:
+pic = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+bench = Bench(uart, SimpleNamespace(loader=None, allow_flash=False), pic)
+with Server(("127.0.0.1", 0), bench, {"one": "a"*40, "two": "b"*40}) as server:
     print(server.server_port)
     server.serve_forever()
 "#,
                 ])
+                .args(preview)
                 .stdout(Stdio::piped())
                 .spawn()?,
         );
         let mut port = String::new();
         BufReader::new(proc.0.stdout.take().unwrap()).read_line(&mut port)?;
         let url = format!("http://127.0.0.1:{}", port.trim().parse::<u16>()?);
+        Ok((proc, url))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lab_service_hands_off_between_two_ides() -> Result<()> {
+        let (_host, url) = host(None)?;
         let first = Client::new(&url, &"a".repeat(40))?;
         let second = Client::new(&url, &"b".repeat(40))?;
         first.send(Command::Take, None, &[])?;

@@ -1,5 +1,12 @@
 # Ember IDE changelog
 
+## 0.1.32
+
+- Keep the toolbar steady when switching between Software and RTL. Share workspace stays in Software, and both modes show available updates in the status bar.
+- Resize the RTL bottom panel once for Waveforms, Console, Tests, Hardware and Lab.
+- Restore the shared Chat and Lab sign-in from the operating system’s credential store after restart. The original 24-hour expiry still applies.
+- Open HDMI in Lab before the first frame arrives. The viewer reports capture problems and retries automatically without needing control of the board.
+
 ## 0.1.31
 
 - Sign in once from Chat or Lab in Ember desktop. Both use the same 24-hour session, even when switching workspaces. Each workspace still starts with a fresh chat.

@@ -460,16 +460,19 @@ impl Latch {
         };
         head = head
             .child(
-                button("lab-hdmi", "HDMI", state.preview, c, |s, w, _| {
+                button("lab-hdmi", "HDMI", true, c, |s, w, c| {
                     s.lab.show_preview = !s.lab.show_preview;
-                    if !s.lab.show_preview {
+                    if s.lab.show_preview {
+                        s.fetch_preview(w, c);
+                    } else {
                         s.lab.clear_preview(w);
                     }
                 })
-                .when(lab.show_preview && state.preview, |b| b.bg(t.select)),
+                .debug_selector(|| "lab-hdmi".into())
+                .tooltip(|w, c| Tooltip::new("Toggle HDMI preview").build(w, c))
+                .when(lab.show_preview, |b| b.bg(t.select)),
             )
             .when(!state.mine && !state.queued(), |b| b.child(disconnect));
-        let show = lab.show_preview && state.preview;
         let mut body = row()
             .flex_1()
             .min_h_0()
@@ -482,7 +485,7 @@ impl Latch {
                     .child(self.deploy(state, c)),
             )
             .child(self.terminal(state, c));
-        if show {
+        if lab.show_preview {
             let video = div()
                 .h_full()
                 .w(px((width * 0.25).clamp(190., 540.)))
@@ -499,15 +502,20 @@ impl Latch {
                         .object_fit(ObjectFit::Contain),
                 )
             } else {
-                video.child(if lab.preview_error {
-                    "No signal"
-                } else {
-                    "Connecting HDMI…"
-                })
+                video.child(
+                    div().p_2().whitespace_normal().text_center().child(
+                        lab.preview_error
+                            .clone()
+                            .unwrap_or_else(|| "Connecting HDMI…".into()),
+                    ),
+                )
             });
         }
-        let notice = lab.alert.as_ref().or(if lab.message.is_empty() {
-            state.error.as_ref()
+        let notice = lab.alert.as_deref().or(if lab.message.is_empty() {
+            state
+                .error
+                .as_deref()
+                .or_else(|| lab.account.read(c).error())
         } else {
             None
         });
@@ -523,9 +531,9 @@ impl Latch {
                         .bg(t.dim)
                         .truncate()
                         .text_color(if notice.is_some() { t.amber } else { t.sub })
-                        .child(notice.unwrap_or(&lab.message).clone())
+                        .child(notice.unwrap_or(&lab.message).to_owned())
                         .tooltip({
-                            let text = notice.unwrap_or(&lab.message).clone();
+                            let text = notice.unwrap_or(&lab.message).to_owned();
                             move |w, c| Tooltip::new(text.clone()).build(w, c)
                         }),
                 )

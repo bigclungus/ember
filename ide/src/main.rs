@@ -213,7 +213,7 @@ impl Ide {
         ide
     }
     fn with_project(project: Project, status: String, w: &mut Window, cx: &mut Cx) -> Self {
-        let account = cx.new(|_| ember_latch::Account::default());
+        let account = cx.new(ember_latch::Account::new);
         cx.observe_in(&account, w, |s, _, w, cx| {
             s.sync_account(w, cx);
             cx.notify();

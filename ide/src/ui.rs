@@ -1060,14 +1060,8 @@ impl Ide {
     }
 }
 #[cfg(not(target_family = "wasm"))]
-impl Render for Ide {
-    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        if self.panel != Panel::Hidden {
-            self.previous_panel = self.panel;
-        }
-        // Preserve the requested split sizes across resizes. Leave enough space
-        // for the editor and the compact panel controls at minimum window width.
-        let (explorer_width, right_width) = self.pane_widths(w);
+impl Ide {
+    fn software_status(&self, cx: &mut Cx) -> Div {
         let errors = self.output.as_ref().map_or(0, |o| o.diagnostics.len());
         let status_color = if errors > 0 {
             RED
@@ -1090,7 +1084,8 @@ impl Render for Ide {
         } else {
             "Text"
         };
-        let foot = row()
+        row()
+            .w_full()
             .h(px(25.))
             .gap(px(6.))
             .px_2()
@@ -1121,20 +1116,6 @@ impl Render for Ide {
                     .text_color(rgb(0xb6c2d4))
                     .child(self.status.clone()),
             )
-            .when(self.package_command.is_some(), |b| {
-                b.child(
-                    button("package-command", "Copy install command", cx, |s, _, cx| {
-                        s.copy_install_command(cx)
-                    })
-                    .text_color(rgb(ORANGE)),
-                )
-            })
-            .when_some(self.update.as_ref(), |b, u| {
-                b.child(
-                    button("install", u.label(), cx, |s, w, cx| s.install_update(w, cx))
-                        .text_color(rgb(ORANGE)),
-                )
-            })
             .when(!path.is_empty(), |b| {
                 b.child(div().max_w(px(275.)).truncate().child(path.clone()))
                     .child(rule())
@@ -1154,6 +1135,52 @@ impl Render for Ide {
                     )
                     .child(rule())
                     .child(row().gap_1().px_1().child(file_mark(path)).child(kind))
+            })
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+impl Render for Ide {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.panel != Panel::Hidden {
+            self.previous_panel = self.panel;
+        }
+        // Preserve the requested split sizes across resizes. Leave enough space
+        // for the editor and the compact panel controls at minimum window width.
+        let (explorer_width, right_width) = self.pane_widths(w);
+        let status = if self.rtl_active
+            && let Some(rtl) = &self.rtl
+        {
+            rtl.update(cx, |view, c| view.footer(content_size(w).0, c))
+                .into_any_element()
+        } else {
+            self.software_status(cx).into_any_element()
+        };
+        // The active editor supplies its own status. Update controls belong to the
+        // application and stay pinned outside either editor’s scrollable content.
+        let foot = row()
+            .flex_none()
+            .h(px(25.))
+            .bg(rgb(BAR))
+            .text_size(px(12.))
+            .text_color(rgb(ORANGE))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(status))
+            .when(self.package_command.is_some(), |b| {
+                b.child(
+                    button("package-command", "Copy install command", cx, |s, _, cx| {
+                        s.copy_install_command(cx)
+                    })
+                    .h_full(),
+                )
+            })
+            .when_some(self.update.as_ref(), |b, u| {
+                b.child(
+                    button("install", u.label(), cx, |s, w, cx| s.install_update(w, cx))
+                        .h_full()
+                        .debug_selector(|| "install".into()),
+                )
+            })
+            .when(self.installing, |b| {
+                b.child(div().px_2().child("Updating Ember…"))
             });
         menus::handlers(col(), self.prefs.visible, cx)
             .size_full()
@@ -1274,7 +1301,7 @@ impl Render for Ide {
                             .child(self.cpu(cx).w(px(right_width)))
                     }),
             )
-            .when(!self.rtl_active, |b| b.child(foot))
+            .child(foot)
             .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)))
             .when(self.prefs.visible, |b| b.child(self.preferences(cx)))
             .when(self.history.visible(), |b| {

@@ -32,7 +32,10 @@ impl Ide {
                         ide.update = Some(update);
                     }
                     Ok(None) if manual => {
-                        ide.status = format!("Ember {} is up to date", env!("CARGO_PKG_VERSION"))
+                        ide.status = format!("Ember {} is up to date", env!("CARGO_PKG_VERSION"));
+                        if ide.rtl_active {
+                            ide.rtl_message = Some(ide.status.clone());
+                        }
                     }
                     Err(error) if manual => ide.error(error),
                     _ => return,

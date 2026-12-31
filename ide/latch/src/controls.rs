@@ -369,7 +369,6 @@ impl Latch {
                 self.zoomed = false;
                 self.dock = true;
                 self.tab = DockTab::Lab;
-                self.fpga.height = self.fpga.height.max(360.);
                 self.start_lab(w, c);
             }
             Hw(action) => self.hardware_action(action, w, c),

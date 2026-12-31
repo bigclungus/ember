@@ -115,7 +115,6 @@ struct Run {
     firmware: Option<String>,
 }
 pub(super) struct Panel {
-    pub height: f32,
     pub board_fraction: f32,
     page: Page,
     config: Settings,
@@ -171,7 +170,6 @@ impl Panel {
         })
         .detach();
         Self {
-            height: 363.,
             board_fraction: DEFAULT_BOARD_FRACTION,
             page: Page::Setup,
             config: Settings::default(),

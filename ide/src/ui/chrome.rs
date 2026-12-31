@@ -92,14 +92,15 @@ impl Ide {
                             c,
                         )
                     })
+                    .debug_selector(|| name.into())
                     .h(px(25.))
-                    .px(px(9.))
+                    .w(px(if hardware { 45. } else { 80. }))
+                    .justify_center()
                     .rounded(px(4.))
                     .text_size(px(12.))
                     .text_color(rgb(if hardware == rtl { TEXT } else { MUTED }))
-                    .when(hardware == rtl, |b| {
-                        b.bg(rgb(ACTIVE)).font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(hardware == rtl, |b| b.bg(rgb(ACTIVE)))
                     .when(hardware != rtl, |b| b.hover(|b| b.bg(rgb(HOVER))))
                     .child(name)
                     .tooltip(tip(if hardware {
@@ -139,6 +140,7 @@ impl Ide {
         let quick = hit("quick", cx, |s, w, cx| {
             s.act(Action::Ask(Prompt::Open), w, cx)
         })
+        .debug_selector(|| "quick".into())
         .w(px(query_width))
         .h(px(29.))
         .px_2()
@@ -163,7 +165,13 @@ impl Ide {
                 "Ctrl P"
             }))
         });
-        let mut actions = row().flex_none().justify_end().gap(px(3.));
+        // Reserve the same space for the longest action group in either mode.
+        // Otherwise the centered search field jumps when RTL tools appear.
+        let mut actions = row()
+            .flex_none()
+            .min_w(px(if width < 950. { 335. } else { 450. }))
+            .justify_end()
+            .gap(px(3.));
         if rtl {
             for (id, icon, help, op) in [
                 (
@@ -256,7 +264,7 @@ impl Ide {
                     cx,
                 ));
         }
-        if show_flash && width < 760. {
+        if show_flash && width < 950. {
             actions = actions.child(shortcut(
                 "flash",
                 "chip",
@@ -277,13 +285,16 @@ impl Ide {
                     Action::Flash,
                     cx,
                 )
+                .w(px(136.))
+                .justify_center()
                 .text_color(rgb(if flash_busy { MUTED } else { TEXT })),
             );
         }
         let run = hit("run", cx, move |s, w, cx| s.act(act.clone(), w, cx))
             .gap(px(6.))
-            .pl(px(11.))
-            .pr(px(13.))
+            .w(px(96.))
+            .debug_selector(|| "run".into())
+            .justify_center()
             .h(px(29.))
             .ml(px(5.))
             .rounded(px(5.))
@@ -293,7 +304,7 @@ impl Ide {
             .hover(|b| b.bg(rgb(0xffab87)))
             .tooltip(tip(format!("{what}  ·  F5")))
             .child(glyph(name, 15., 0x22160f))
-            .when(!debugging || width > 870., |b| b.child(what));
+            .child(what);
         gpui_component::TitleBar::new()
             .h(px(47.))
             .bg(rgb(BAR))
@@ -418,7 +429,7 @@ impl Ide {
                 "help",
                 "book",
                 "Ember manual",
-                self.project.active == MANUAL,
+                !self.rtl_active && self.project.active == MANUAL,
                 Action::Help,
             ),
             (
@@ -440,6 +451,9 @@ impl Ide {
                 Action::Preferences,
             ),
         ] {
+            if id == "collab" && self.rtl_active {
+                continue;
+            }
             if id == "help" {
                 rail = rail.child(div().flex_1());
             }
@@ -456,6 +470,7 @@ impl Ide {
             };
             rail = rail.child(
                 hit(id, cx, move |s, w, cx| s.act(a.clone(), w, cx))
+                    .debug_selector(|| id.into())
                     .relative()
                     .w_full()
                     .h(px(42.))

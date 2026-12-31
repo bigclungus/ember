@@ -928,6 +928,7 @@ impl Latch {
         }
         head = head.child(icon("collapse", "@chevron-down", "Hide panel", Op::Dock, c));
         let mut body = col()
+            .debug_selector(|| "rtl-dock".into())
             .bg(t.panel)
             .h(px(height))
             .flex_none()
@@ -1048,7 +1049,7 @@ impl Latch {
                 ),
         )
     }
-    fn footer(&self, width: f32, c: &Context<Self>) -> Stateful<Div> {
+    pub fn footer(&self, width: f32, c: &Context<Self>) -> Stateful<Div> {
         let t = theme(c);
         let errors = self.log.matches("%Error").count().max(self.failed as usize);
         let warnings = self.log.matches("%Warning").count();
@@ -1075,6 +1076,7 @@ impl Latch {
         };
         let mut foot = row()
             .id("rtl-status")
+            .w_full()
             .overflow_x_scroll()
             .h(px(25.))
             .flex_none()
@@ -1269,18 +1271,19 @@ impl Latch {
     }
 }
 
+// Reserve space for the Lab controls even when resizing from a different tab.
+fn dock_height(requested: f32, viewport: Bounds<Pixels>) -> f32 {
+    let max = f32::from(viewport.size.height) - 123.;
+    requested.clamp(185., max.max(185.))
+}
+
 impl Render for Latch {
     fn render(&mut self, w: &mut Window, c: &mut Context<Self>) -> impl IntoElement {
         let t = theme(c);
         let viewport = self
             .viewport
             .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
-        let max = f32::from(viewport.size.height) - 148.;
-        let h = if matches!(self.tab, DockTab::Hardware | DockTab::Lab) {
-            self.fpga.height.clamp(185., max.max(185.))
-        } else {
-            self.dock_height.clamp(110., max.max(110.))
-        };
+        let h = dock_height(self.dock_height, viewport);
         let width = f32::from(viewport.size.width);
         let (left, right) = self.panel_sizes(width);
         let mut work = div()
@@ -1340,7 +1343,6 @@ impl Render for Latch {
         if !self.zoomed {
             shell = shell.child(self.dock(h, width, c))
         }
-        shell = shell.child(self.footer(width, c));
         if let Some(kind) = self.modal.as_ref() {
             shell = shell.child(self.popup(kind, c))
         }
@@ -1370,12 +1372,8 @@ impl Render for Latch {
                             s.fpga.board_fraction = fpga::board_split(board_width, x) / board_width;
                         }
                         Divider::Bottom => {
-                            let height = f32::from(viewport.bottom() - e.position.y) - 25.;
-                            if matches!(s.tab, DockTab::Hardware | DockTab::Lab) {
-                                s.fpga.height = height;
-                            } else {
-                                s.dock_height = height;
-                            }
+                            let height = f32::from(viewport.bottom() - e.position.y);
+                            s.dock_height = dock_height(height, viewport);
                         }
                     }
                     c.notify()
@@ -1414,5 +1412,46 @@ impl Render for Latch {
                 c.stop_propagation();
                 c.notify();
             }))
+    }
+}
+
+#[cfg(all(test, debug_assertions, feature = "ui-tests"))]
+#[gpui::test]
+fn rtl_tabs_share_the_resized_dock(cx: &mut gpui::TestAppContext) {
+    let project = tempfile::tempdir().unwrap();
+    fs::write(project.path().join("top.v"), "module top; endmodule").unwrap();
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, c| {
+        let mut latch = Latch::new(Some(project.path().to_owned()), w, c);
+        latch.dock_height = 220.;
+        latch
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    let show = |cx: &mut gpui::VisualTestContext, op| {
+        cx.update(|w, c| view.update(c, |s, c| s.perform(op, w, c)));
+        cx.run_until_parked();
+        cx.update(|w, c| w.draw(c).clear(c));
+        cx.debug_bounds("rtl-dock").unwrap()
+    };
+    let original = show(cx, Op::ShowConsole(false));
+    assert_eq!(show(cx, Op::Hw(fpga::Action::Show)), original);
+
+    let from = point(original.center().x, original.top() + px(1.));
+    let to = point(from.x, from.y - px(56.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|w, c| w.draw(c).clear(c));
+    let resized = cx.debug_bounds("rtl-dock").unwrap();
+    assert_eq!(resized.top(), to.y);
+    cx.read(|c| assert_eq!(px(view.read(c).session().dock), resized.size.height));
+    for op in [
+        Op::Lab,
+        Op::Tests,
+        Op::ShowConsole(true),
+        Op::ShowConsole(false),
+    ] {
+        assert_eq!(show(cx, op), resized);
     }
 }

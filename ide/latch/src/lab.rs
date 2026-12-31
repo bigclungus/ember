@@ -131,7 +131,7 @@ pub(super) struct Lab {
     show_preview: bool,
     preview: Option<Arc<RenderImage>>,
     preview_pending: bool,
-    preview_error: bool,
+    preview_error: Option<String>,
     next_preview: Instant,
 }
 
@@ -169,7 +169,7 @@ impl Lab {
             show_preview: false,
             preview: None,
             preview_pending: false,
-            preview_error: false,
+            preview_error: None,
             next_preview: Instant::now(),
         }
     }
@@ -237,7 +237,8 @@ impl Lab {
         }
     }
 
-    fn clear_preview(&mut self, w: &mut Window) {
+    pub(super) fn clear_preview(&mut self, w: &mut Window) {
+        self.preview_error = None;
         if let Some(image) = self.preview.take() {
             let _ = w.drop_image(image);
         }
@@ -341,6 +342,7 @@ impl Latch {
         self.lab.alert = None;
         self.lab.error = None;
         self.lab.clear_preview(w);
+        self.lab.show_preview = false;
         self.lab.preview_pending = false;
         self.lab.confirmation = None;
         self.lab.terminal = Terminal::default();
@@ -367,6 +369,8 @@ impl Latch {
             self.lab.state = None;
         }
         self.lab.clear_preview(w);
+        self.lab.preview_pending = false;
+        self.lab.next_preview = Instant::now();
         c.spawn_in(w, async move |view, c| {
             // A user may return to their code while /take is still in
             // flight. Fetch the new queue position at least once, then
@@ -376,7 +380,7 @@ impl Latch {
                 let Ok(Ok(Some(cursor))) = c.update(|_, c| {
                     view.update(c, |s, _| {
                         let lab = &s.lab;
-                        let visible = s.tab == DockTab::Lab && s.dock;
+                        let visible = !s.suspended && s.tab == DockTab::Lab && s.dock;
                         (lab.version == version
                             && lab.client.is_some()
                             && (visible || Instant::now() < queue_until))
@@ -396,7 +400,7 @@ impl Latch {
                         if lab.version != version || lab.client.is_none() {
                             return None;
                         }
-                        let visible = s.tab == DockTab::Lab && s.dock;
+                        let visible = !s.suspended && s.tab == DockTab::Lab && s.dock;
                         let mut delay = if visible { 180 } else { 1500 };
                         let changed;
                         match reply {
@@ -418,14 +422,18 @@ impl Latch {
                                 {
                                     lab.scroll.scroll_to_bottom();
                                 }
-                                if !state.preview || !visible {
+                                // The flag is a snapshot of frame freshness. The camera
+                                // can start between polls, or a bridge can omit the hint.
+                                let was_live = lab.state.as_ref().is_some_and(|s| s.preview);
+                                if !visible || (was_live && !state.preview) {
                                     lab.clear_preview(w);
                                 }
                                 let fetch = visible
-                                    && state.preview
+                                    && !s.zoomed
                                     && lab.show_preview
                                     && !lab.preview_pending
-                                    && Instant::now() >= lab.next_preview;
+                                    && ((state.preview && !was_live)
+                                        || Instant::now() >= lab.next_preview);
                                 lab.state = Some(state);
                                 lab.error = None;
                                 if fetch {
@@ -467,33 +475,52 @@ impl Latch {
     }
 
     fn fetch_preview(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.lab.preview_pending {
+            return;
+        }
         let Some(client) = self.lab.client.clone() else {
             return;
         };
+        let version = self.lab.version;
         self.lab.preview_pending = true;
         self.lab.next_preview = Instant::now() + Duration::from_millis(350);
         c.spawn_in(w, async move |view, c| {
-            let source = client.clone();
             let frame = c
                 .background_executor()
-                .spawn(async move { source.picture() })
+                .spawn(async move { client.picture() })
                 .await;
             let _ = c.update(|w, c| {
                 view.update(c, |s, c| {
                     let lab = &mut s.lab;
-                    if !lab.client.as_ref().is_some_and(|a| Arc::ptr_eq(a, &client)) {
+                    if lab.version != version {
                         return;
                     }
                     lab.preview_pending = false;
                     lab.clear_preview(w);
-                    if lab.show_preview && lab.state.as_ref().is_some_and(|state| state.preview) {
-                        lab.preview_error = frame.is_err();
-                        if let Ok(image) = frame {
+                    if !lab.show_preview
+                        || lab.state.is_none()
+                        || s.tab != DockTab::Lab
+                        || !s.dock
+                        || s.suspended
+                        || s.zoomed
+                    {
+                        return;
+                    }
+                    match frame {
+                        Ok(image) => {
                             lab.preview =
                                 Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])));
                         }
-                        c.notify();
+                        Err(e) if e.is::<client::Expired>() && !lab.pending => {
+                            s.expire_lab(c);
+                            return;
+                        }
+                        Err(e) => {
+                            lab.preview_error = Some(e.to_string());
+                            lab.next_preview = Instant::now() + Duration::from_secs(3);
+                        }
                     }
+                    c.notify();
                 })
             });
         })
@@ -687,4 +714,61 @@ fn approval_requires_identical_client_and_current_lease(cx: &mut gpui::TestAppCo
             assert!(lab.reservation().is_err());
         })
     });
+}
+
+#[cfg(all(test, debug_assertions, feature = "ui-tests", target_os = "linux"))]
+#[gpui::test]
+fn hdmi_viewer_can_open_before_capture_starts(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("preview.jpg");
+    let (_host, url) = client::tests::host(Some(&picture)).unwrap();
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, c| Latch::new(Some(dir.path().to_owned()), w, c));
+    cx.update(|w, c| {
+        view.update(c, |s, c| {
+            s.lab.client = Some(Arc::new(Client::new(&url, &"a".repeat(40)).unwrap()));
+            s.perform(Op::Lab, w, c);
+        });
+    });
+    cx.run_until_parked();
+    let click = cx.debug_bounds("lab-hdmi").unwrap().center();
+    cx.simulate_click(click, Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|c| {
+        let lab = &view.read(c).lab;
+        let state = lab.state.as_ref().unwrap();
+        assert!(!state.mine && !state.preview);
+        assert!(lab.show_preview && lab.preview.is_none() && lab.preview_error.is_some());
+    });
+
+    // The next /state reports a fresh frame. Resume without another click
+    // or waiting for the slower retry timer after the initial 404.
+    image::RgbImage::new(16, 9).save(&picture).unwrap();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.read(|c| {
+        let lab = &view.read(c).lab;
+        assert!(lab.preview_error.is_none());
+        assert_eq!(
+            lab.preview.as_ref().unwrap().as_bytes(0).unwrap().len(),
+            16 * 9 * 4
+        );
+    });
+    cx.update(|w, c| view.update(c, |s, _| s.suspend(w)));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.read(|c| assert!(view.read(c).lab.preview.is_none()));
+    cx.update(|w, c| view.update(c, |s, c| s.resume(w, c)));
+    cx.run_until_parked();
+    cx.read(|c| assert!(view.read(c).lab.preview.is_some()));
+    fs::remove_file(&picture).unwrap();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.read(|c| {
+        let lab = &view.read(c).lab;
+        assert!(lab.show_preview && lab.preview.is_none());
+    });
+    cx.simulate_click(click, Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|c| assert!(!view.read(c).lab.show_preview));
 }

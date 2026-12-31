@@ -1,5 +1,5 @@
 //! Browser OIDC with PKCE. Use the configured authorization server only,
-//! redeem the code on the desktop and keep the lab session in memory.
+//! redeem the code on the desktop and discard the identity provider tokens.
 use super::client::{self, Client, DEFAULT_URL};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -83,12 +83,6 @@ struct Exchange {
 struct Identity {
     id_token: String,
 }
-#[derive(Deserialize)]
-struct Session {
-    token: String,
-    expires: Option<u64>,
-}
-
 impl Login {
     pub fn start(private: bool) -> Result<Start> {
         let config = if private {
@@ -232,7 +226,7 @@ impl Login {
             403 => bail!("This account doesn’t have access to Ember Lab."),
             _ => bail!("Couldn’t open a lab session. Sign in again."),
         }
-        let session: Session = reply
+        let session: client::Session = reply
             .into_body()
             .with_config()
             .limit(4096)
