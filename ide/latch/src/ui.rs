@@ -1279,6 +1279,7 @@ fn dock_height(requested: f32, viewport: Bounds<Pixels>) -> f32 {
 
 impl Render for Latch {
     fn render(&mut self, w: &mut Window, c: &mut Context<Self>) -> impl IntoElement {
+        self.stop_hidden_video(w, c);
         let t = theme(c);
         let viewport = self
             .viewport

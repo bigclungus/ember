@@ -80,9 +80,9 @@ impl Latch {
         }
         c.notify();
     }
-    pub fn suspend(&mut self, w: &mut Window) {
+    pub fn suspend(&mut self, w: &mut Window, c: &App) {
         self.suspended = true;
-        self.lab.clear_preview(w);
+        self.lab.clear_preview(w, c);
         self.remember();
     }
     pub fn resume(&mut self, w: &mut Window, c: &mut Context<Self>) {

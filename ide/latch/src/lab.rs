@@ -9,6 +9,7 @@ mod account;
 pub use account::Account;
 mod client;
 mod login;
+mod video;
 mod view;
 
 struct Payload {
@@ -129,8 +130,9 @@ pub(super) struct Lab {
     firmware: Option<Payload>,
     firmware_project: PathBuf,
     show_preview: bool,
-    preview: Option<Arc<RenderImage>>,
-    preview_pending: bool,
+    preview: Option<Entity<video::Screen>>,
+    preview_task: Option<Task<()>>,
+    retry_stream: Instant,
     preview_error: Option<String>,
     next_preview: Instant,
 }
@@ -168,7 +170,8 @@ impl Lab {
             firmware_project: PathBuf::new(),
             show_preview: false,
             preview: None,
-            preview_pending: false,
+            preview_task: None,
+            retry_stream: Instant::now(),
             preview_error: None,
             next_preview: Instant::now(),
         }
@@ -237,11 +240,16 @@ impl Lab {
         }
     }
 
-    pub(super) fn clear_preview(&mut self, w: &mut Window) {
-        self.preview_error = None;
-        if let Some(image) = self.preview.take() {
-            let _ = w.drop_image(image);
+    fn drop_frame(&mut self, w: &mut Window, c: &App) {
+        if let Some(screen) = self.preview.take() {
+            let _ = w.drop_image(screen.read(c).frame.clone());
         }
+    }
+    pub(super) fn clear_preview(&mut self, w: &mut Window, c: &App) {
+        self.preview_task = None;
+        self.preview_error = None;
+        self.retry_stream = Instant::now();
+        self.drop_frame(w, c);
     }
 }
 
@@ -341,9 +349,8 @@ impl Latch {
         self.lab.state = None;
         self.lab.alert = None;
         self.lab.error = None;
-        self.lab.clear_preview(w);
+        self.lab.clear_preview(w, c);
         self.lab.show_preview = false;
-        self.lab.preview_pending = false;
         self.lab.confirmation = None;
         self.lab.terminal = Terminal::default();
         self.lab.line.update(c, |q, c| q.set_value("", w, c));
@@ -368,8 +375,7 @@ impl Latch {
         if !self.flash_active() {
             self.lab.state = None;
         }
-        self.lab.clear_preview(w);
-        self.lab.preview_pending = false;
+        self.lab.clear_preview(w, c);
         self.lab.next_preview = Instant::now();
         c.spawn_in(w, async move |view, c| {
             // A user may return to their code while /take is still in
@@ -425,13 +431,17 @@ impl Latch {
                                 // The flag is a snapshot of frame freshness. The camera
                                 // can start between polls, or a bridge can omit the hint.
                                 let was_live = lab.state.as_ref().is_some_and(|s| s.preview);
-                                if !visible || (was_live && !state.preview) {
-                                    lab.clear_preview(w);
+                                if !visible
+                                    || (was_live
+                                        && !state.preview
+                                        && lab.retry_stream > Instant::now())
+                                {
+                                    lab.clear_preview(w, c);
                                 }
                                 let fetch = visible
                                     && !s.zoomed
                                     && lab.show_preview
-                                    && !lab.preview_pending
+                                    && lab.preview_task.is_none()
                                     && ((state.preview && !was_live)
                                         || Instant::now() >= lab.next_preview);
                                 lab.state = Some(state);
@@ -453,7 +463,7 @@ impl Latch {
                                 changed = lab.error.as_ref() != Some(&message);
                                 lab.error = Some(message);
                                 lab.state = None;
-                                lab.clear_preview(w);
+                                lab.clear_preview(w, c);
                                 lab.confirmation = None;
                                 delay = 2500;
                             }
@@ -470,59 +480,6 @@ impl Latch {
                     .timer(Duration::from_millis(delay))
                     .await;
             }
-        })
-        .detach();
-    }
-
-    fn fetch_preview(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.lab.preview_pending {
-            return;
-        }
-        let Some(client) = self.lab.client.clone() else {
-            return;
-        };
-        let version = self.lab.version;
-        self.lab.preview_pending = true;
-        self.lab.next_preview = Instant::now() + Duration::from_millis(350);
-        c.spawn_in(w, async move |view, c| {
-            let frame = c
-                .background_executor()
-                .spawn(async move { client.picture() })
-                .await;
-            let _ = c.update(|w, c| {
-                view.update(c, |s, c| {
-                    let lab = &mut s.lab;
-                    if lab.version != version {
-                        return;
-                    }
-                    lab.preview_pending = false;
-                    lab.clear_preview(w);
-                    if !lab.show_preview
-                        || lab.state.is_none()
-                        || s.tab != DockTab::Lab
-                        || !s.dock
-                        || s.suspended
-                        || s.zoomed
-                    {
-                        return;
-                    }
-                    match frame {
-                        Ok(image) => {
-                            lab.preview =
-                                Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])));
-                        }
-                        Err(e) if e.is::<client::Expired>() && !lab.pending => {
-                            s.expire_lab(c);
-                            return;
-                        }
-                        Err(e) => {
-                            lab.preview_error = Some(e.to_string());
-                            lab.next_preview = Instant::now() + Duration::from_secs(3);
-                        }
-                    }
-                    c.notify();
-                })
-            });
         })
         .detach();
     }
@@ -750,11 +707,18 @@ fn hdmi_viewer_can_open_before_capture_starts(cx: &mut gpui::TestAppContext) {
         let lab = &view.read(c).lab;
         assert!(lab.preview_error.is_none());
         assert_eq!(
-            lab.preview.as_ref().unwrap().as_bytes(0).unwrap().len(),
+            lab.preview
+                .as_ref()
+                .unwrap()
+                .read(c)
+                .frame
+                .as_bytes(0)
+                .unwrap()
+                .len(),
             16 * 9 * 4
         );
     });
-    cx.update(|w, c| view.update(c, |s, _| s.suspend(w)));
+    cx.update(|w, c| view.update(c, |s, c| s.suspend(w, c)));
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     cx.read(|c| assert!(view.read(c).lab.preview.is_none()));

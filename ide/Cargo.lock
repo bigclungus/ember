@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ide"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1956,6 +1956,7 @@ name = "ember-latch"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "base64 0.21.7",
  "directories",
  "getrandom 0.4.4",

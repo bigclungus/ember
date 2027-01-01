@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use std::{
     fs,
-    io::{Cursor, Read},
+    io::{BufRead, Cursor, Read},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -13,6 +13,7 @@ use std::{
 pub(super) const DEFAULT_URL: &str = "https://apps.clung.us/ember-lab";
 pub(super) const UART_LIMIT: usize = 1024 * 1024;
 pub(super) const FS_LIMIT: usize = 8 * UART_LIMIT;
+const FRAME_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize, PartialEq)]
 pub(super) struct State {
@@ -305,6 +306,56 @@ impl Client {
         Ok(reply["message"].as_str().unwrap_or("Done").into())
     }
 
+    pub fn stream(&self) -> Result<Option<ureq::BodyReader<'static>>> {
+        ensure!(!self.expired(), Expired);
+        // A healthy stream can run for hours. Limit each transport read
+        // rather than applying the board API's deadline to the entire body.
+        let timeout = Some(Duration::from_secs(5));
+        let response = self
+            .http
+            .get(format!("{}/preview.mjpg", self.url))
+            .config()
+            .timeout_global(None)
+            .timeout_resolve(timeout)
+            .timeout_connect(timeout)
+            .timeout_send_request(timeout)
+            .timeout_recv_response(timeout)
+            .timeout_per_read(timeout)
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Accept", "multipart/x-mixed-replace")
+            .header("Accept-Encoding", "identity")
+            .call()
+            .context("Cannot reach HDMI stream. Retrying…")?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(Expired.into()),
+            // Older standalone servers can still provide snapshots.
+            400 | 404 | 405 | 501 | 503 => return Ok(None),
+            n => bail!("HDMI stream unavailable (HTTP {n}). Retrying…"),
+        }
+        let mut parts = response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .map(str::trim);
+        if !parts
+            .next()
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("multipart/x-mixed-replace"))
+            || !parts.any(|part| {
+                part.split_once('=').is_some_and(|(key, value)| {
+                    key.trim().eq_ignore_ascii_case("boundary")
+                        && value.trim().trim_matches('"') == "ember-frame"
+                })
+            })
+        {
+            return Ok(None);
+        }
+        Ok(Some(response.into_body().into_reader()))
+    }
+
     pub fn picture(&self) -> Result<image::RgbaImage> {
         ensure!(!self.expired(), Expired);
         let response = self
@@ -324,30 +375,182 @@ impl Client {
         let bytes = response
             .into_body()
             .with_config()
-            .limit(2 * 1024 * 1024)
+            .limit(FRAME_LIMIT as u64)
             .read_to_vec()
             .context("Could not read HDMI frame. Retrying…")?;
-        let mut decoder =
-            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(2160);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        decoder.limits(limits);
-        let mut pixels = decoder
-            .decode()
-            .context("Invalid HDMI frame. Retrying…")?
-            .into_rgba8();
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2); // GPUI uses BGRA.
-        }
-        Ok(pixels)
+        decode_frame(bytes)
     }
+}
+
+// The relay always supplies a length. Never scan arbitrary binary data for
+// a delimiter or buffer a complete stream while waiting for a missing header.
+pub(super) fn read_frame(input: &mut impl BufRead) -> Result<Vec<u8>> {
+    let mut headers = input.by_ref().take(2048);
+    let mut line = String::new();
+    headers.read_line(&mut line)?;
+    ensure!(line == "--ember-frame\r\n", "HDMI stream ended");
+    let mut size = None;
+    let mut jpeg = false;
+    loop {
+        line.clear();
+        headers.read_line(&mut line)?;
+        if line == "\r\n" {
+            break;
+        }
+        let (key, value) = line
+            .strip_suffix("\r\n")
+            .and_then(|line| line.split_once(':'))
+            .context("Invalid HDMI frame headers")?;
+        if key.eq_ignore_ascii_case("content-length") {
+            ensure!(size.is_none(), "Duplicate HDMI frame length");
+            size = Some(value.trim().parse::<usize>()?);
+        } else if key.eq_ignore_ascii_case("content-type") {
+            ensure!(
+                !jpeg && value.trim().eq_ignore_ascii_case("image/jpeg"),
+                "Invalid HDMI frame type"
+            );
+            jpeg = true;
+        }
+    }
+    let size = size.context("Missing HDMI frame length")?;
+    ensure!(
+        jpeg && (4..=FRAME_LIMIT).contains(&size),
+        "Invalid HDMI frame"
+    );
+    let mut frame = vec![0; size];
+    input.read_exact(&mut frame)?;
+    let mut end = [0; 2];
+    input.read_exact(&mut end)?;
+    ensure!(
+        frame.starts_with(b"\xff\xd8") && frame.ends_with(b"\xff\xd9") && end == *b"\r\n",
+        "Corrupt HDMI frame"
+    );
+    Ok(frame)
+}
+
+pub(super) fn decode_frame(bytes: Vec<u8>) -> Result<image::RgbaImage> {
+    let mut decoder = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(2160);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    decoder.limits(limits);
+    let mut pixels = decoder
+        .decode()
+        .context("Invalid HDMI frame. Retrying…")?
+        .into_rgba8();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2); // GPUI uses BGRA.
+    }
+    Ok(pixels)
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn hdmi_stream_rejects_unbounded_or_corrupt_parts() {
+        for (fields, payload) in [
+            ("Content-Length: 2097153", &[][..]),
+            (
+                "Content-Length: 4\r\nContent-Length: 4",
+                b"\xff\xd8\xff\xd9\r\n",
+            ),
+            ("Content-Length: 4", b"\xff\xd8\xff\xd9"),
+            ("Content-Length: 4", b"aaaa\r\n"),
+            ("Content-Length: 4", b"\xff\xd8\xff\xd9xx"),
+            ("X-Other: 4", b"\xff\xd8\xff\xd9\r\n"),
+        ] {
+            let mut data = format!("--ember-frame\r\nContent-Type: image/jpeg\r\n{fields}\r\n\r\n")
+                .into_bytes();
+            data.extend_from_slice(payload);
+            assert!(read_frame(&mut Cursor::new(data)).is_err());
+        }
+        let mut huge = Cursor::new(format!("--ember-frame\r\nX: {}", "x".repeat(8192)));
+        assert!(read_frame(&mut huge).is_err());
+        assert_eq!(huge.position(), 2048);
+    }
+
+    #[test]
+    fn hdmi_stream_reads_multiple_frames_and_handles_legacy_servers() -> Result<()> {
+        use std::{
+            io::{BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let lab = Client::new(
+            &format!("http://{}", listener.local_addr()?),
+            &"t".repeat(40),
+        )?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode(
+            &[255, 0, 0],
+            1,
+            1,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            write!(
+                frames,
+                "--ember-frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                jpeg.len()
+            )?;
+            frames.extend_from_slice(&jpeg);
+            frames.extend_from_slice(b"\r\n");
+        }
+        let task = std::thread::spawn(move || {
+            for (status, mime, data) in [
+                (
+                    200,
+                    "multipart/x-mixed-replace; boundary=ember-frame",
+                    frames.as_slice(),
+                ),
+                (200, "text/plain", &[]),
+                (404, "application/json", &[]),
+                (401, "application/json", &[]),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                while reader.read_line(&mut request).unwrap() > 0 && !request.ends_with("\r\n\r\n")
+                {
+                }
+                assert!(request.starts_with("GET /preview.mjpg "));
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains(&format!("authorization: bearer {}", "t".repeat(40)))
+                );
+                assert!(!request.to_ascii_lowercase().contains("x-ember-lease"));
+                write!(stream, "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Type: {mime}\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+                for chunk in data.chunks(127) {
+                    write!(stream, "{:x}\r\n", chunk.len()).unwrap();
+                    stream.write_all(chunk).unwrap();
+                    stream.write_all(b"\r\n").unwrap();
+                }
+                stream.write_all(b"0\r\n\r\n").unwrap();
+            }
+        });
+        let mut stream = BufReader::with_capacity(3, lab.stream()?.unwrap());
+        for _ in 0..2 {
+            let bytes = read_frame(&mut stream)?;
+            assert_eq!(bytes, jpeg);
+            let pixels = decode_frame(bytes)?;
+            assert_eq!(pixels.dimensions(), (1, 1));
+            assert!(pixels.as_raw()[2] > 245 && pixels.as_raw()[0] < 10);
+        }
+        assert!(read_frame(&mut stream).is_err());
+        assert!(lab.stream()?.is_none());
+        assert!(lab.stream()?.is_none());
+        assert!(lab.stream().is_err_and(|e| e.is::<Expired>()));
+        task.join().unwrap();
+        Ok(())
+    }
 
     // Exercise the actual host protocol without opening any USB devices.
     #[cfg(target_os = "linux")]

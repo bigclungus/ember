@@ -1,5 +1,9 @@
 # Ember IDE changelog
 
+## 0.1.33
+
+- Watch the Tang Nano’s HDMI output in **RTL → Lab → HDMI** at up to 30 fps. Video runs independently of UART and board control, skips stale frames on slow connections and reconnects automatically. Snapshot-only hosts still work.
+
 ## 0.1.32
 
 - Keep the toolbar steady when switching between Software and RTL. Share workspace stays in Software, and both modes show available updates in the status bar.

@@ -70,7 +70,11 @@ In **Lab**, click **Sign in**. When the local profile contains both `url` and `t
 
 Sign in and select **RTL → Lab → HDMI** to watch without taking control. You can open the viewer before capture starts. It retries automatically when the signal returns.
 
-On the host connect the Tang's HDMI output to a dedicated USB video capture device. Check that the chosen input really is the board before sharing it. In a private directory have a capture process atomically update a JPEG. For example, with a compatible V4L2 device and FFmpeg installed, run the following in a separate terminal as the service user.
+The hosted lab uses a continuous, authenticated MJPEG stream at up to 30 fps. All viewers share the capture. The IDE keeps the latest frame when decoding falls behind, stops the stream when you hide the viewer, and reconnects on return. A separate [video sender](https://github.com/bigclungus/clungus/blob/main/infra/ember-lab/README.md#optional-hdmi-sender) forwards the local capture service on demand. It needs no board credential or reservation.
+
+### Standalone JPEG fallback
+
+If the server lacks a streaming endpoint, Ember can still read individual snapshots. On the host connect the Tang's HDMI output to a dedicated USB video capture device. Check that the chosen input really is the board before sharing it. In a private directory have a capture process atomically update a JPEG. For example, with a compatible V4L2 device and FFmpeg installed, run the following in a separate terminal as the service user.
 
 ```sh
 umask 077

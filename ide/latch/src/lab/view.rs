@@ -465,7 +465,7 @@ impl Latch {
                     if s.lab.show_preview {
                         s.fetch_preview(w, c);
                     } else {
-                        s.lab.clear_preview(w);
+                        s.lab.clear_preview(w, c);
                     }
                 })
                 .debug_selector(|| "lab-hdmi".into())
@@ -496,11 +496,7 @@ impl Latch {
                 .justify_center()
                 .text_color(white());
             body = body.child(if let Some(frame) = &lab.preview {
-                video.child(
-                    img(frame.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
+                video.child(frame.clone())
             } else {
                 video.child(
                     div().p_2().whitespace_normal().text_center().child(
