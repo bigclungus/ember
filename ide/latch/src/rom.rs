@@ -64,7 +64,10 @@ fn directory(root: &Path) -> Result<bool> {
 fn regular(dir: &Path, name: &str, limit: usize) -> Result<Vec<u8>> {
     let path = dir.join(name);
     ensure!(
-        path.symlink_metadata()?.is_file() && path.canonicalize()? == path,
+        path.symlink_metadata()
+            .with_context(|| format!("Cannot open {}", path.display()))?
+            .is_file()
+            && path.canonicalize()? == path,
         "Invalid {name}"
     );
     let mut data = Vec::new();
@@ -307,6 +310,7 @@ endmodule"#;
             publish(&root, "main.asm", &[value, 1, 2, 3], 4096, 256, true)?;
             if sim::available().is_some() {
                 let req = sim::Request {
+                    root: Some(root.clone()),
                     files: vec![source.clone()],
                     top: "rom".into(),
                     cycles: 2,
@@ -322,6 +326,7 @@ endmodule"#;
         let files: Vec<_> = mapping.into_iter().map(|(p, _)| p).collect();
         if sim::available().is_some() {
             let test = sim::test(sim::Request {
+                root: Some(project.path().canonicalize()?),
                 top: "tb".into(),
                 cycles: 2,
                 files: files.clone(),
@@ -332,6 +337,7 @@ endmodule"#;
         if hardware::tools().yosys.is_some() {
             let build = hardware::build(
                 hardware::Request {
+                    root: Some(project.path().canonicalize()?),
                     files,
                     top: "rom".into(),
                     cst: None,

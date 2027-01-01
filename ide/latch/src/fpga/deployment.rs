@@ -6,6 +6,7 @@ const TANG_PART: &str = "GW2AR-LV18QN88C8/I7";
 
 pub(super) struct Plan {
     grant: lab::Reservation,
+    software: bool,
     version: u64,
     firmware: Option<String>,
     top: String,
@@ -77,24 +78,28 @@ fn verify_saved(source: &Path, saved: &BTreeMap<PathBuf, String>) -> Result<()> 
 }
 
 impl Latch {
-    pub fn flash_status(&self) -> Option<&'static str> {
+    pub fn hardware_progress(&self) -> Option<HardwareProgress> {
         if self.lab.programming {
-            return Some("Programming FPGA…");
+            return Some(HardwareProgress {
+                label: "Programming FPGA…",
+                step: self.lab.program_steps,
+                total: self.lab.program_steps,
+            });
         }
         let p = &self.fpga;
-        p.flight.as_ref()?;
-        Some(match &p.running {
-            None => "Awaiting confirmation…",
-            Some(marker) => match marker.load(Ordering::Relaxed) {
-                1 => "Routing…",
-                2 => "Packing…",
-                _ => "Synthesizing…",
-            },
+        let job = p.running.as_ref()?;
+        Some(job.progress(p.flight.as_ref().map(|plan| plan.software)))
+    }
+
+    pub fn flash_status(&self) -> Option<&'static str> {
+        self.flash_active().then(|| {
+            self.hardware_progress()
+                .map_or("Awaiting confirmation…", |progress| progress.label)
         })
     }
 
     pub fn flash_active(&self) -> bool {
-        self.flash_status().is_some()
+        self.lab.programming || self.fpga.flight.is_some()
     }
 
     // Once the POST has been submitted, the board service must finish the
@@ -227,6 +232,7 @@ impl Latch {
         );
         let plan = Arc::new(Plan {
             grant,
+            software,
             version: p.version,
             firmware: image.map(|i| i.digest),
             top: p.config.top.clone(),
@@ -328,7 +334,9 @@ impl Latch {
                 format!("{} · {TANG_PART}", plan.top),
                 w,
                 c,
-            )
+            )?;
+            self.lab.program_steps = HardwareProgress::programming(plan.software).total;
+            Ok(())
         })();
         if let Err(e) = result {
             self.flash_failed(e, c);

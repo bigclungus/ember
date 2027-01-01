@@ -16,6 +16,18 @@ use tempfile::NamedTempFile;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 include!(concat!(env!("OUT_DIR"), "/refs.rs"));
+
+// Match Latch's source scan both on open and for live folder notifications.
+fn rtl_path(path: &Path) -> bool {
+    ember_latch::supports(path)
+        && path.components().count() <= 9
+        && !path.iter().any(|p| p == "obj_dir")
+}
+
+pub(crate) fn valid_rtl(path: &str) -> bool {
+    valid_path(path) && !path.split('/').any(excluded) && rtl_path(Path::new(path))
+}
+
 // Recheck the root and every component at write time. create_dir_all would
 // follow a symlink substituted for a folder since the last disk scan.
 pub(crate) fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
@@ -95,7 +107,11 @@ fn insert(files: &mut Files, path: String, data: impl Read, bytes: &mut usize) -
     files.insert(path, text);
     Ok(())
 }
-fn atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>, new: bool) -> Result<()> {
+pub(crate) fn atomic(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+    new: bool,
+) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(path.parent().ok_or_else(|| anyhow!("Missing parent"))?)?;
     write(tmp.as_file_mut())?;
     if new {
@@ -225,11 +241,7 @@ impl Project {
                             .replace(std::path::MAIN_SEPARATOR, "/"),
                     );
                     pending.push(target);
-                } else if e.file_type()?.is_file()
-                    && ember_latch::supports(rel)
-                    && rel.components().count() <= 9
-                    && !rel.iter().any(|p| p == "obj_dir")
-                {
+                } else if e.file_type()?.is_file() && rtl_path(rel) {
                     rtl_files.insert(
                         rel.to_string_lossy()
                             .replace(std::path::MAIN_SEPARATOR, "/"),

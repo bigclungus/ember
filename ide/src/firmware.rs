@@ -136,6 +136,20 @@ impl Flash {
 }
 
 impl Ide {
+    pub(super) fn hardware_progress(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<ember_latch::HardwareProgress> {
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|job| job.compiler.is_some())
+        {
+            return Some(ember_latch::HardwareProgress::firmware());
+        }
+        self.rtl.as_ref()?.read(cx).hardware_progress()
+    }
+
     pub(super) fn build_and_flash(&mut self, w: &mut Window, cx: &mut Cx) -> Result<()> {
         ensure!(self.flash.is_none(), "Build & Flash is already in progress");
         ensure!(!self.project.guest, "Fork the shared workspace first");
@@ -156,7 +170,8 @@ impl Ide {
         }
         rtl.update(cx, |s, c| s.preflight_flash(w, c))?;
         self.flash = Some(Flash::compile(self, &root)?);
-        self.rtl_notice(format!("Building firmware · {entry}"), cx);
+        self.log(format!("Building firmware · {entry}"));
+        cx.notify();
         Ok(())
     }
 
@@ -434,4 +449,49 @@ fn failed_or_obsolete_firmware_cannot_replace_a_good_image(cx: &mut gpui::TestAp
             );
         })
     });
+}
+
+#[cfg(all(test, debug_assertions, feature = "ui-tests"))]
+#[gpui::test]
+fn hardware_progress_stays_in_both_editors_footer(cx: &mut gpui::TestAppContext) {
+    use super::Project;
+    use gpui::{px, size};
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::write(root.join("main.mbr"), "fn main() {}").unwrap();
+    std::fs::write(root.join("top.sv"), "module top; endmodule\n").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        Ide::with_project(Project::open(&root).unwrap(), "Ready".into(), w, c)
+    });
+    for (width, rtl) in [(840., false), (1280., true)] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        cx.update(|w, c| {
+            ide.update(c, |s, c| {
+                if rtl {
+                    s.enter_rtl(w, c).unwrap();
+                }
+                // Keep the firmware phase pending without submitting a build
+                // or reaching any board endpoint.
+                s.flash = Some(Flash {
+                    root: root.clone(),
+                    files: s.project.files.clone(),
+                    entry: s.build_target().to_owned(),
+                    compiler: Some(Engine::compiler_only()),
+                    locks: Files::new(),
+                });
+            });
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        let bar = cx.debug_bounds("hardware-progress").unwrap();
+        assert!(bar.top() >= px(674.) && bar.bottom() <= px(700.));
+        assert!(bar.size.width > px(70.) && bar.right() <= px(width));
+        cx.update(|w, c| {
+            ide.update(c, |s, _| s.flash = None);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(cx.debug_bounds("hardware-progress").is_none());
+    }
 }

@@ -450,12 +450,12 @@ impl Ide {
         )
     }
 
-    fn preview_workspace(&mut self) {
+    fn preview_workspace(&mut self, cx: &Cx) {
         self.chat.preview = Some(context::workspace_context(
-            &self.attachments(),
+            &self.attachments(cx),
             &self.project.entry,
             &self.chat_diagnostics(),
-            &self.chat_tabs(),
+            &self.chat_tabs(cx),
             self.chat.agent,
         ));
     }
@@ -516,12 +516,17 @@ impl Ide {
             }
             for file in files {
                 let path = file["path"].as_str().unwrap_or_default();
+                let directory = file["directory"] == true;
                 let bytes = file["bytes"].as_u64().unwrap_or(0);
                 body = body.child(
                     row()
                         .flex_none()
                         .gap_2()
-                        .child(glyph("file-code", 14., MUTED))
+                        .child(glyph(
+                            if directory { "folder" } else { "file-code" },
+                            14.,
+                            MUTED,
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -529,7 +534,9 @@ impl Ide {
                                 .font_family(MONO)
                                 .child(path.to_owned()),
                         )
-                        .child(div().text_color(rgb(MUTED)).child(format!("{bytes} B"))),
+                        .when(!directory, |b| {
+                            b.child(div().text_color(rgb(MUTED)).child(format!("{bytes} B")))
+                        }),
                 );
             }
         }
@@ -546,6 +553,8 @@ impl Ide {
 
     fn chat_intro(&self, cx: &mut Cx) -> Div {
         let empty = self.project.files.is_empty();
+        #[cfg(not(target_family = "wasm"))]
+        let empty = empty && self.project.rtl_files.is_empty();
         let starters = if empty {
             [
                 (
@@ -798,7 +807,7 @@ impl Ide {
                     .child("Preview")
                     .tooltip(tip("Preview workspace context"))
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.preview_workspace();
+                        s.preview_workspace(cx);
                         cx.notify();
                     })),
             )

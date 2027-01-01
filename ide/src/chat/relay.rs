@@ -316,6 +316,7 @@ fn reference(query: &str, limit: usize) -> String {
 // GPUI uses workspace-relative paths. Browser tools may still receive the
 // leading slash used by the web compiler. Always resolve inside the snapshot.
 fn workspace_path(path: &str) -> &str {
+    let path = path.strip_prefix("./").unwrap_or(path);
     if cfg!(target_family = "wasm") {
         path.strip_prefix('/').unwrap_or(path)
     } else {
@@ -362,6 +363,7 @@ impl Prompt {
         let files: project::Files = self
             .files
             .iter()
+            .filter(|f| project::supported(&f.path))
             .map(|f| (f.path.clone(), f.code.clone()))
             .collect();
         let src = files.get(entry).context("Entry is outside the workspace")?;
@@ -541,15 +543,36 @@ impl Prompt {
                 }
             }
             "reference" => lookup(job, arg("query")?, 4500).await,
-            "read" if workspace_path(arg("path")?).is_empty() => {
+            "read"
+                if {
+                    let path = workspace_path(arg("path")?).trim_end_matches('/');
+                    path.is_empty() || path == "." || !self.files.iter().any(|f| f.path == path)
+                } =>
+            {
+                let path = workspace_path(arg("path")?).trim_end_matches('/');
+                let prefix = if matches!(path, "." | "") {
+                    String::new()
+                } else {
+                    format!("{path}/")
+                };
                 let start = arg("line")?.parse::<usize>().unwrap_or(1).max(1);
                 let mut listing = String::new();
-                for (i, f) in self.files.iter().enumerate().skip(start - 1).take(80) {
+                for (i, f) in self
+                    .files
+                    .iter()
+                    .filter(|f| f.path.starts_with(&prefix))
+                    .enumerate()
+                    .skip(start - 1)
+                    .take(80)
+                {
                     let row = format!("{} {}\n", i + 1, f.path);
                     if listing.len() + row.len() > 5000 {
                         break;
                     }
                     listing.push_str(&row);
+                }
+                if listing.is_empty() && start == 1 && !prefix.is_empty() {
+                    return Ok("No matching code in the workspace".into());
                 }
                 Ok(listing)
             }
@@ -592,10 +615,10 @@ impl Prompt {
                 let patch = if let Some(file) = self.files.iter().find(|f| f.path == path) {
                     Patch::propose(file, before, after)?
                 } else {
-                    ensure!(
-                        before.is_empty() && crate::project::valid(path),
-                        "Outside the workspace"
-                    );
+                    let valid = crate::project::valid(path);
+                    #[cfg(not(target_family = "wasm"))]
+                    let valid = valid || crate::project::valid_rtl(path);
+                    ensure!(before.is_empty() && valid, "Outside the workspace");
                     ensure!(
                         !after.is_empty() && after.len() <= 50_000,
                         "Provide up to 50 KB of content"
@@ -787,6 +810,11 @@ mod tests {
             tx,
             cancelled: Default::default(),
         };
+        let subdir = p
+            .tool("read", &json!({"path":"./src/","line":"1"}), &job)
+            .await
+            .unwrap();
+        assert!(subdir.contains("src/0.mbr") && !subdir.contains("main.mbr"));
         assert!(
             p.tool("read", &json!({"path":"","line":"121"}), &job)
                 .await

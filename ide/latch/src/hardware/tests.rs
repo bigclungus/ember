@@ -36,6 +36,7 @@ fn stage_nested_sources_without_a_toolchain() {
 
 fn request(files: Vec<PathBuf>, top: &str) -> Request {
     Request {
+        root: None,
         files,
         top: top.into(),
         cst: None,
@@ -191,6 +192,7 @@ fn verify_uart_probe() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/UartProbe");
     let files = vec![dir.join("uart_probe.v"), dir.join("tb_uart_probe.sv")];
     let test = sim::test(sim::Request {
+        root: Some(dir.clone()),
         files: files.clone(),
         top: "tb_uart_probe".into(),
         cycles: 6000,
@@ -211,4 +213,30 @@ fn verify_uart_probe() {
         use std::io::Write;
         File::create_new(path).unwrap().write_all(&data).unwrap();
     }
+}
+
+#[test]
+fn synthesis_keeps_the_workspace_root_for_nested_rtl() {
+    if tools().yosys.is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let rtl = dir.path().join("rtl");
+    fs::create_dir(&rtl).unwrap();
+    let source = rtl.join("top.v");
+    let header = rtl.join("params.vh");
+    fs::write(&header, "`define WIDTH 4\n").unwrap();
+    fs::write(
+        &source,
+        r#"`include "rtl/params.vh"
+module top(input [`WIDTH-1:0] a, output [`WIDTH-1:0] b);
+  assign b = ~a;
+endmodule"#,
+    )
+    .unwrap();
+    let mut req = request(vec![source, header], "top");
+    req.root = Some(dir.path().to_owned());
+    let b = build(req, |_| {}).unwrap();
+    assert!(b.success, "{}", b.log);
+    assert!(b.path("project/rtl/top.v").is_file());
 }

@@ -84,24 +84,6 @@ pub(super) fn mono(text: impl Into<SharedString>) -> Div {
         .truncate()
         .child(text.into())
 }
-pub(super) fn file_icon(path: &Path, t: Palette) -> Div {
-    let ext = path
-        .extension()
-        .and_then(|a| a.to_str())
-        .unwrap_or_default();
-    let (txt, color) = match ext {
-        "v" | "vh" => ("V", t.accent),
-        "sv" | "svh" => ("SV", t.violet),
-        _ => ("01", t.green),
-    };
-    row()
-        .w(px(17.))
-        .justify_center()
-        .text_size(px(if txt == "V" { 13.5 } else { 10.8 }))
-        .font_weight(FontWeight::BOLD)
-        .text_color(color)
-        .child(txt)
-}
 pub(super) fn signal_label(v: &sim::Signal) -> String {
     if v.width > 1 {
         format!("{}[{}:0]", v.name, v.width - 1)
@@ -141,24 +123,30 @@ fn disclosure(
             theme(c).sub,
         ))
 }
+
+enum DesignRow {
+    Section(&'static str),
+    Scope(usize),
+    Top,
+    Module(usize, usize),
+    Breakpoint(usize, usize),
+}
+
 impl Latch {
-    fn panel_sizes(&self, width: f32) -> (f32, f32) {
-        let show_right =
-            self.right && !self.zoomed && width >= 575. && (!self.explorer || width >= 735.);
-        let room = width - 345.;
-        let max_left = if show_right { room - 230. } else { room };
-        let left = if self.explorer && !self.zoomed && width >= 505. {
-            self.left_width.clamp(160., max_left.clamp(160., 500.))
-        } else {
-            0.
-        };
-        let right = if show_right {
+    /// Right inset for the host tab strip, based on the embedded viewport.
+    pub fn inspector_width(&self) -> f32 {
+        self.viewport.map_or(0., |bounds| {
+            self.inspector_width_for(bounds.size.width.into())
+        })
+    }
+
+    fn inspector_width_for(&self, width: f32) -> f32 {
+        if self.right && !self.zoomed && width >= 575. {
             self.right_width
-                .clamp(230., (room - left).clamp(230., 540.))
+                .clamp(230., (width - 345.).clamp(230., 540.))
         } else {
             0.
-        };
-        (left, right)
+        }
     }
     fn simulation_bar(&self, width: f32, c: &Context<Self>) -> Div {
         let t = theme(c);
@@ -249,29 +237,133 @@ impl Latch {
             ))
     }
 
-    fn explorer(&self, width: f32, c: &Context<Self>) -> Div {
+    /// The host owns the workspace file tree. Show only design-specific
+    /// navigation and controls here, even when a design was opened separately.
+    pub fn design_panel(&self, c: &Context<Self>) -> Div {
         let t = theme(c);
-        let mut tree = col().id("files").flex_1().min_h_0().overflow_y_scroll();
-        let mut groups = BTreeMap::<String, Vec<usize>>::new();
-        for (i, d) in self.docs.iter().enumerate() {
-            let folder = d
-                .path
-                .parent()
-                .and_then(|p| p.strip_prefix(&self.root).ok())
-                .unwrap_or(Path::new(""));
-            groups
-                .entry(folder.display().to_string())
-                .or_default()
-                .push(i);
+        let open = !self.collapsed.contains("design");
+        let header = row()
+            .h(px(29.))
+            .flex_none()
+            .border_t_1()
+            .border_color(t.rule)
+            .bg(t.panel)
+            .pr(px(4.))
+            .child(
+                btn("rtl-design", Op::Folder("design".into()), c)
+                    .debug_selector(|| "rtl-design".into())
+                    .flex_1()
+                    .h_full()
+                    .pl(px(9.))
+                    .gap(px(5.))
+                    .rounded_none()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.sub)
+                    .child(glyph(
+                        if open {
+                            "@chevron-down"
+                        } else {
+                            "@chevron-right"
+                        },
+                        13.,
+                        t.sub,
+                    ))
+                    .child("RTL DESIGN"),
+            )
+            .child(icon(
+                "rtl-project",
+                "@folder-open",
+                "Open RTL design or example",
+                Op::Modal(Popup::Project),
+                c,
+            ));
+        let panel = col()
+            .flex_none()
+            .w_full()
+            .overflow_hidden()
+            .text_size(px(12.))
+            .text_color(t.ink)
+            .child(header);
+        if !open {
+            return panel;
         }
-        let mut number = 0usize;
-        let mut file_area = col().flex_none().px(px(7.)).pb(px(12.));
-        for (idx, (folder, children)) in groups.into_iter().enumerate() {
-            let indent = !folder.is_empty();
-            if indent {
-                let open = !self.collapsed.contains(&folder);
-                file_area = file_area.child(
-                    btn(("dir", idx), Op::Folder(folder.clone()), c)
+        let rows = self.design_rows();
+        if rows.is_empty() {
+            return panel.child(
+                btn("rtl-design-empty", Op::Modal(Popup::Project), c)
+                    .pl(px(27.))
+                    .text_color(t.accent)
+                    .child("Open design or example…"),
+            );
+        }
+        panel
+            .h(px(29. + 26. * rows.len().min(10) as f32))
+            .max_h(relative(0.38))
+            .child(
+                uniform_list(
+                    "rtl-design-list",
+                    rows.len(),
+                    c.processor(move |s, range: std::ops::Range<usize>, _, c| {
+                        range
+                            .map(|i| s.design_row(i, &rows[i], c))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .min_h_0(),
+            )
+    }
+
+    fn design_rows(&self) -> Vec<DesignRow> {
+        let mut rows = Vec::new();
+        if !self.scopes.is_empty() || !self.top.is_empty() {
+            rows.push(DesignRow::Section("Hierarchy"));
+            if !self.collapsed.contains("Hierarchy") {
+                if (self.stale || self.scopes.is_empty()) && !self.top.is_empty() {
+                    rows.push(DesignRow::Top);
+                } else {
+                    for (i, (scope, _)) in self.scopes.iter().enumerate() {
+                        if !scope.match_indices('.').any(|(n, _)| {
+                            self.collapsed.contains(&format!("scope:{}", &scope[..n]))
+                        }) {
+                            rows.push(DesignRow::Scope(i));
+                        }
+                    }
+                }
+            }
+        }
+        if self.docs.iter().any(|d| !d.lines.is_empty()) {
+            rows.push(DesignRow::Section("Modules"));
+            if !self.collapsed.contains("Modules") {
+                for (i, d) in self.docs.iter().enumerate() {
+                    rows.extend((0..d.lines.len()).map(|n| DesignRow::Module(i, n)));
+                }
+            }
+        }
+        if self.docs.iter().any(|d| !d.breaks.is_empty()) {
+            rows.push(DesignRow::Section("Breakpoints"));
+            if !self.collapsed.contains("Breakpoints") {
+                for (i, d) in self.docs.iter().enumerate() {
+                    rows.extend(d.breaks.iter().map(|&line| DesignRow::Breakpoint(i, line)));
+                }
+            }
+        }
+        rows
+    }
+
+    fn design_row(&self, id: usize, entry: &DesignRow, c: &Context<Self>) -> Div {
+        let t = theme(c);
+        let item = row().h(px(26.)).w_full().pr(px(4.));
+        match *entry {
+            DesignRow::Section(label) => {
+                let open = !self.collapsed.contains(label);
+                item.child(
+                    btn(("rtl-section", id), Op::Folder(label.into()), c)
+                        .flex_1()
+                        .pl(px(14.))
+                        .text_color(t.sub)
+                        .font_weight(FontWeight::MEDIUM)
                         .child(glyph(
                             if open {
                                 "@chevron-down"
@@ -281,256 +373,147 @@ impl Latch {
                             13.,
                             t.sub,
                         ))
-                        .child(glyph(
-                            if open { "@folder-open" } else { "@folder" },
-                            15.,
-                            t.sub,
-                        ))
-                        .child(div().truncate().child(folder)),
-                );
-                if !open {
-                    continue;
-                }
+                        .child(label),
+                )
             }
-            for i in children {
-                let d = &self.docs[i];
-                let path = d.path.display().to_string();
-                let key = format!("file:{i}");
-                let open = !self.collapsed.contains(&key);
-                let pad = if indent { 17. } else { 0. };
-                file_area = file_area.child(
-                    row()
-                        .flex_none()
-                        .pl(px(pad))
-                        .when(!d.lines.is_empty(), |b| {
-                            b.child(disclosure(("file-toggle", i), key, open, c))
-                        })
-                        .when(d.lines.is_empty(), |b| b.child(div().w(px(18.))))
-                        .child(
-                            btn(("file", i), Op::Tab(i), c)
-                                .flex_1()
-                                .min_w_0()
-                                .when(i == self.active, |b| {
-                                    b.bg(t.select)
-                                        .text_color(t.accent)
-                                        .font_weight(FontWeight::MEDIUM)
-                                })
-                                .child(file_icon(&d.path, t))
-                                .child(div().truncate().child(label(&d.path)))
-                                .when(d.dirty, |b| b.child(space()).child(dot(t.accent, 6.)))
-                                .tooltip(move |w, c| Tooltip::new(path.clone()).build(w, c)),
-                        ),
-                );
-                if !open {
-                    continue;
-                }
-                for (name, line) in &d.lines {
-                    let id = number;
-                    number += 1;
-                    let top = !self.imported && *name == self.top;
-                    let bench = self
-                        .tests
-                        .benches
-                        .iter()
-                        .any(|b| b.top == *name && b.path == d.path);
-                    let hint = format!("Go to {name} · Line {line}");
-                    file_area = file_area.child(
-                        row()
-                            .flex_none()
-                            .pl(px(pad + 30.))
-                            .child(
-                                btn(("module", id), Op::Line(i, *line), c)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(24.))
-                                    .text_size(px(12.))
-                                    .text_color(if top { t.accent } else { t.sub })
-                                    .child(glyph(
-                                        "box",
-                                        14.,
-                                        if bench { t.green } else { t.violet },
-                                    ))
-                                    .child(div().truncate().child(name.clone()))
-                                    .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c)),
-                            )
-                            .when(bench, |b| {
-                                b.child(
-                                    btn(("bench", id), Op::ChooseBench(Some(name.clone())), c)
-                                        .size(px(22.))
-                                        .px(px(2.))
-                                        .justify_center()
-                                        .child(glyph("test", 14., t.green))
-                                        .tooltip(|w, c| {
-                                            Tooltip::new("Select in Tests").build(w, c)
-                                        }),
-                                )
-                            })
-                            .child(
-                                btn(("simulate", id), Op::Target(i, name.clone()), c)
-                                    .size(px(22.))
-                                    .px(px(2.))
-                                    .justify_center()
-                                    .when(top, |d| d.bg(t.select))
-                                    .child(glyph(
-                                        "target",
-                                        15.,
-                                        if top { t.accent } else { t.faint },
-                                    ))
-                                    .tooltip(|w, c| {
-                                        Tooltip::new("Set as simulation top and build").build(w, c)
-                                    }),
-                            ),
-                    );
-                }
+            DesignRow::Top => item.child(self.design_scope(id, &self.top, false, c)),
+            DesignRow::Scope(i) => {
+                let (scope, children) = &self.scopes[i];
+                item.child(self.design_scope(id, scope, *children, c))
             }
+            DesignRow::Module(i, n) => item.child(self.design_module(id, i, n, c)),
+            DesignRow::Breakpoint(i, line) => item.child(self.design_breakpoint(id, i, line, c)),
         }
-        tree = tree
-            .child(file_area)
-            .child(rule(t))
-            .child(heading("HIERARCHY", t));
-        let mut nodes = col().flex_none().px(px(7.)).pb(px(8.));
-        let fallback = [(self.top.clone(), false)];
-        let scopes = if (self.stale || self.scopes.is_empty()) && !self.top.is_empty() {
-            &fallback[..]
-        } else {
-            &self.scopes[..]
-        };
-        for (i, (scope, has_children)) in scopes.iter().enumerate() {
-            if scope
-                .match_indices('.')
-                .any(|(n, _)| self.collapsed.contains(&format!("scope:{}", &scope[..n])))
-            {
-                continue;
-            }
-            let level = scope.matches('.').count();
-            let title = scope.rsplit('.').next().unwrap_or(scope).to_owned();
-            let full = scope.to_owned();
-            let op = if level == 0 && !self.imported {
-                self.docs
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, d)| {
-                        d.lines
-                            .iter()
-                            .find(|(m, _)| m == &title)
-                            .map(|p| Op::Line(i, p.1))
-                    })
-                    .unwrap_or(Op::Scope(full.clone()))
-            } else {
-                Op::Scope(full.clone())
-            };
-            let key = format!("scope:{scope}");
-            let expanded = !self.collapsed.contains(&key);
-            nodes = nodes.child(
-                row()
-                    .flex_none()
-                    .pl(px(level.min(5) as f32 * 14.))
-                    .when(*has_children, |b| {
-                        b.child(disclosure(("tree", i), key, expanded, c))
-                    })
-                    .when(!*has_children, |b| b.child(div().w(px(18.))))
-                    .child(
-                        btn(("scope", i), op, c)
-                            .flex_1()
-                            .min_w_0()
-                            .child(glyph(
-                                "box",
-                                15.,
-                                if level == 0 { t.violet } else { t.accent },
-                            ))
-                            .child(div().truncate().child(title))
-                            .when(level == 0, |b| {
-                                b.child(space()).child(
-                                    div().text_size(px(10.)).text_color(t.faint).child("TOP"),
-                                )
-                            })
-                            .tooltip(move |w, c| Tooltip::new(full.clone()).build(w, c)),
-                    ),
-            );
-        }
-        tree = tree.child(nodes);
-        let mut points = col()
-            .id("breaks")
-            .overflow_y_scroll()
-            .max_h(px(100.))
-            .flex_shrink_0()
-            .px(px(7.))
-            .pb(px(9.));
-        let mut n = 0usize;
-        for (i, d) in self.docs.iter().enumerate() {
-            for &line in &d.breaks {
-                let covered = self.trace.hits.contains_key(&(d.path.clone(), line));
-                let detail = if self.stale {
-                    "Build to resolve breakpoint".to_owned()
-                } else if covered {
-                    format!(
-                        "{} hits · Click to go to line",
-                        self.trace.hits_at(&d.path, line).len()
-                    )
-                } else {
-                    "No coverage for this line in the current trace".into()
-                };
-                points = points.child(
-                    row()
-                        .flex_none()
-                        .child(
-                            btn(("remove", n), Op::Break(i, line), c)
-                                .child(dot(t.red, 9.))
-                                .tooltip(|w, c| Tooltip::new("Remove breakpoint").build(w, c)),
-                        )
-                        .child(
-                            btn(("line", n), Op::Line(i, line), c)
-                                .flex_1()
-                                .child(div().truncate().child(label(&d.path)))
-                                .child(space())
-                                .child(mono(line.to_string()).text_color(t.sub))
-                                .tooltip(move |w, c| Tooltip::new(detail.clone()).build(w, c)),
-                        ),
-                );
-                n += 1;
-            }
-        }
-        col()
-            .w(px(width))
-            .flex_none()
-            .bg(t.dim)
-            .border_r_1()
-            .border_color(t.rule)
-            .child(
-                heading("RTL DESIGN", t)
-                    .h(px(36.))
-                    .pr(px(4.))
-                    .border_b_1()
-                    .border_color(t.rule)
-                    .child(space())
-                    .child(icon("new", "@plus", "New Verilog file", Op::NewFile, c))
-                    .child(icon(
-                        "open",
-                        "@folder-open",
-                        "Open RTL file or folder",
-                        Op::Open,
-                        c,
-                    )),
-            )
-            .child(
-                btn("project-name", Op::Modal(Popup::Project), c)
-                    .mx(px(5.))
-                    .my(px(3.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().truncate().child(label(&self.source)))
-                    .child(space())
-                    .child(glyph("@chevron-down", 13., t.sub)),
-            )
-            .child(tree)
-            .child(rule(t))
-            .child(
-                heading("BREAKPOINTS", t)
-                    .child(space())
-                    .child(n.to_string()),
-            )
-            .child(points)
     }
+
+    fn design_scope(&self, i: usize, scope: &str, has_children: bool, c: &Context<Self>) -> Div {
+        let t = theme(c);
+        let level = scope.matches('.').count();
+        let title = scope.rsplit('.').next().unwrap_or(scope).to_owned();
+        let full = scope.to_owned();
+        let op = if level == 0 && !self.imported {
+            self.docs
+                .iter()
+                .enumerate()
+                .find_map(|(i, d)| {
+                    d.lines
+                        .iter()
+                        .find(|(m, _)| m == &title)
+                        .map(|p| Op::Line(i, p.1))
+                })
+                .unwrap_or(Op::Scope(full.clone()))
+        } else {
+            Op::Scope(full.clone())
+        };
+        let key = format!("scope:{scope}");
+        let expanded = !self.collapsed.contains(&key);
+        row()
+            .flex_1()
+            .min_w_0()
+            .pl(px(4. + level.min(5) as f32 * 11.))
+            .when(has_children, |b| {
+                b.child(disclosure(("tree", i), key, expanded, c))
+            })
+            .when(!has_children, |b| b.child(div().w(px(18.))))
+            .child(
+                btn(("scope", i), op, c)
+                    .flex_1()
+                    .min_w_0()
+                    .child(glyph(
+                        "box",
+                        15.,
+                        if level == 0 { t.violet } else { t.accent },
+                    ))
+                    .child(div().truncate().child(title))
+                    .when(level == 0, |b| {
+                        b.child(space())
+                            .child(div().text_size(px(10.)).text_color(t.faint).child("TOP"))
+                    })
+                    .tooltip(move |w, c| Tooltip::new(full.clone()).build(w, c)),
+            )
+    }
+
+    fn design_module(&self, id: usize, i: usize, n: usize, c: &Context<Self>) -> Div {
+        let t = theme(c);
+        let d = &self.docs[i];
+        let (name, line) = &d.lines[n];
+        let top = !self.imported && *name == self.top;
+        let bench = self
+            .tests
+            .benches
+            .iter()
+            .any(|b| b.top == *name && b.path == d.path);
+        let path = d.path.strip_prefix(&self.root).unwrap_or(&d.path);
+        let hint = format!("Go to {} · Line {line}", path.display());
+        row()
+            .flex_1()
+            .min_w_0()
+            .pl(px(15.))
+            .child(
+                btn(("module", id), Op::Line(i, *line), c)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.))
+                    .text_size(px(12.))
+                    .text_color(if top { t.accent } else { t.sub })
+                    .child(glyph("box", 14., if bench { t.green } else { t.violet }))
+                    .child(div().truncate().child(name.clone()))
+                    .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c)),
+            )
+            .when(bench, |b| {
+                b.child(
+                    btn(("bench", id), Op::ChooseBench(Some(name.clone())), c)
+                        .size(px(22.))
+                        .px(px(2.))
+                        .justify_center()
+                        .child(glyph("test", 14., t.green))
+                        .tooltip(|w, c| Tooltip::new("Select in Tests").build(w, c)),
+                )
+            })
+            .child(
+                btn(("simulate", id), Op::Target(i, name.clone()), c)
+                    .size(px(22.))
+                    .px(px(2.))
+                    .justify_center()
+                    .when(top, |d| d.bg(t.select))
+                    .child(glyph("target", 15., if top { t.accent } else { t.faint }))
+                    .tooltip(|w, c| Tooltip::new("Set as simulation top and build").build(w, c)),
+            )
+    }
+
+    fn design_breakpoint(&self, n: usize, i: usize, line: usize, c: &Context<Self>) -> Div {
+        let t = theme(c);
+        let d = &self.docs[i];
+        let covered = self.trace.hits.contains_key(&(d.path.clone(), line));
+        let detail = if self.stale {
+            "Build to resolve breakpoint".to_owned()
+        } else if covered {
+            format!(
+                "{} hits · Click to go to line",
+                self.trace.hits_at(&d.path, line).len()
+            )
+        } else {
+            "No coverage for this line in the current trace".into()
+        };
+        row()
+            .flex_1()
+            .min_w_0()
+            .child(
+                btn(("remove", n), Op::Break(i, line), c)
+                    .child(dot(t.red, 9.))
+                    .tooltip(|w, c| Tooltip::new("Remove breakpoint").build(w, c)),
+            )
+            .child(
+                btn(("line", n), Op::Line(i, line), c)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(label(&d.path)))
+                    .child(space())
+                    .child(mono(line.to_string()).text_color(t.sub))
+                    .tooltip(move |w, c| Tooltip::new(detail.clone()).build(w, c)),
+            )
+    }
+
     fn center(&self, width: f32, c: &Context<Self>) -> Div {
         let t = theme(c);
         let area = col().min_w_0().flex_1().bg(t.bg).overflow_hidden();
@@ -794,7 +777,6 @@ impl Latch {
                     c.stop_propagation();
                     if e.click_count == 2 {
                         match divider {
-                            Divider::Left => s.left_width = 217.,
                             Divider::Right => s.right_width = 266.,
                             Divider::Board => s.fpga.board_fraction = fpga::DEFAULT_BOARD_FRACTION,
                             Divider::Bottom => unreachable!("horizontal divider"),
@@ -1286,29 +1268,19 @@ impl Render for Latch {
             .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
         let h = dock_height(self.dock_height, viewport);
         let width = f32::from(viewport.size.width);
-        let (left, right) = self.panel_sizes(width);
+        let right = self.inspector_width_for(width);
         let mut work = div()
             .relative()
             .flex()
             .flex_row()
             .flex_1()
             .min_h_0()
-            .overflow_hidden();
-        if left > 0. {
-            work = work.child(self.explorer(left, c))
-        }
-        work = work.child(self.center(width - left - right, c));
+            .overflow_hidden()
+            .child(self.center(width - right, c));
         if right > 0. {
-            work = work.child(self.sidebar(right, c))
-        }
-        for (id, divider, size, x) in [
-            ("left-split", Divider::Left, left, left),
-            ("right-split", Divider::Right, right, width - right),
-        ] {
-            if size == 0. {
-                continue;
-            }
-            work = work.child(self.vertical_divider(id, divider, x, c));
+            work = work
+                .child(self.sidebar(right, c))
+                .child(self.vertical_divider("right-split", Divider::Right, width - right, c));
         }
         let measured = self.viewport;
         let view = c.weak_entity();
@@ -1358,15 +1330,11 @@ impl Render for Latch {
                         .viewport
                         .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
                     let width = f32::from(viewport.size.width);
-                    let (left, right) = s.panel_sizes(width);
                     let x = f32::from(e.position.x - viewport.left());
                     match divider {
-                        Divider::Left => {
-                            s.left_width = x.clamp(160., (width - right - 345.).clamp(160., 500.))
-                        }
                         Divider::Right => {
                             s.right_width =
-                                (width - x).clamp(230., (width - left - 345.).clamp(230., 540.))
+                                (width - x).clamp(230., (width - 345.).clamp(230., 540.))
                         }
                         Divider::Board => {
                             let board_width = width.max(910.);

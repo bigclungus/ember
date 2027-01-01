@@ -254,7 +254,12 @@ impl Workspace {
                 self.deps = github::Libraries::default();
                 (None, true, false, None)
             }
-            Command::Tests => (None, false, true, None),
+            Command::Tests { files, entry } => {
+                // Test the current buffers without loading a second program
+                // into the debugger or requiring an executable entry point.
+                self.load(files, entry);
+                (None, false, true, None)
+            }
             Command::Value(s) => (None, false, false, Some(s)),
             _ => unreachable!(),
         };
@@ -274,6 +279,7 @@ impl Workspace {
                 Ok(spec) => {
                     spec.filter(|ws| ws.members.iter().any(|m| m == base.trim_end_matches('/')))
                 }
+                Err(error) if tests => return Err(error.reason),
                 Err(error) => {
                     let mut b = Build::default();
                     b.error = Some(error.clone());
@@ -382,7 +388,7 @@ impl Workspace {
                 }
                 Err(t) => {
                     let report = report_tests(entry, t);
-                    let _ = tx.send((revision, Event::Message(report)));
+                    let _ = tx.send((revision, Event::Tests(report)));
                     return Ok(());
                 }
                 Ok(b) => Output::from(entry.clone(), b),
@@ -404,29 +410,69 @@ impl Workspace {
     }
 }
 
-fn report_tests(entry: &str, report: TestReport) -> String {
-    let mut lines = vec![];
-    let mut passed = 0;
+#[derive(Debug)]
+pub struct TestResult {
+    pub name: String,
+    pub at: Location,
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct TestResults {
+    pub entry: String,
+    pub summary: String,
+    pub rows: Vec<TestResult>,
+}
+
+impl TestResults {
+    pub fn log(&self) -> String {
+        let mut lines = vec![self.summary.clone()];
+        for row in &self.rows {
+            let at = &row.at;
+            let message = if let Some(reason) = &row.failure {
+                format!("FAIL {} · {reason}", row.name)
+            } else {
+                format!("PASS {}", row.name)
+            };
+            lines.push(format!("{}:{}:{}  {message}", at.path, at.line, at.col));
+        }
+        lines.join("\n")
+    }
+}
+
+fn report_tests(entry: &str, report: TestReport) -> TestResults {
+    let mut rows = vec![];
+    let errors = report.diagnostics.len();
     for d in report.diagnostics {
-        let loc = location(entry, &d);
-        lines.push(format!(
-            "{}:{}:{}  {}",
-            loc.path, loc.line, loc.col, d.reason
-        ));
+        rows.push(TestResult {
+            name: "Compiler error".into(),
+            at: location(entry, &d),
+            failure: Some(d.reason),
+        });
     }
     let total = report.cases.len();
+    let passed = report
+        .cases
+        .iter()
+        .filter(|case| case.failure.is_none())
+        .count();
     for case in report.cases {
-        let at = location(entry, case.failure.as_ref().unwrap_or(&case.location));
-        let message = if let Some(d) = case.failure {
-            format!("FAIL {} · {}", case.name, d.reason)
-        } else {
-            passed += 1;
-            format!("PASS {}", case.name)
-        };
-        lines.push(format!("{}:{}:{}  {message}", at.path, at.line, at.col));
+        rows.push(TestResult {
+            name: case.name,
+            at: location(entry, case.failure.as_ref().unwrap_or(&case.location)),
+            failure: case.failure.map(|d| d.reason),
+        });
     }
-    lines.insert(0, format!("{passed}/{total} tests passed"));
-    lines.join("\n")
+    let summary = match (errors, total) {
+        (0, 0) => "No @test cases found".into(),
+        (0, _) => format!("{passed}/{total} tests passed"),
+        (_, _) => format!("Test compilation failed · {errors} diagnostic(s)"),
+    };
+    TestResults {
+        entry: entry.into(),
+        summary,
+        rows,
+    }
 }
 
 pub(super) fn compile(

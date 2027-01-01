@@ -91,6 +91,7 @@ fn execute(
             break;
         }
         let mut r = sim::test(sim::Request {
+            root: Some(dir.path().canonicalize()?),
             files: mapping.iter().map(|(p, _)| p.clone()).collect(),
             top,
             cycles,
@@ -195,6 +196,9 @@ impl Latch {
             }
         }
         rows
+    }
+    pub fn tests_visible(&self) -> bool {
+        self.dock && !self.zoomed && self.tab == DockTab::Tests
     }
     pub fn show_tests(&mut self, c: &App) {
         self.tab = DockTab::Tests;
@@ -334,6 +338,21 @@ impl Latch {
         row()
             .gap(px(5.))
             .flex_none()
+            .child(
+                btn("run-all", Op::RunTests(true), c)
+                    .debug_selector(|| "run-tests".into())
+                    .bg(t.select)
+                    .text_color(t.accent)
+                    .child(glyph("play", 13., t.accent))
+                    .child(if tests.running {
+                        "Running…"
+                    } else if tests.results.is_empty() && tests.error.is_none() {
+                        "Run all"
+                    } else {
+                        "Rerun all"
+                    })
+                    .tooltip(|w, c| Tooltip::new("Run all detected testbenches   ⇧⌘U").build(w, c)),
+            )
             .child(icon("add-test", "@plus", "New testbench", Op::NewBench, c))
             .child(
                 btn("choose-test", Op::Modal(Popup::Benches), c)
@@ -349,16 +368,8 @@ impl Latch {
             )
             .child(
                 btn("run-test", Op::RunTests(false), c)
-                    .bg(t.select)
-                    .text_color(t.accent)
-                    .child(glyph("play", 13., t.accent))
                     .child("Run test")
                     .tooltip(|w, c| Tooltip::new("Run with current edits   ⌘U").build(w, c)),
-            )
-            .child(
-                btn("run-all", Op::RunTests(true), c)
-                    .child("Run all")
-                    .tooltip(|w, c| Tooltip::new("Run all detected testbenches   ⇧⌘U").build(w, c)),
             )
             .child(
                 btn("auto-test", Op::AutoTest, c)

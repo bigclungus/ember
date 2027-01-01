@@ -76,6 +76,7 @@ const SDK: &str = "docs://sdk.ts";
 enum Panel {
     Output,
     Problems,
+    Tests,
     Memory,
     Stack,
     Devices,
@@ -90,6 +91,7 @@ enum Panel {
 enum Work {
     Idle,
     Check,
+    Tests,
     Build,
     Start,
     Prepare,
@@ -104,9 +106,8 @@ struct Ide {
     rtl_root: std::path::PathBuf,
     rtl_search: std::collections::BTreeMap<String, String>,
     rtl_active: bool,
-    rtl_files_panel: bool,
     rtl_message: Option<String>,
-    rtl_tab: Option<usize>,
+    rtl_tab: Option<(usize, String)>,
     flash: Option<firmware::Flash>,
     project: Project,
     history: history::History,
@@ -128,6 +129,7 @@ struct Ide {
     persist: Option<Instant>,
     status: String,
     logs: VecDeque<String>,
+    tests: ui::testing::TestPanel,
     panel: Panel,
     file_tree: ui::FileTree,
     tab_scroll: gpui::ScrollHandle,
@@ -254,6 +256,7 @@ impl Ide {
             persist: None,
             status,
             logs: VecDeque::new(),
+            tests: Default::default(),
             panel: Panel::Output,
             file_tree: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -261,7 +264,6 @@ impl Ide {
             rtl_root: Default::default(),
             rtl_search: Default::default(),
             rtl_active: false,
-            rtl_files_panel: false,
             rtl_message: None,
             rtl_tab: None,
             flash: None,
@@ -379,7 +381,6 @@ impl Ide {
             });
         }
         self.rtl_active = false;
-        self.rtl_files_panel = false;
         self.rtl_message = None;
         self.flush_history();
         self.release_keyboard();
@@ -403,6 +404,7 @@ impl Ide {
         self.chat = chat::Chat::new(w, cx);
         self.chat_open = false;
         self.logs.clear();
+        self.tests = Default::default();
         self.expanded.clear();
         self.file_tree = Default::default();
         self.collapsed = BTreeSet::from(["std:/".to_owned()]);
@@ -555,6 +557,7 @@ impl Ide {
         self.work == Work::Start || self.frame.as_ref().is_some_and(|f| !f.finished)
     }
     fn source_changed(&mut self) {
+        self.tests.stale = true;
         // Keep the CPU, breakpoints, hardware and source map on the image
         // that actually started. Continue and Step still use that image.
         self.changed = true;
@@ -859,6 +862,11 @@ impl Ide {
                     self.marks(cx);
                 }
             }
+            Event::Tests(results) => {
+                self.work = Work::Idle;
+                self.log(results.log());
+                self.tests.finish(results);
+            }
             Event::Message(m) => {
                 self.work = Work::Idle;
                 self.log(m);
@@ -871,6 +879,11 @@ impl Ide {
                 self.clear_frame(w);
                 self.marks(cx);
                 self.error(m);
+            }
+            Event::Error(m) if self.work == Work::Tests => {
+                self.work = Work::Idle;
+                self.log(&m);
+                self.tests.error = Some(m);
             }
             Event::Error(m) => {
                 let quiet = self.work == Work::Check;
@@ -1138,6 +1151,7 @@ fn editing_and_navigation(cx: &mut gpui::TestAppContext) {
     for panel in [
         Panel::Output,
         Panel::Problems,
+        Panel::Tests,
         Panel::Share,
         Panel::Stack,
         Panel::Memory,

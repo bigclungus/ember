@@ -19,6 +19,8 @@ mod tests;
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    /// The staged workspace root can be above the nearest source directory.
+    pub root: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub top: String,
     pub cst: Option<String>,
@@ -66,26 +68,7 @@ pub struct Tools {
 
 /// Finder normally starts apps with only the system bin directories on PATH.
 pub fn tools() -> Tools {
-    let mut dirs = Vec::new();
-    if let Some(dir) = env::var_os("LATCH_TOOLCHAIN").map(PathBuf::from) {
-        dirs.push(dir.join("bin"));
-        dirs.push(dir);
-    }
-    if let Ok(exe) = env::current_exe()
-        && let Some(bin) = exe.parent()
-    {
-        dirs.push(bin.join("../Resources/toolchain/bin"));
-        dirs.push(bin.join("../../../Latch/toolchain/bin"));
-        dirs.push(bin.join("../../toolchain/bin"));
-    }
-    if let Some(home) = env::var_os("LATCH_HOME") {
-        dirs.push(PathBuf::from(home).join("Tools/bin"));
-    }
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join("Library/Application Support/Latch/Tools/bin"));
-    }
-    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+    let dirs = sim::tool_dirs();
     let find = |key: &str, name: &str| {
         if let Some(path) = env::var_os(key) {
             return sim::executable(path.into());
@@ -117,7 +100,7 @@ fn run(exe: &Path, args: &[&str], cwd: &Path, output: &Path, seconds: u64) -> Re
     let home = output.parent().unwrap().join("tool-home");
     fs::create_dir_all(&home).map_err(io)?;
     let log = File::create(output).map_err(io)?;
-    let mut command = Command::new(exe);
+    let mut command = sim::tool_command(exe)?;
     let child = command
         .args(args)
         .current_dir(cwd)
@@ -246,7 +229,7 @@ fn stage(
     let project = dir.join("project");
     fs::create_dir(&project).map_err(io)?;
     let mut sources = vec![];
-    let mut includes = BTreeSet::new();
+    let mut includes = BTreeSet::from([PathBuf::new()]);
     for path in files {
         let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
         if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -466,9 +449,11 @@ pub fn build(req: Request, progress: impl FnMut(Stage)) -> Result<Build, String>
             .tempdir()
             .map_err(io)?,
     );
-    let cwd = env::current_dir().map_err(io)?;
-    let files = req.files.iter().map(|p| cwd.join(p)).collect::<Vec<_>>();
-    let root = project_root(&files)?;
+    let files = sim::paths(&req.files)?;
+    let root = match &req.root {
+        Some(root) => root.clone(),
+        None => project_root(&files)?,
+    };
     let mut b = Build {
         dir,
         root,

@@ -6,7 +6,7 @@ The [Ember RTL editor](../README.md) runs inside Ember desktop. Shortcut example
 
 Open a local folder in Ember and select an HDL file in Explorer, or click **RTL** in the title bar. Press **F1** to see RTL commands. Use **Ctrl+Tab** on any platform to return to **Software** and back. Both sets of tabs stay open.
 
-In **RTL**, the chip in the left rail opens the design hierarchy. Use the files icon to return to the workspace tree. The inspector shows signals and the bottom panel offers Waveforms, Console, Tests, Hardware and Lab. **Run** plays the trace and **F10** advances one edge. Return to a software tab to use the CPU debugger with its own breakpoints and memory.
+In **RTL**, expand **RTL Design** in Explorer to see the hierarchy, modules and breakpoints below the workspace tree. The files icon and **⌘1** toggle the entire Explorer in either mode. The inspector shows signals and the bottom panel offers Waveforms, Console, Tests, Hardware and Lab. **Run** plays the trace and **F10** advances one edge. Return to a software tab to use the CPU debugger with its own breakpoints and memory.
 
 Simulation uses the local Verilator 5 installation, Make and a C++ compiler (on macOS, install the Xcode command line tools). To install Verilator with Homebrew, run `brew install verilator`. Latch checks `PATH`, both standard Homebrew locations and MacPorts. For a custom installation, set `LATCH_VERILATOR` to the executable's absolute path when launching from Terminal.
 
@@ -21,12 +21,12 @@ Choose **Open counter example** from the RTL command palette. Press **F10** to a
 - Type to get suggestions, or use **⌘I** for an explicit list. Choose with the arrow keys, confirm with Tab or Return, and dismiss with Escape. The editor uses local syntax trees. Complex generated names, preprocessing and elaborated types can be ambiguous.
 - Type an opening parenthesis, bracket, brace or double quote around a selection to wrap it. Backspace removes an empty pair. Single quotes remain available for Verilog literals.
 - Return indents module bodies, blocks and continued port lists. **Format Document** applies two-space indentation and spacing to the active HDL file. It preserves line breaks so breakpoint locations stay stable. Undo the edit with **⌘Z**.
-- Drag a panel boundary to resize the panel. Double-click either side divider to reset its width. The session remembers widths, bottom panel height and loop mode.
+- Drag a panel boundary to resize the panel. Double-click the inspector divider to reset its width. The RTL session remembers inspector width, bottom panel height and loop mode.
 
 ## Projects and simulation
 
 - Open a folder with **⌘O** for a multi-file design. To embed software, open the common root containing the Ember or ASM files and the HDL. For a standalone design use the RTL command **Open file or folder…**. Opening one file loads only that file. **⇧⌘N** creates a project with a starter `top.sv`.
-- In the RTL hierarchy, expand a file to see its modules. Click a name to navigate without changing the running design. Click its target icon to set the simulation top and build, or use **F1 → Select top module…**. Build and lint save edited files first.
+- Expand **RTL Design → Modules** in Explorer. Click a name to navigate without changing the running design. Click its target icon to set the simulation top and build, or use **F1 → Select top module…**. Build and lint save edited files first.
 - Hierarchy shows scopes in the built trace. Fold a branch using its chevron. Click an instance to filter Inspect to its signals.
 - For an RTL top, Latch supplies a 10 ns clock to recognized clock ports such as `clk`. Common resets start asserted and release at 12 ns. Enables start high. The unmodified counter example also drops `en` from 42 to 62 ns.
 - Live I/O accepts decimal, `0x` hex and `0b` binary values on supported packed inputs up to 64 bits. Changing an input reruns the model with that override starting at the cursor, after any simultaneous edge. **F1 → Release input overrides** restores the default stimulus.
@@ -36,7 +36,7 @@ Choose **Open counter example** from the RTL command palette. Press **F10** to a
 
 ## Tests
 
-Open **Tests** beside Waveforms, or press **⌘U**. Latch looks for modules without ports that supply stimulus or instantiate a design. Automatic selection favors a bench that instantiates the simulation top. Use the picker to choose any module explicitly. The flask next to a detected bench in the RTL hierarchy selects it here. **F1 → New testbench…** creates a blank timed module with a finish statement.
+Use the beaker or **Tests** beside Waveforms to open the panel. **Run all** starts the suite and **⌘U** runs the selected testbench. Latch looks for modules without ports that supply stimulus or instantiate a design. Automatic selection favors a bench that instantiates the simulation top. Use the picker to choose any module explicitly. The flask next to a detected bench in **Modules** selects it here. **F1 → New testbench…** creates a blank timed module with a finish statement.
 
 - **Run test** uses the current editor contents, including unsaved changes. **Run all** runs the selected bench and the other discovered benches. The project files, interactive top, input settings and waveform trace stay in place.
 - **Auto** is off by default. Turn it on to run the selected test immediately and after about a second without edits. Runs are serialized, and obsolete results are discarded. Auto resets on project open.
@@ -97,6 +97,7 @@ The Waveforms filter searches displayed signal paths. Click the pin beside a nam
 
 | Keys | Action |
 | --- | --- |
+| ⌘1 | Toggle Explorer |
 | Ctrl+Tab | Switch between Software and RTL on all platforms |
 | F1 · ⌘K · ⌘P | Commands · RTL commands · quick open |
 | ⌘S · ⌥⌘S | Save · save all |

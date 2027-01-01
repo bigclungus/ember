@@ -26,6 +26,8 @@ const MAX_CYCLES: usize = 10_000;
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    /// Preserve workspace-relative includes even when every file is nested.
+    pub root: Option<PathBuf>,
     /// Project files. Only .v/.sv are translation units. Other files contribute
     /// include search paths and help resolve the common project directory.
     pub files: Vec<PathBuf>,
@@ -209,21 +211,53 @@ pub(crate) fn executable(path: PathBuf) -> Option<PathBuf> {
     meta.is_file().then_some(path)
 }
 
-/// Finder-launched apps often do not inherit the user's Homebrew PATH.
+/// Finder launches apps with a minimal PATH. Use the same directories
+/// for discovery and for helper programs invoked by Verilator, make or Yosys.
+pub(crate) fn tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = env::var_os("LATCH_TOOLCHAIN").map(PathBuf::from) {
+        dirs.push(dir.join("bin"));
+        dirs.push(dir);
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        dirs.push(bin.join("../Resources/toolchain/bin"));
+        dirs.push(bin.join("../../../Latch/toolchain/bin"));
+        dirs.push(bin.join("../../toolchain/bin"));
+    }
+    if let Some(home) = env::var_os("LATCH_HOME") {
+        dirs.push(PathBuf::from(home).join("Tools/bin"));
+    }
+    if let Some(home) = env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join("Library/Application Support/Latch/Tools/bin"));
+    }
+    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+    #[cfg(unix)]
+    dirs.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+    dirs.retain(|dir| dir.is_absolute());
+    dirs
+}
+
+pub(crate) fn tool_command(exe: &Path) -> Result<Command, String> {
+    let mut dirs: Vec<PathBuf> = exe.parent().map(Path::to_owned).into_iter().collect();
+    for dir in tool_dirs() {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    let path = env::join_paths(dirs).map_err(|e| format!("Invalid RTL tool search path: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.env("PATH", path);
+    Ok(cmd)
+}
+
 pub fn available() -> Option<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
     env::var_os("LATCH_VERILATOR")
         .map(PathBuf::from)
         .into_iter()
-        .chain(env::split_paths(&path).map(|p| p.join("verilator")))
-        .chain(
-            [
-                "/opt/homebrew/bin/verilator",
-                "/usr/local/bin/verilator",
-                "/opt/local/bin/verilator",
-            ]
-            .map(PathBuf::from),
-        )
+        .chain(tool_dirs().into_iter().map(|p| p.join("verilator")))
         .find_map(executable)
 }
 
@@ -231,21 +265,39 @@ fn source(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some("sv" | "v"))
 }
 
-fn paths(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let cwd = env::current_dir().map_err(|err| err.to_string())?;
-    let files = files.iter().map(|p| cwd.join(p)).collect::<Vec<_>>();
+pub(crate) fn paths(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    // Absolute editor paths need no access to the process launch directory,
+    // which may have been moved or deleted since the IDE started.
+    let files = files
+        .iter()
+        .map(|p| {
+            if p.is_absolute() {
+                Ok(p.clone())
+            } else {
+                std::path::absolute(p)
+                    .map_err(|e| format!("Cannot resolve RTL path {}: {e}", p.display()))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if !files.iter().any(|p| source(p)) {
         return Err("Add a Verilog (.v) or SystemVerilog (.sv) source file.".into());
     }
     for file in &files {
-        if !file.is_file() {
-            return Err(format!("Cannot open {}", file.display()));
+        match file.metadata() {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(format!("Expected an RTL file at {}", file.display())),
+            Err(e) => {
+                return Err(format!(
+                    "Cannot open RTL file {}: {e}. Refresh the workspace if it moved.",
+                    file.display()
+                ));
+            }
         }
     }
     Ok(files)
 }
 
-fn tool(files: &[PathBuf], top: &str) -> Result<Command, String> {
+fn tool(files: &[PathBuf], top: &str, root: Option<&Path>) -> Result<Command, String> {
     let exe = available()
         .ok_or("Verilator was not found. Install Verilator 5 or set LATCH_VERILATOR.")?;
     if top.is_empty()
@@ -255,7 +307,7 @@ fn tool(files: &[PathBuf], top: &str) -> Result<Command, String> {
     {
         return Err("Choose a valid top module.".into());
     }
-    let mut cmd = Command::new(exe);
+    let mut cmd = tool_command(&exe)?;
     cmd.args([
         "--timing",
         "--timescale",
@@ -263,7 +315,6 @@ fn tool(files: &[PathBuf], top: &str) -> Result<Command, String> {
         "--assert",
         "-Wno-fatal",
         "--relative-includes",
-        "--quiet-stats",
         "--top-module",
         top,
     ]);
@@ -271,6 +322,7 @@ fn tool(files: &[PathBuf], top: &str) -> Result<Command, String> {
         .iter()
         .filter_map(|p| p.parent())
         .collect::<BTreeSet<_>>();
+    dirs.extend(root);
     if let Some(root) = common_root(files) {
         dirs.insert(root);
     }
@@ -289,7 +341,8 @@ fn io_err(e: std::io::Error) -> String {
 /// Every subprocess gets a new process group, including make's compiler jobs.
 fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<String, String> {
     let log_path = dir.join("latch-tool.log");
-    let log = File::create(&log_path).map_err(io_err)?;
+    let log = File::create(&log_path)
+        .map_err(|e| format!("{stage}: cannot write {}: {e}", log_path.display()))?;
     let child = cmd
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -298,7 +351,15 @@ fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<Stri
         .env_remove("EMBER_LAB_TOKEN");
     #[cfg(unix)]
     child.process_group(0);
-    let mut child = child.spawn().map_err(|e| format!("{stage}: {e}"))?;
+    let mut child = child.spawn().map_err(|e| {
+        let exe = Path::new(child.get_program());
+        let hint = if e.kind() == std::io::ErrorKind::NotFound && exe.is_file() {
+            " Check the program's interpreter or runtime dependencies."
+        } else {
+            ""
+        };
+        format!("{stage}: cannot start {}: {e}.{hint}", exe.display())
+    })?;
     let start = Instant::now();
     let (status, problem) = loop {
         if let Some(status) = child.try_wait().map_err(io_err)? {
@@ -324,8 +385,8 @@ fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<Stri
         std::thread::sleep(Duration::from_millis(8));
     };
     let mut bytes = Vec::new();
-    File::open(log_path)
-        .map_err(io_err)?
+    File::open(&log_path)
+        .map_err(|e| format!("{stage}: cannot read {}: {e}", log_path.display()))?
         .take(LOG_LIMIT)
         .read_to_end(&mut bytes)
         .map_err(io_err)?;
@@ -339,9 +400,10 @@ fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<Stri
     Ok(output)
 }
 
-pub fn lint(files: &[PathBuf], top: &str) -> Result<String, String> {
+pub fn lint(request: &Request) -> Result<String, String> {
+    let top = &request.top;
     let temp = tempfile::tempdir().map_err(io_err)?;
-    let mut cmd = tool(&paths(files)?, top)?;
+    let mut cmd = tool(&paths(&request.files)?, top, request.root.as_deref())?;
     cmd.args(["--lint-only", "-Wall", "-Wno-DECLFILENAME"]);
     let log = invoke(&mut cmd, temp.path(), 30, "Verilator lint")?;
     Ok(if log.is_empty() {
@@ -361,7 +423,7 @@ fn common_root(files: &[PathBuf]) -> Option<&Path> {
 
 /// Keep HDL-created files in the run's own directory. Copy only memory
 /// images explicitly named by a literal $readmemh/$readmemb reference.
-fn stage_images(files: &[PathBuf], dir: &Path) -> Result<(), String> {
+fn stage_images(files: &[PathBuf], root: Option<&Path>, dir: &Path) -> Result<(), String> {
     let mut total = 0;
     for file in files {
         if !source(file)
@@ -401,8 +463,9 @@ fn stage_images(files: &[PathBuf], dir: &Path) -> Result<(), String> {
             if dest.exists() {
                 continue;
             }
-            let source = common_root(files)
+            let source = root
                 .into_iter()
+                .chain(common_root(files))
                 .chain(file.parent())
                 .map(|base| base.join(path))
                 .find(|p| p.is_file());
@@ -562,7 +625,7 @@ fn simulate(
     let candidate = tempfile::tempdir().map_err(io_err)?;
     let dir = candidate.path();
     let staged = bench::prepare(&files, dir, &request.top, result.as_deref_mut())?;
-    let mut cmd = tool(&staged, &request.top)?;
+    let mut cmd = tool(&staged, &request.top, request.root.as_deref())?;
     for folder in files
         .iter()
         .filter_map(|p| p.parent())
@@ -617,22 +680,24 @@ fn simulate(
     if !output.is_empty() {
         let _ = writeln!(log, "{output}");
     }
-    let header = fs::read_to_string(dir.join("obj/VLatch.h")).map_err(io_err)?;
+    let header = fs::read_to_string(dir.join("obj/VLatch.h"))
+        .map_err(|e| format!("Verilator did not produce a readable obj/VLatch.h: {e}\n{output}"))?;
     let (inputs, source, warnings) = driver(&header);
     log.push_str(&warnings);
     fs::write(dir.join("driver.cpp"), source).map_err(io_err)?;
     if let Some(i) = cache.iter().position(|c| unchanged(dir, c.path())) {
         cache.rotate_left(i);
     } else {
-        let path = env::var_os("PATH").unwrap_or_default();
-        let make = env::split_paths(&path)
-            .find_map(|dir| executable(dir.join("make")))
-            .or_else(|| executable(PathBuf::from("/usr/bin/make")));
+        let dirs = tool_dirs();
+        let make = dirs.iter().find_map(|dir| executable(dir.join("make")));
         #[cfg(windows)]
         let make = make.or_else(|| {
-            env::split_paths(&path).find_map(|dir| executable(dir.join("mingw32-make")))
+            dirs.iter()
+                .find_map(|dir| executable(dir.join("mingw32-make")))
         });
-        let mut make = Command::new(make.ok_or("Model compilation requires GNU make on PATH.")?);
+        let mut make = tool_command(
+            &make.ok_or("Model compilation requires GNU make and a C++ toolchain on PATH.")?,
+        )?;
         make.args([
             "-s",
             "-C",
@@ -652,6 +717,12 @@ fn simulate(
         if !output.is_empty() {
             let _ = writeln!(log, "{output}");
         }
+        if !model_path(dir).is_file() {
+            return Err(format!(
+                "Model compilation did not produce {}.\n{output}",
+                model_path(dir).display()
+            ));
+        }
         cache.push_front(candidate);
         cache.truncate(4);
     }
@@ -663,7 +734,7 @@ fn simulate(
     if let Some(image) = firmware {
         fs::write(cwd.join(crate::rom::HEX), image.text).map_err(io_err)?;
     }
-    stage_images(&files, cwd)?;
+    stage_images(&files, request.root.as_deref(), cwd)?;
     fs::write(cwd.join("inputs.txt"), deck(&request, &inputs)).map_err(io_err)?;
     let mut model = Command::new(model_path(dir));
     if result.is_some() {
@@ -681,7 +752,8 @@ fn simulate(
         return Ok(None);
     }
     let coverage = fs::read_to_string(cwd.join("lines.dat")).unwrap_or_default();
-    let mut trace = vcd::read(&cwd.join("latch-trace.vcd"), &coverage)?;
+    let mut trace = vcd::read(&cwd.join("latch-trace.vcd"), &coverage)
+        .map_err(|e| format!("Simulation waveform: {e}\n{output}"))?;
     trace.top = request.top;
     trace.inputs = inputs;
     let _ = writeln!(

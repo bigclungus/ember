@@ -41,7 +41,6 @@ pub enum Op {
     Target(usize, String),
     Release,
     Drive(String, u64),
-    Nav,
     Right,
     Dock,
     Focus,
@@ -158,7 +157,6 @@ pub fn commands() -> Vec<Entry> {
         ("Import VCD…", "", Import),
         ("Export VCD…", "", Export),
         ("Focus editor", "", Focus),
-        ("Toggle explorer", "⌘1", Nav),
         ("Toggle inspector", "⌘2", Right),
         ("Toggle bottom panel", "⌘J", Dock),
         ("Open counter example", "", Example),
@@ -220,7 +218,6 @@ impl Latch {
             "i" if m.shift => Format,
             "f" if m.shift => Focus,
             "j" => Dock,
-            "1" => Nav,
             "2" => Right,
             "3" => Hw(HardwareAction::Show),
             "4" => Lab,
@@ -434,21 +431,13 @@ impl Latch {
                     c.reveal_path(&self.root)
                 }
             }
-            Nav => {
-                self.zoomed = false;
-                self.explorer = !self.explorer
-            }
             Right => {
+                self.right = self.zoomed || !self.right;
                 self.zoomed = false;
-                self.right = !self.right
-                    || (self.explorer && self.viewport.is_some_and(|v| v.size.width < px(735.)));
-                if self.right && self.viewport.is_some_and(|v| v.size.width < px(735.)) {
-                    self.explorer = false;
-                }
             }
             Dock => {
+                self.dock = self.zoomed || !self.dock;
                 self.zoomed = false;
-                self.dock = !self.dock;
                 if self.dock && self.tab == DockTab::Lab {
                     self.start_lab(w, c);
                 }
@@ -457,9 +446,6 @@ impl Latch {
             Inspect(b) => {
                 self.zoomed = false;
                 self.right = true;
-                if self.viewport.is_some_and(|v| v.size.width < px(735.)) {
-                    self.explorer = false;
-                }
                 self.inspect = b;
                 if !b {
                     self.watched = None;
@@ -482,6 +468,7 @@ impl Latch {
             }
             CloseTab => self.close_document(self.active, w, c),
             Scope(scope) => {
+                self.zoomed = false;
                 self.right = true;
                 self.inspect = true;
                 self.watched = None;

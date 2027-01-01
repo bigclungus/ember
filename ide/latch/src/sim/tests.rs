@@ -86,6 +86,7 @@ fn real_verilator_examples() {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::copy(root.join("Counter/rtl/counter.v"), &file).unwrap();
     let mut request = Request {
+        root: None,
         files: vec![file.clone()],
         top: "counter".into(),
         cycles: 20,
@@ -123,12 +124,9 @@ fn real_verilator_examples() {
     );
     assert_eq!(read_vcd(&export).unwrap().edges, held.edges);
     fs::write(&file, "module counter (bad syntax").unwrap();
-    assert!(
-        lint(&request.files, "counter")
-            .unwrap_err()
-            .contains("counter.v")
-    );
+    assert!(lint(&request).unwrap_err().contains("counter.v"));
     let request = Request {
+        root: None,
         files: vec![
             root.join("Counter/rtl/counter.v"),
             root.join("Counter/sim/tb_counter.sv"),
@@ -170,6 +168,7 @@ endmodule"#,
     )
     .unwrap();
     let mut request = Request {
+        root: None,
         files: vec![file],
         top: "unit".into(),
         cycles: 1,
@@ -236,6 +235,7 @@ fn tracks_testbench_checks_and_preserves_design_files() {
 endmodule"#;
     fs::write(&file, source).unwrap();
     let request = Request {
+        root: None,
         files: vec![file.clone()],
         top: "weird".into(),
         cycles: 4,
@@ -294,6 +294,7 @@ endmodule"#,
     )
     .unwrap();
     let trace = run(Request {
+        root: None,
         files: vec![file],
         top: "memory".into(),
         cycles: 2,
@@ -347,6 +348,7 @@ endmodule"#,
     )
     .unwrap();
     let request = Request {
+        root: None,
         files: vec![rtl, bench.clone()],
         top: "inverter".into(),
         cycles: 2,
@@ -362,11 +364,7 @@ endmodule"#,
             .value_at(10),
         "1"
     );
-    assert!(
-        lint(&request.files, "inverter")
-            .unwrap_err()
-            .contains("missing_helpers.svh")
-    );
+    assert!(lint(&request).unwrap_err().contains("missing_helpers.svh"));
     let request = Request {
         top: "my_experiment".into(),
         ..request
@@ -379,4 +377,107 @@ endmodule"#,
     assert_eq!(result.assertions[0].line, 6);
     assert_eq!(result.passed, 1);
     clear_cache();
+}
+
+#[test]
+fn nested_rtl_uses_workspace_relative_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let rtl = dir.path().join("rtl");
+    fs::create_dir(&rtl).unwrap();
+    let source = rtl.join("top.sv");
+    let defs = rtl.join("params.svh");
+    let data = rtl.join("init.hex");
+    fs::write(&defs, "`define WIDTH 8\n").unwrap();
+    fs::write(&data, "2a\n2b\n2c\n2d\n").unwrap();
+    fs::write(
+        &source,
+        r#"`include "rtl/params.svh"
+module top(input [1:0] address, output [`WIDTH-1:0] value);
+  reg [`WIDTH-1:0] data [0:3];
+  initial $readmemh("rtl/init.hex", data);
+  assign value = data[address];
+endmodule"#,
+    )
+    .unwrap();
+    let files = vec![source, defs, data];
+    let work = tempfile::tempdir().unwrap();
+    stage_images(&files, Some(dir.path()), work.path()).unwrap();
+    assert_eq!(
+        fs::read_to_string(work.path().join("rtl/init.hex")).unwrap(),
+        "2a\n2b\n2c\n2d\n"
+    );
+    if available().is_some() {
+        let request = Request {
+            root: Some(dir.path().to_owned()),
+            files,
+            top: "top".into(),
+            cycles: 2,
+            drives: vec![],
+        };
+        lint(&request).unwrap();
+        let trace = run(request).unwrap();
+        let output = trace.signals.iter().find(|s| s.name == "value").unwrap();
+        assert_eq!(output.value_at(10), "00101010");
+    }
+}
+
+#[test]
+fn missing_build_inputs_name_the_path_and_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("missing.sv");
+    let error = paths(&[file]).unwrap_err();
+    assert!(error.contains("missing.sv"), "{error}");
+    let mut cmd = Command::new(dir.path().join("missing-verilator"));
+    let error = invoke(&mut cmd, dir.path(), 1, "Verilator").unwrap_err();
+    assert!(
+        error.contains("Verilator") && error.contains("missing-verilator"),
+        "{error}"
+    );
+}
+
+#[test]
+fn tool_helpers_are_discoverable_outside_the_launcher_path() {
+    let install = tempfile::tempdir().unwrap();
+    let exe = install.path().join("verilator");
+    let cmd = tool_command(&exe).unwrap();
+    let path = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(
+        env::split_paths(path).next().as_deref(),
+        Some(install.path())
+    );
+    assert!(env::split_paths(path).all(|p| p.is_absolute()));
+    #[cfg(unix)]
+    assert!(env::split_paths(path).any(|p| p == Path::new("/opt/homebrew/bin")));
+}
+
+// Run in a subprocess so no other test ever sees a changed working directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn absolute_inputs_survive_removal_of_the_launch_directory() {
+    const CHILD: &str = "EMBER_TEST_REMOVED_CWD";
+    if env::var_os(CHILD).is_some() {
+        let original = env::current_dir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("top.v");
+        fs::write(&source, "module top; endmodule").unwrap();
+        let launch = dir.path().join("launch");
+        fs::create_dir(&launch).unwrap();
+        env::set_current_dir(&launch).unwrap();
+        fs::remove_dir(&launch).unwrap();
+        assert!(env::current_dir().is_err());
+        assert_eq!(paths(std::slice::from_ref(&source)).unwrap(), [source]);
+        env::set_current_dir(original).unwrap();
+        return;
+    }
+    let output = Command::new(env::current_exe().unwrap())
+        .arg("absolute_inputs_survive_removal_of_the_launch_directory")
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }

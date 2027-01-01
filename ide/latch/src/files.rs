@@ -136,6 +136,15 @@ impl Latch {
         if !self.tabs.contains(&i) {
             self.tabs.push(i)
         }
+        self.sync_symbols(i, c);
+        self.sync_editor(c);
+        if let Some(line) = line {
+            self.docs[i].editor.update(c, |e, c| e.goto(line, w, c))
+        }
+        self.focus(w, c);
+        c.notify()
+    }
+    fn sync_symbols(&self, i: usize, c: &mut Context<Self>) {
         let symbols = self
             .docs
             .iter()
@@ -146,12 +155,62 @@ impl Latch {
         self.docs[i]
             .editor
             .update(c, |e, c| e.set_project_symbols(symbols, c));
-        self.sync_editor(c);
-        if let Some(line) = line {
-            self.docs[i].editor.update(c, |e, c| e.goto(line, w, c))
+    }
+
+    /// Enroll newly discovered sources in the current design without opening
+    /// tabs, moving focus or replacing live buffers. Existing document indices
+    /// must stay valid for editor navigation, breakpoints and diagnostics.
+    pub fn add_workspace_sources(
+        &mut self,
+        files: &std::collections::BTreeSet<String>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> Result<usize> {
+        let loaded: HashSet<_> = self.docs.iter().map(|d| d.path.as_path()).collect();
+        let paths: Vec<_> = files
+            .iter()
+            .map(|name| self.root.join(name))
+            .filter(|path| !loaded.contains(path.as_path()))
+            .collect();
+        let added = paths.len();
+        if added == 0 {
+            return Ok(0);
         }
-        self.focus(w, c);
-        c.notify()
+        ensure!(
+            self.docs.len() + added <= 300,
+            "RTL projects support up to 300 files"
+        );
+        let mut additions = Vec::with_capacity(added);
+        for path in paths {
+            ensure!(
+                path.starts_with(&self.root)
+                    && path.canonicalize()? == path
+                    && path.is_file()
+                    && project::allowed(&path),
+                "Cannot add RTL file {}",
+                path.display()
+            );
+            let saved = project::load(&path)?;
+            additions.push(self.doc(path, saved, vec![], w, c));
+        }
+        self.docs.extend(additions);
+        if self.top.is_empty() {
+            let modules = self.docs.iter().flat_map(|doc| &doc.modules);
+            self.top = modules
+                .clone()
+                .find(|m| *m == "top")
+                .or_else(|| modules.into_iter().next())
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.sync_symbols(self.active, c);
+        self.pristine = false;
+        self.stale = true;
+        self.revision += 1;
+        self.pause();
+        self.source_changed(w, c);
+        c.notify();
+        Ok(added)
     }
     pub fn open(
         &mut self,
@@ -276,7 +335,8 @@ impl Latch {
     pub fn save_one(&mut self, i: usize, w: &mut Window, c: &mut Context<Self>) -> Result<()> {
         if let Some(d) = self.docs.get_mut(i).filter(|d| d.dirty) {
             let text = d.editor.read(c).text(c);
-            project::save(&d.path, &d.saved, &text)?;
+            project::save(&d.path, &d.saved, &text)
+                .with_context(|| format!("Cannot save {}", d.path.display()))?;
             d.saved = text;
             d.dirty = false;
             w.set_window_edited(self.docs.iter().any(|d| d.dirty));

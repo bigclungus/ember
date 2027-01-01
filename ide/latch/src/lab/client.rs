@@ -55,6 +55,20 @@ impl std::fmt::Display for Expired {
 }
 impl std::error::Error for Expired {}
 
+/// Only an idempotent board status GET can produce this retry signal.
+#[derive(Debug)]
+pub(super) struct StatusUnavailable(u16);
+
+impl std::fmt::Display for StatusUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            503 => f.write_str("The FPGA host is offline (HTTP 503)."),
+            n => write!(f, "Cannot read board status (HTTP {n})."),
+        }
+    }
+}
+impl std::error::Error for StatusUnavailable {}
+
 #[derive(Deserialize, serde::Serialize)]
 pub(super) struct Session {
     pub token: String,
@@ -243,7 +257,7 @@ impl Client {
         match response.status().as_u16() {
             200 => {}
             401 | 403 => return Err(Expired.into()),
-            503 => bail!("The FPGA host is offline."),
+            n @ 502..=504 => return Err(StatusUnavailable(n).into()),
             n => bail!("Cannot read board status (HTTP {n})"),
         }
         let mut state: State = response
@@ -448,6 +462,71 @@ pub(super) fn decode_frame(bytes: Vec<u8>) -> Result<image::RgbaImage> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    pub fn gateway_fixture(
+        steps: &'static [(&'static str, u16)],
+    ) -> (Client, std::thread::JoinHandle<()>) {
+        use std::{
+            io::{BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lab = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            &"t".repeat(40),
+        )
+        .unwrap();
+        let task = std::thread::spawn(move || {
+            for &(prefix, status) in steps {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                while reader.read_line(&mut request).unwrap() > 0 && !request.ends_with("\r\n\r\n")
+                {
+                }
+                assert!(request.starts_with(prefix));
+                let body = if status == 200 {
+                    serde_json::json!({
+                        "me":"one","holder":null,"mine":false,"lease":null,
+                        "remaining":0,"queue":[],"busy":null,"uart":true,"baud":115200,
+                        "serial":"","cursor":77,"lost":false,"preview":false,
+                        "programmer":true,"persistent":false,"error":null
+                    })
+                } else {
+                    serde_json::json!({"error":"Unavailable"})
+                }
+                .to_string();
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        (lab, task)
+    }
+
+    #[test]
+    fn gateway_errors_only_mark_transient_status_gets_for_retry() {
+        const GET: &str = "GET /state?after=77 ";
+        let (lab, task) = gateway_fixture(&[
+            ("POST /take ", 504),
+            (GET, 502),
+            (GET, 503),
+            (GET, 504),
+            (GET, 401),
+        ]);
+        let error = lab.send(Command::Take, None, &[]).unwrap_err();
+        assert!(error.to_string().contains("504") && !error.is::<StatusUnavailable>());
+        for code in ["502", "503", "504"] {
+            assert!(
+                lab.poll(77).is_err_and(|e| {
+                    e.is::<StatusUnavailable>() && e.to_string().contains(code)
+                })
+            );
+        }
+        assert!(lab.poll(77).is_err_and(|e| e.is::<Expired>()));
+        task.join().unwrap();
+    }
 
     #[test]
     fn hdmi_stream_rejects_unbounded_or_corrupt_parts() {

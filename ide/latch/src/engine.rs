@@ -293,6 +293,7 @@ impl Latch {
         let files = self.docs.iter().map(|d| d.path.clone()).collect();
         let root = self.root.clone();
         let req = sim::Request {
+            root: Some(root.clone()),
             files,
             top: self.top.clone(),
             cycles: self.cycles,
@@ -318,7 +319,7 @@ impl Latch {
                 .background_executor()
                 .spawn(async move {
                     if lint {
-                        sim::lint(&req.files, &req.top).map(|s| (None, s))
+                        sim::lint(&req).map(|s| (None, s))
                     } else {
                         let image = rom::read(&root).map_err(|e| format!("Firmware: {e:#}"))?;
                         if image.is_some() && req.files.contains(&root.join(rom::HEX)) {

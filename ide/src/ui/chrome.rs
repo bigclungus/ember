@@ -37,11 +37,9 @@ impl Ide {
             || self.frame.as_ref().is_some_and(|f| f.running),
             |s| s.playing(),
         );
-        let (_, right, dock) = active.map(|s| s.panels()).unwrap_or((
-            self.explorer,
-            self.inspector,
-            self.panel != Panel::Hidden,
-        ));
+        let (right, dock) = active
+            .map(|s| s.panels())
+            .unwrap_or((self.inspector, self.panel != Panel::Hidden));
         let debugging = !rtl && self.frame.as_ref().is_some_and(|f| !f.finished);
         let flash_busy =
             self.flash.is_some() || self.rtl.as_ref().is_some_and(|s| s.read(cx).flash_active());
@@ -334,6 +332,11 @@ impl Ide {
     }
 
     pub(super) fn rail(&self, cx: &mut Cx) -> Div {
+        let rtl_tests = self.rtl_active
+            && self
+                .rtl
+                .as_ref()
+                .is_some_and(|v| v.read(cx).tests_visible());
         let mut rail = col()
             .flex_none()
             .h_full()
@@ -348,11 +351,7 @@ impl Ide {
                 "files",
                 "files",
                 "Explorer",
-                if self.rtl_active {
-                    self.rtl_files_panel
-                } else {
-                    self.explorer
-                },
+                self.explorer,
                 Action::ToggleExplorer,
             ),
             (
@@ -365,16 +364,14 @@ impl Ide {
             (
                 "tests",
                 "beaker",
-                if self.rtl_active {
-                    "RTL testbenches"
-                } else {
-                    "Run tests"
-                },
-                false,
-                if self.rtl_active {
+                "Tests",
+                rtl_tests || (!self.rtl_active && self.panel == Panel::Tests),
+                if rtl_tests {
+                    Action::RtlOp(Op::Dock)
+                } else if self.rtl_active {
                     Action::RtlOp(Op::Tests)
                 } else {
-                    Action::Tests
+                    Action::Panel(Panel::Tests)
                 },
             ),
             (
@@ -409,21 +406,6 @@ impl Ide {
                 },
                 self.chat_open,
                 Action::Chat,
-            ),
-            (
-                "rtl",
-                "chip",
-                if self.rtl_active {
-                    "RTL hierarchy"
-                } else {
-                    "RTL · Verilog, FPGA and UART"
-                },
-                self.rtl_active && self.rtl.as_ref().is_some_and(|v| v.read(cx).panels().0),
-                if self.rtl_active {
-                    Action::RtlOp(Op::Nav)
-                } else {
-                    Action::Rtl
-                },
             ),
             (
                 "help",

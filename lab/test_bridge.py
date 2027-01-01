@@ -83,6 +83,27 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(json.loads(args.kwargs["body"]), result)
             self.assertEqual(args.kwargs["headers"]["Authorization"], "Bearer " + "a" * 64)
 
+    def test_idle_worker_reconnects_before_sending_a_result(self):
+        relay = bridge.Relay("https://example.com/board", "a" * 64)
+        cold, fresh = MagicMock(), MagicMock()
+        for conn in (cold, fresh):
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status, response.read.return_value = 204, b""
+        with patch("bridge.http.client.HTTPSConnection", side_effect=[cold, fresh]), \
+                patch("bridge.time.monotonic") as clock:
+            clock.return_value = 0
+            relay.result({"id": "first"})
+            clock.return_value = 0.2
+            relay.result({"id": "continuous"})
+            self.assertEqual(cold.request.call_count, 2)
+            cold.close.assert_not_called()
+            clock.return_value = 130
+            relay.result({"id": "after-idle"})
+            cold.close.assert_called_once()
+            self.assertEqual(cold.request.call_count, 2)
+            self.assertEqual(fresh.request.call_count, 1)
+            self.assertEqual(json.loads(fresh.request.call_args.kwargs["body"])["id"], "after-idle")
+
     def test_shared_policy_and_binary_transport(self):
         self.request("/take")
         lease = self.request("/state?after=1")["lease"]

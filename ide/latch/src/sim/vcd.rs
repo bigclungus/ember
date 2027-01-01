@@ -10,7 +10,7 @@ use std::{
 pub(super) fn read(path: &Path, coverage: &str) -> Result<Trace, String> {
     let mut bytes = vec![];
     File::open(path)
-        .map_err(io_err)?
+        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?
         .take(TRACE_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(io_err)?;

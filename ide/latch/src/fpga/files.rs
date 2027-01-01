@@ -290,7 +290,7 @@ impl Latch {
         // If cancelled during packing, discard its bytes entirely.
         let plan = self.fpga.flight.clone();
         let automatic = plan.is_some();
-        let token = Arc::new(AtomicU8::new(2));
+        let token = Arc::new(Running::Pack);
         self.fpga.running = Some(token.clone());
         c.spawn_in(w, async move |view, c| {
             let (packed, log) = c

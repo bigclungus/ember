@@ -42,19 +42,26 @@ pub(crate) enum TreeAction {
 impl Ide {
     // Bind to the path under the pointer, independently of the current tab.
     // The root has an empty path and other folder paths end in a slash.
-    fn tree_menu(&self, element: Stateful<Div>, path: &str, cx: &mut Cx) -> gpui::AnyElement {
+    fn tree_menu(
+        &self,
+        element: Stateful<Div>,
+        path: &str,
+        folder_key: Option<String>,
+        cx: &mut Cx,
+    ) -> gpui::AnyElement {
         use TreeAction::*;
         use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
         let root = path.is_empty();
-        let folder = root || path.ends_with('/');
+        let folder = folder_key.is_some();
         let workspace = if folder {
             !path.contains(":/")
         } else {
             self.project.files.contains_key(path)
         };
         let buildable = workspace && !folder && (ember(path) || asm(path));
-        let folder_key = if root { "workspace" } else { path };
-        let closed = self.collapsed.contains(folder_key);
+        let closed = folder_key
+            .as_ref()
+            .is_some_and(|key| self.collapsed.contains(key));
         let guest = self.project.guest;
         let view = cx.weak_entity();
         let path = path.to_owned();
@@ -71,12 +78,7 @@ impl Ide {
                     })
                 };
                 let mut menu = menu.min_w(px(184.));
-                if folder {
-                    let key = if root {
-                        "workspace".to_owned()
-                    } else {
-                        path.clone()
-                    };
+                if let Some(key) = folder_key.clone() {
                     let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(if closed { "Expand" } else { "Collapse" }).on_click(
@@ -128,9 +130,46 @@ impl Ide {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Flat,
+    Software,
+    Rtl,
+    Project,
+    External,
+}
+
+impl Group {
+    // Keep the actual path separate from collapse state. A physical directory
+    // can appear under several headings, each independently expandable.
+    fn key(self, path: &str) -> String {
+        let group = match self {
+            Self::Flat => return path.into(),
+            Self::Software => "software",
+            Self::Rtl => "rtl",
+            Self::Project => "project",
+            Self::External => "external",
+        };
+        format!("{path}:group:{group}")
+    }
+
+    fn for_path(path: &str) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        if ember_latch::supports(std::path::Path::new(path)) {
+            return Self::Rtl;
+        }
+        if ember(path) || asm(path) {
+            Self::Software
+        } else {
+            Self::Project
+        }
+    }
+}
+
 enum TreeRow {
-    Folder(String, f32, String),
-    File(String, f32),
+    Group(Group, usize),
+    Folder(String, f32, String, Group),
+    File(String, f32, Group),
 }
 
 // Simulator ticks and cursor moves should not rebuild or sort the explorer.
@@ -139,18 +178,38 @@ enum TreeRow {
 pub(crate) struct FileTree {
     workspace: Vec<String>,
     rtl: BTreeSet<String>,
+    external: Vec<String>,
+    rtl_changed: bool,
     directories: Vec<String>,
     references: Vec<String>,
     collapsed: BTreeSet<String>,
     rows: Vec<TreeRow>,
     dependency_rows: Vec<TreeRow>,
-    target: Option<String>,
+    target: Option<(String, bool)>,
     scroll: gpui::UniformListScrollHandle,
     dependency_scroll: gpui::UniformListScrollHandle,
     dependencies_open: bool,
     outline_open: bool,
 }
 impl FileTree {
+    #[cfg(not(target_family = "wasm"))]
+    fn set_rtl(&mut self, rtl: &BTreeSet<String>, external: Vec<String>) {
+        if self.rtl != *rtl {
+            self.rtl.clone_from(rtl);
+            self.rtl_changed = true;
+        }
+        if self.external != external {
+            self.external = external;
+            self.rtl_changed = true;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn reveal_external(&mut self, path: &str, collapsed: &mut BTreeSet<String>) {
+        Self::expand(Group::External, path, collapsed);
+        self.target = Some((path.to_owned(), true));
+    }
+
     pub(crate) fn reveal(&mut self, path: &str, collapsed: &mut BTreeSet<String>) {
         if path.starts_with("docs:") {
             return;
@@ -159,7 +218,20 @@ impl FileTree {
             self.dependencies_open = true;
         } else {
             collapsed.remove("workspace");
+            if path.ends_with('/') {
+                for group in [Group::Software, Group::Rtl, Group::Project] {
+                    Self::expand(group, path, collapsed);
+                }
+            } else {
+                Self::expand(Group::for_path(path), path, collapsed);
+            }
         }
+        Self::expand(Group::Flat, path, collapsed);
+        self.target = Some((path.to_owned(), false));
+    }
+
+    fn expand(group: Group, path: &str, collapsed: &mut BTreeSet<String>) {
+        collapsed.remove(&group.key(""));
         let mut prefix = String::new();
         for part in path
             .rsplit_once('/')
@@ -169,9 +241,8 @@ impl FileTree {
         {
             prefix.push_str(part);
             prefix.push('/');
-            collapsed.remove(&prefix);
+            collapsed.remove(&group.key(&prefix));
         }
-        self.target = Some(path.to_owned());
     }
     fn update(
         &mut self,
@@ -180,54 +251,104 @@ impl FileTree {
         refs: &Files,
         collapsed: &BTreeSet<String>,
     ) {
-        if self.collapsed != *collapsed
-            || !self.workspace.iter().eq(files.keys().chain(&self.rtl))
+        if std::mem::take(&mut self.rtl_changed)
+            || self.collapsed != *collapsed
+            || !self.workspace.iter().eq(files.keys())
             || !self.directories.iter().eq(dirs)
             || !self.references.iter().eq(refs.keys())
         {
-            self.workspace = files.keys().chain(&self.rtl).cloned().collect();
+            self.workspace = files.keys().cloned().collect();
             self.directories = dirs.iter().cloned().collect();
             self.references = refs.keys().cloned().collect();
             self.collapsed.clone_from(collapsed);
             self.rows.clear();
             if !collapsed.contains("workspace") {
-                Self::append(
-                    &mut self.rows,
-                    &self.workspace,
-                    &self.directories,
-                    collapsed,
-                );
+                if self.rtl.is_empty() || self.workspace.is_empty() {
+                    let paths = self.workspace.iter().chain(&self.rtl);
+                    Self::append(
+                        &mut self.rows,
+                        Group::Flat,
+                        paths,
+                        &self.directories,
+                        collapsed,
+                    );
+                } else {
+                    // Only empty directories need explicit rows. Every other
+                    // directory is already implied by its files in each group.
+                    let occupied = self
+                        .workspace
+                        .iter()
+                        .chain(&self.rtl)
+                        .flat_map(|p| p.match_indices('/').map(move |(i, _)| &p[..i]))
+                        .collect::<BTreeSet<_>>();
+                    let empty = self
+                        .directories
+                        .iter()
+                        .filter(|p| !occupied.contains(p.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let (software, config): (Vec<_>, Vec<_>) = self
+                        .workspace
+                        .iter()
+                        .partition(|p| Group::for_path(p) == Group::Software);
+                    Self::append(&mut self.rows, Group::Software, software, &[], collapsed);
+                    Self::append(&mut self.rows, Group::Rtl, &self.rtl, &[], collapsed);
+                    Self::append(&mut self.rows, Group::Project, config, &empty, collapsed);
+                }
             }
+            Self::append(
+                &mut self.rows,
+                Group::External,
+                &self.external,
+                &[],
+                collapsed,
+            );
             self.dependency_rows.clear();
-            Self::append(&mut self.dependency_rows, &self.references, &[], collapsed);
+            Self::append(
+                &mut self.dependency_rows,
+                Group::Flat,
+                &self.references,
+                &[],
+                collapsed,
+            );
         }
-        if let Some(path) = self.target.take() {
-            let (rows, scroll) = if refs.contains_key(&path) {
+        if let Some((path, external)) = self.target.take() {
+            let (rows, scroll) = if !external && refs.contains_key(&path) {
                 (&self.dependency_rows, &self.dependency_scroll)
             } else {
                 (&self.rows, &self.scroll)
             };
             if let Some(i) = rows.iter().position(|row| match row {
-                TreeRow::File(p, _) | TreeRow::Folder(p, _, _) => *p == path,
+                TreeRow::Group(..) => false,
+                TreeRow::File(p, _, group) | TreeRow::Folder(p, _, _, group) => {
+                    *p == path && (*group == Group::External) == external
+                }
             }) {
                 scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
             }
         }
     }
-    fn append(
+    fn append<'a>(
         rows: &mut Vec<TreeRow>,
-        files: &[String],
-        directories: &[String],
+        group: Group,
+        files: impl IntoIterator<Item = &'a String>,
+        directories: &'a [String],
         collapsed: &BTreeSet<String>,
     ) {
         // Give an explicit folder the same sort key as the corresponding
         // parent of a file. This keeps empty and populated folders together.
         let mut paths = files
-            .iter()
+            .into_iter()
             .filter(|p| !p.starts_with("docs:"))
             .map(|p| (p, true))
             .chain(directories.iter().map(|p| (p, false)))
             .collect::<Vec<_>>();
+        if group != Group::Flat && !paths.is_empty() {
+            rows.push(TreeRow::Group(group, paths.len() - directories.len()));
+            if collapsed.contains(&group.key("")) {
+                return;
+            }
+        }
         paths.sort_by_cached_key(|(p, is_file)| {
             let mut parts = p.split('/').collect::<Vec<_>>();
             let name = parts.pop().unwrap_or_default();
@@ -240,28 +361,28 @@ impl FileTree {
         });
         let mut dirs = BTreeSet::new();
         for (p, is_file) in paths {
-            let mut depth = 0.;
+            let mut depth = if group == Group::Flat { 0. } else { 15. };
             let mut prefix = String::new();
             let mut parts = p.split('/').filter(|s| !s.is_empty()).peekable();
             while let Some(part) = parts.next() {
                 if !is_file || parts.peek().is_some() {
                     prefix.push_str(part);
                     prefix.push('/');
-                    let closed = collapsed.contains(&prefix);
+                    let closed = collapsed.contains(&group.key(&prefix));
                     if dirs.insert(prefix.clone()) {
                         let label = match part {
                             "std:" => "ember-std",
                             "https:" => "GitHub",
                             _ => part,
                         };
-                        rows.push(TreeRow::Folder(prefix.clone(), depth, label.into()));
+                        rows.push(TreeRow::Folder(prefix.clone(), depth, label.into(), group));
                     }
                     if closed {
                         break;
                     }
                     depth += 15.;
                 } else {
-                    rows.push(TreeRow::File(p.clone(), depth));
+                    rows.push(TreeRow::File(p.clone(), depth, group));
                 }
             }
         }
@@ -473,9 +594,71 @@ impl Ide {
     }
     fn tree_row(&self, item: &TreeRow, cx: &mut Cx) -> gpui::AnyElement {
         match item {
-            TreeRow::Folder(prefix, depth, label) => {
-                let closed = self.collapsed.contains(prefix);
-                let mut item = folder(prefix.clone(), *depth, label.clone(), closed, cx);
+            TreeRow::Group(group, count) => {
+                let key = group.key("");
+                let closed = self.collapsed.contains(&key);
+                let (label, icon, color) = match group {
+                    Group::Software => ("Software".to_owned(), "file-code", GREEN),
+                    Group::Rtl => ("RTL".to_owned(), "chip", 0x78b7ff),
+                    Group::Project => ("Project".to_owned(), "settings-gear", 0xe3c38c),
+                    #[cfg(not(target_family = "wasm"))]
+                    Group::External => {
+                        let name = self
+                            .rtl
+                            .as_ref()
+                            .and_then(|r| r.read(cx).root().file_name())
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("External");
+                        (format!("RTL · {name}"), "chip", 0x78b7ff)
+                    }
+                    _ => return div().into_any_element(),
+                };
+                hit(key.clone(), cx, move |s, _, _| {
+                    if !s.collapsed.remove(&key) {
+                        s.collapsed.insert(key.clone());
+                    }
+                })
+                .w_full()
+                .h(px(26.))
+                .pl(px(9.))
+                .pr(px(10.))
+                .gap(px(5.))
+                .hover(|b| b.bg(rgb(HOVER)))
+                .child(glyph(
+                    if closed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
+                    13.,
+                    MUTED,
+                ))
+                .child(glyph(icon, 16., color))
+                .child(
+                    div()
+                        .ml(px(2.))
+                        .flex_1()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .when(*count > 0, |b| {
+                    b.child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.))
+                            .child(count.to_string()),
+                    )
+                })
+                .into_any_element()
+            }
+            TreeRow::Folder(prefix, depth, label, group) => {
+                let key = group.key(prefix);
+                let closed = self.collapsed.contains(&key);
+                let mut item = folder(key.clone(), *depth, label.clone(), closed, cx);
+                if *group == Group::External {
+                    return item.into_any_element();
+                }
                 if prefix == "std:/" && !project::REV.is_empty() {
                     item = item.child(
                         div()
@@ -485,32 +668,43 @@ impl Ide {
                             .child(project::REV.get(..7).unwrap_or("").to_owned()),
                     );
                 }
-                self.tree_menu(item, prefix, cx)
+                self.tree_menu(item, prefix, Some(key), cx)
             }
-            TreeRow::File(p, depth) => {
+            TreeRow::File(p, depth, group) => {
                 let depth = *depth;
                 let part = p.rsplit('/').next().unwrap_or(p);
                 let path = p.clone();
+                let external = *group == Group::External;
                 #[cfg(not(target_family = "wasm"))]
-                let (active, dirty) = if self.rtl_active
+                let (active, dirty) = if (external || self.project.rtl_files.contains(p))
                     && let Some(view) = &self.rtl
                 {
                     let r = view.read(cx);
+                    let same = (self.project.root.as_deref() != Some(r.root())) == external;
                     (
-                        self.project.root.as_deref() == Some(r.root())
-                            && r.tabs().any(|t| t.active && t.path == *p),
-                        r.dirty_path(&r.root().join(p)),
+                        same && self.rtl_active && r.tabs().any(|t| t.active && t.path == *p),
+                        same && r.dirty_path(&r.root().join(p)),
                     )
                 } else {
-                    (self.project.active == *p, false)
+                    (!self.rtl_active && self.project.active == *p, false)
                 };
                 #[cfg(target_family = "wasm")]
                 let (active, dirty) = (self.project.active == *p, false);
-                let entry = self.project.entry == *p;
-                let conflict = self.folders.conflicts.contains(p);
-                let item = hit(format!("file-{p}"), cx, move |s, w, cx| {
+                let entry = !external && self.project.entry == *p;
+                let conflict = !external && self.folders.conflicts.contains(p);
+                let id = if external {
+                    format!("rtl-file-{p}")
+                } else {
+                    format!("file-{p}")
+                };
+                let item = hit(id.clone(), cx, move |s, w, cx| {
+                    #[cfg(not(target_family = "wasm"))]
+                    if external {
+                        return s.open_external_rtl(&path, w, cx);
+                    }
                     s.act(Action::Open(path.clone()), w, cx)
                 })
+                .debug_selector(|| id)
                 .relative()
                 .w_full()
                 .h(px(26.))
@@ -534,18 +728,30 @@ impl Ide {
                 .child(file_mark(p))
                 .child(div().flex_1().truncate().child(part.to_owned()))
                 .when(conflict, |b| b.child(glyph("warning", 15., ORANGE)))
-                .when((dirty || self.project.dirty(p)) && !conflict, |b| {
-                    b.child(div().rounded_full().size(px(6.)).bg(rgb(ORANGE)))
-                })
+                .when(
+                    (dirty || (!external && self.project.dirty(p))) && !conflict,
+                    |b| b.child(div().rounded_full().size(px(6.)).bg(rgb(ORANGE))),
+                )
                 .when(entry, |b| b.child(glyph("play", 12., GREEN)));
-                self.tree_menu(item, p, cx)
+                if external {
+                    item.into_any_element()
+                } else {
+                    self.tree_menu(item, p, None, cx)
+                }
             }
         }
     }
     pub(super) fn explorer(&mut self, cx: &mut Cx) -> Div {
         #[cfg(not(target_family = "wasm"))]
-        if self.file_tree.rtl != self.project.rtl_files {
-            self.file_tree.rtl.clone_from(&self.project.rtl_files);
+        {
+            let external = self
+                .rtl
+                .as_ref()
+                .map(|r| r.read(cx))
+                .filter(|r| self.rtl_active && self.project.root.as_deref() != Some(r.root()))
+                .map(|r| r.documents().map(|tab| tab.path).collect())
+                .unwrap_or_default();
+            self.file_tree.set_rtl(&self.project.rtl_files, external);
         }
         self.file_tree.update(
             &self.project.files,
@@ -591,11 +797,12 @@ impl Ide {
             )
             .size(px(21.)),
         );
-        let mut tree = col()
-            .flex_1()
-            .min_h_0()
-            .pt_1()
-            .child(self.tree_menu(root, "", cx));
+        let mut tree = col().flex_1().min_h_0().pt_1().child(self.tree_menu(
+            root,
+            "",
+            Some("workspace".into()),
+            cx,
+        ));
         if !root_closed && self.file_tree.rows.is_empty() {
             tree = tree.child(
                 div()
@@ -624,11 +831,18 @@ impl Ide {
         }
         // Fit all five actions at the minimum Explorer width of 182px.
         let mut icon = |id, name, help, action| shortcut(id, name, help, action, cx).w(px(21.));
+        #[cfg(not(target_family = "wasm"))]
+        let show_outline = !self.rtl_active;
+        #[cfg(target_family = "wasm")]
+        let show_outline = true;
         col()
-            .w(px(self.explorer_width))
-            .h_full()
+            .when(cfg!(target_family = "wasm"), |b| {
+                b.w(px(self.explorer_width)).h_full().flex_none()
+            })
+            .when(!cfg!(target_family = "wasm"), |b| {
+                b.w_full().flex_1().min_h_0()
+            })
             .bg(rgb(SIDE))
-            .flex_none()
             .overflow_hidden()
             .child(
                 row()
@@ -690,18 +904,22 @@ impl Ide {
             .when(self.file_tree.dependencies_open, |b| {
                 b.child(self.dependencies(cx))
             })
-            .child(section_header(
-                "OUTLINE",
-                self.file_tree.outline_open,
-                cx,
-                |s| {
-                    s.file_tree.outline_open = !s.file_tree.outline_open;
-                    if s.file_tree.outline_open {
-                        s.refresh_symbols();
-                    }
-                },
-            ))
-            .when(self.file_tree.outline_open, |b| b.child(self.outline(cx)))
+            .when(show_outline, |b| {
+                b.child(section_header(
+                    "OUTLINE",
+                    self.file_tree.outline_open,
+                    cx,
+                    |s| {
+                        s.file_tree.outline_open = !s.file_tree.outline_open;
+                        if s.file_tree.outline_open {
+                            s.refresh_symbols();
+                        }
+                    },
+                ))
+            })
+            .when(show_outline && self.file_tree.outline_open, |b| {
+                b.child(self.outline(cx))
+            })
     }
 }
 
@@ -765,24 +983,95 @@ mod tests {
         let mut tree = FileTree::default();
         tree.update(&files, &dirs, &refs, &closed);
         assert_eq!(tree.rows.len(), 2);
-        assert!(matches!(&tree.rows[0],TreeRow::Folder(p,_,_) if p=="z/"));
+        assert!(matches!(&tree.rows[0],TreeRow::Folder(p,..) if p=="z/"));
         tree.reveal("z/sub/first.mbr", &mut closed);
         tree.update(&files, &dirs, &refs, &closed);
-        assert!(matches!(&tree.rows[2],TreeRow::File(p,_) if p=="z/sub/first.mbr"));
+        assert!(matches!(&tree.rows[2],TreeRow::File(p,..) if p=="z/sub/first.mbr"));
         assert_eq!(closed.len(), 1);
         files.remove("z/last.mbr");
         files.insert("b.mbr".into(), String::new());
         tree.update(&files, &dirs, &refs, &closed);
-        assert!(matches!(&tree.rows[4],TreeRow::File(p,_) if p=="b.mbr"));
+        assert!(matches!(&tree.rows[4],TreeRow::File(p,..) if p=="b.mbr"));
     }
 
     fn visible_paths(tree: &FileTree) -> Vec<&str> {
         tree.rows
             .iter()
-            .map(|row| match row {
-                TreeRow::File(p, _) | TreeRow::Folder(p, _, _) => p.as_str(),
+            .filter_map(|row| match row {
+                TreeRow::File(p, ..) | TreeRow::Folder(p, ..) => Some(p.as_str()),
+                TreeRow::Group(..) => None,
             })
             .collect()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn mixed_tree_groups_real_paths_and_reveals_only_the_selected_branch() {
+        let mut tree = FileTree::default();
+        let files = ["src/main.mbr", "boot.asm", "board.toml", "counter.ts"]
+            .into_iter()
+            .map(|p| (p.to_owned(), String::new()))
+            .collect();
+        let rtl = BTreeSet::from(["src/top.sv".into(), "rom.mem".into()]);
+        let dirs = BTreeSet::from(["src".into(), "empty".into()]);
+        let mut closed = BTreeSet::new();
+        tree.set_rtl(&rtl, vec![]);
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert!(matches!(tree.rows[0], TreeRow::Group(Group::Software, 2)));
+        assert!(matches!(tree.rows[4], TreeRow::Group(Group::Rtl, 2)));
+        assert!(matches!(tree.rows[8], TreeRow::Group(Group::Project, 2)));
+        assert_eq!(
+            visible_paths(&tree),
+            [
+                "src/",
+                "src/main.mbr",
+                "boot.asm",
+                "src/",
+                "src/top.sv",
+                "rom.mem",
+                "empty/",
+                "board.toml",
+                "counter.ts"
+            ]
+        );
+
+        closed.extend([
+            Group::Software.key("src/"),
+            Group::Rtl.key("src/"),
+            Group::Rtl.key(""),
+        ]);
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert!(!visible_paths(&tree).contains(&"src/top.sv"));
+        tree.reveal("src/top.sv", &mut closed);
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert!(visible_paths(&tree).contains(&"src/top.sv"));
+        assert!(!visible_paths(&tree).contains(&"src/main.mbr"));
+        tree.set_rtl(&BTreeSet::new(), vec![]);
+        tree.update(&files, &dirs, &Files::new(), &closed);
+        assert_eq!(
+            visible_paths(&tree),
+            [
+                "empty/",
+                "src/",
+                "src/main.mbr",
+                "board.toml",
+                "boot.asm",
+                "counter.ts"
+            ]
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn external_rtl_paths_stay_distinct_from_same_named_workspace_documents() {
+        let mut tree = FileTree::default();
+        let mut closed = BTreeSet::from(["workspace".into(), Group::External.key("")]);
+        tree.set_rtl(&BTreeSet::from(["top.v".into()]), vec!["top.v".into()]);
+        tree.reveal_external("top.v", &mut closed);
+        tree.update(&Files::new(), &BTreeSet::new(), &Files::new(), &closed);
+        assert!(closed.contains("workspace"));
+        assert_eq!(visible_paths(&tree), ["top.v"]);
+        assert!(matches!(tree.rows[1], TreeRow::File(_, _, Group::External)));
     }
 
     #[test]
@@ -827,7 +1116,7 @@ mod tests {
         assert!(closed.is_empty());
         assert_eq!(visible_paths(&tree), ["foo/", "foo/bar/"]);
         assert!(
-            matches!(&tree.rows[1], TreeRow::Folder(_, depth, name) if *depth == 15. && name == "bar")
+            matches!(&tree.rows[1], TreeRow::Folder(_, depth, name, _) if *depth == 15. && name == "bar")
         );
     }
 
@@ -847,6 +1136,6 @@ mod tests {
         assert!(tree.dependencies_open && !tree.outline_open);
         assert!(closed.contains("workspace"));
         assert!(tree.rows.is_empty());
-        assert!(matches!(&tree.dependency_rows[1], TreeRow::File(p, _) if p == "std://lib.mbr"));
+        assert!(matches!(&tree.dependency_rows[1], TreeRow::File(p, ..) if p == "std://lib.mbr"));
     }
 }

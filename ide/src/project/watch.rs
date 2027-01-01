@@ -84,7 +84,7 @@ fn relevant(root: &Path, event: &Event) -> bool {
         if !super::valid_path(&name) || name.split('/').any(super::excluded) {
             return false;
         }
-        if super::supported(&name) {
+        if super::supported(&name) || super::rtl_path(Path::new(&name)) {
             return true;
         }
         match event.kind {
@@ -137,6 +137,14 @@ mod tests {
         wait(&mut watcher, "source edit");
         fs::create_dir(&nested)?;
         wait(&mut watcher, "empty folder");
+        let rtl = nested.join("top.sv");
+        fs::write(&rtl, "module top; endmodule")?;
+        wait(&mut watcher, "RTL file");
+        let project = super::super::Project::open(root)?;
+        assert!(project.rtl_files.contains("src/top.sv"));
+        assert!(!project.files.contains_key("src/top.sv"));
+        fs::remove_file(&rtl)?;
+        wait(&mut watcher, "RTL removal");
         fs::rename(&main, &moved)?;
         wait(&mut watcher, "rename");
         fs::write(&moved, "nested")?;

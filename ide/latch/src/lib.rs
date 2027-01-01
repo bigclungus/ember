@@ -18,7 +18,7 @@ mod ui;
 mod waves;
 
 pub use controls::{Op, Popup, commands};
-pub use fpga::Action as HardwareAction;
+pub use fpga::{Action as HardwareAction, HardwareProgress};
 pub use lab::Account;
 pub use project::allowed as supports;
 mod embedded;
@@ -52,7 +52,6 @@ struct Document {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Divider {
-    Left,
     Right,
     Board,
     Bottom,
@@ -78,7 +77,6 @@ pub struct Latch {
     cycles: usize,
     drives: Vec<Drive>,
     pristine: bool,
-    explorer: bool,
     right: bool,
     dock: bool,
     inspect: bool,
@@ -87,7 +85,6 @@ pub struct Latch {
     tests: testing::Suite,
     fpga: fpga::Panel,
     lab: lab::Lab,
-    left_width: f32,
     right_width: f32,
     back_stack: Vec<(usize, usize, usize)>,
     forward_stack: Vec<(usize, usize, usize)>,
@@ -156,7 +153,6 @@ impl Latch {
             pristine: false,
             viewport: None,
             suspended: false,
-            explorer: true,
             right: true,
             dock: true,
             inspect: false,
@@ -165,11 +161,6 @@ impl Latch {
             tests: testing::Suite::default(),
             fpga: fpga::Panel::new(window, cx),
             lab: lab::Lab::new(account, window, cx),
-            left_width: if session.left >= 160. {
-                session.left
-            } else {
-                217.
-            },
             right_width: if session.right >= 230. {
                 session.right
             } else {
@@ -277,7 +268,6 @@ impl Latch {
                 .map(|d| (d.path.clone(), d.breaks.clone()))
                 .collect(),
             dock: self.dock_height,
-            left: self.left_width,
             right: self.right_width,
             looped: self.looped,
             bench: self.tests.selected.clone(),

@@ -551,35 +551,82 @@ impl Ide {
 
     // Keep generated assembly, SDK docs and read-only reference tabs out of
     // both the workspace snapshot and the open file list.
-    fn chat_tabs(&self) -> Vec<String> {
-        self.project
+    fn chat_tabs(&self, _cx: &Cx) -> Vec<String> {
+        let tabs = self
+            .project
             .tabs
             .iter()
-            .filter(|path| self.project.files.contains_key(*path))
-            .cloned()
-            .collect()
+            .filter(|p| self.project.files.contains_key(*p))
+            .cloned();
+        #[cfg(not(target_family = "wasm"))]
+        let tabs = tabs.chain(
+            self.rtl
+                .iter()
+                .map(|v| v.read(_cx))
+                .filter(|r| self.project.root.as_deref() == Some(r.root()))
+                .flat_map(|r| r.tabs())
+                .map(|t| t.path)
+                .filter(|path| self.project.rtl_files.contains(path)),
+        );
+        tabs.collect()
     }
 
-    fn attachments(&self) -> Vec<Attachment> {
+    fn attachments(&self, _cx: &Cx) -> Vec<Attachment> {
         let p = &self.project;
         let first = if p.files.contains_key(&p.active) {
             &p.active
         } else {
             &p.entry
         };
-        p.files
+        let attach = |path: String, code: String, editable: bool| Attachment {
+            path,
+            line: 1,
+            start: 0,
+            editable,
+            version: Sha256::digest(code.as_bytes()).into(),
+            code,
+        };
+        let mut files: Vec<_> = p
+            .files
             .get_key_value(first)
             .into_iter()
             .chain(p.files.iter().filter(|(path, _)| *path != first))
-            .map(|(path, code)| Attachment {
-                path: path.clone(),
-                line: 1,
-                start: 0,
-                code: code.clone(),
-                editable: true,
-                version: Sha256::digest(code.as_bytes()).into(),
-            })
-            .collect()
+            .map(|(path, code)| attach(path.clone(), code.clone(), true))
+            .collect();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            files.extend(
+                self.workspace_rtl_sources(_cx)
+                    .into_iter()
+                    .map(|(path, code)| {
+                        let editable =
+                            !p.guest && crate::project::valid_rtl(&path) && code.len() <= 1_000_000;
+                        attach(path, code, editable)
+                    }),
+            );
+            if self.rtl_active
+                && let Some(view) = &self.rtl
+                && p.root.as_deref() == Some(view.read(_cx).root())
+                && let Some(t) = view.read(_cx).tabs().find(|t| t.active)
+                && let Some(i) = files.iter().position(|f| f.path == t.path)
+            {
+                files[..=i].rotate_right(1);
+            }
+        }
+        // A directory with no source descendants has no entry in the file list.
+        // Preserve it as a read-only path with a trailing slash.
+        let occupied = files
+            .iter()
+            .flat_map(|f| f.path.match_indices('/').map(move |(i, _)| &f.path[..i]))
+            .collect::<std::collections::BTreeSet<_>>();
+        let empty: Vec<_> = p
+            .dirs
+            .iter()
+            .filter(|dir| !occupied.contains(dir.as_str()))
+            .map(|dir| attach(format!("{dir}/"), String::new(), false))
+            .collect();
+        files.extend(empty);
+        files
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -625,8 +672,8 @@ impl Ide {
                 .map(|item| (item.question.clone(), item.answer.clone()))
                 .collect(),
             agent: self.chat.agent,
-            open_tabs: self.chat_tabs(),
-            files: self.attachments(),
+            open_tabs: self.chat_tabs(cx),
+            files: self.attachments(cx),
             entry: self.project.entry.clone(),
             diagnostics: self.chat_diagnostics(),
         };
@@ -666,8 +713,79 @@ impl Ide {
         changed
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn write_chat_rtl(&mut self, patch: Patch, w: &mut Window, cx: &mut Cx) -> Result<()> {
+        use crate::project;
+        use anyhow::{Context as _, ensure};
+        use std::io::Write;
+        let path = &patch.path;
+        ensure!(
+            self.chat.agent && !self.project.guest,
+            "Read-only workspace"
+        );
+        let root = self
+            .project
+            .root
+            .as_ref()
+            .context("Open a local folder first")?;
+        let design = self.rtl.as_ref().filter(|r| r.read(cx).root() == root);
+        if patch.create {
+            ensure!(
+                !self.project.rtl_files.contains(path)
+                    && patch.before.is_empty()
+                    && patch.start == 0
+                    && patch.after.len() <= 50_000,
+                "Invalid new RTL file"
+            );
+            let file = project::destination(root, path, true)?;
+            project::atomic(&file, |f| Ok(f.write_all(patch.after.as_bytes())?), true)?;
+            self.project.rtl_files.insert(path.clone());
+            if let Some(view) = design {
+                if let Err(e) = view.update(cx, |r, c| {
+                    r.add_workspace_sources(&self.project.rtl_files, w, c)
+                }) {
+                    self.rtl_notice(e, cx);
+                }
+            }
+        } else {
+            ensure!(self.project.rtl_files.contains(path), "File removed");
+            let file = project::destination(root, path, false)?;
+            ensure!(
+                file.symlink_metadata()?.is_file() && file.canonicalize()? == file,
+                "File replaced"
+            );
+            let range = patch.start..patch.start + patch.before.len();
+            if let Some(view) = design
+                && let Some(old) = view.read(cx).source_text(&file, cx)
+            {
+                ensure!(
+                    patch.valid(&old),
+                    "The file changed while the agent was working"
+                );
+                view.update(cx, |r, c| {
+                    r.apply_workspace_edit(&file, &old, range, &patch.after, c)
+                })?;
+            } else {
+                let mut text = project::read(std::fs::File::open(&file)?)?;
+                ensure!(
+                    patch.valid(&text),
+                    "The file changed while the agent was working"
+                );
+                text.replace_range(range, &patch.after);
+                project::atomic(&file, |f| Ok(f.write_all(text.as_bytes())?), false)?;
+            }
+        }
+        self.status = format!("Agent wrote {path}");
+        cx.notify();
+        Ok(())
+    }
+
     fn write_chat(&mut self, patch: Patch, w: &mut Window, cx: &mut Cx) -> Result<()> {
         let path = &patch.path;
+        #[cfg(not(target_family = "wasm"))]
+        if crate::project::valid_rtl(path) {
+            return self.write_chat_rtl(patch, w, cx);
+        }
         anyhow::ensure!(
             self.chat.agent && crate::project::valid(path),
             "Read-only request or invalid path"
@@ -949,7 +1067,7 @@ fn chat_choices_and_workspace_follow_the_current_view(cx: &mut gpui::TestAppCont
                 ("my-model".into(), "xhigh".into())
             );
             s.open("main.mbr", None, w, cx);
-            let files = s.attachments();
+            let files = s.attachments(cx);
             assert_eq!(files.len(), 2);
             assert_eq!(files[0].path, "main.mbr");
             assert_eq!(files[1].path, "a.asm");
@@ -1100,5 +1218,88 @@ fn agent_writes_acknowledge_editor_and_disk_or_reject_conflicts(cx: &mut gpui::T
             );
             s.chat.cancel();
         });
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests", not(target_family = "wasm")))]
+#[gpui::test]
+fn chat_sees_new_folders_and_live_rtl_without_switching_editors(cx: &mut gpui::TestAppContext) {
+    use std::fs;
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("main.mbr"), "fn main() {}").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        Ide::with_project(
+            crate::Project::open(dir.path()).unwrap(),
+            "Ready".into(),
+            w,
+            c,
+        )
+    });
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    fs::create_dir(dir.path().join("hdl")).unwrap();
+    let path = "hdl/top.sv";
+    let file = dir.path().join(path);
+    fs::write(&file, "module top; endmodule\n").unwrap();
+    let patch = |src: &Attachment| Patch {
+        path: path.into(),
+        create: false,
+        version: src.version,
+        start: src.code.find("top").unwrap(),
+        before: "top".into(),
+        after: "uart".into(),
+    };
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            s.project
+                .refresh(crate::Project::open(dir.path()).unwrap(), None)
+                .unwrap();
+            let files = s.attachments(c);
+            let source = files.iter().find(|f| f.path == path).unwrap();
+            assert!(source.code.contains("module top"));
+            assert!(files.iter().any(|f| f.path == "empty/" && !f.editable));
+            assert!(s.write_chat(patch(source), w, c).is_err());
+            assert!(s.rtl.is_none());
+            s.chat.agent = true;
+            s.open(path, None, w, c);
+        })
+    });
+    cx.simulate_input("// draft\n");
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            let files = s.attachments(c);
+            assert_eq!(files[0].path, path);
+            assert!(s.chat_tabs(c).contains(&path.to_owned()));
+            assert!(files[0].code.contains("draft"));
+            s.write_chat(patch(&files[0]), w, c).unwrap();
+            let disk = fs::read_to_string(&file).unwrap();
+            assert!(disk.contains("draft") && disk.contains("module uart"));
+            assert_eq!(s.attachments(c)[0].code, disk);
+            assert!(s.write_chat(patch(&files[0]), w, c).is_err());
+            s.write_chat(
+                Patch {
+                    path: "hdl/defs.svh".into(),
+                    create: true,
+                    version: [0; 32],
+                    start: 0,
+                    before: String::new(),
+                    after: "`define WIDTH 8".into(),
+                },
+                w,
+                c,
+            )
+            .unwrap();
+            assert!(s.rtl_active);
+            assert!(s.attachments(c).iter().any(|f| f.path == "hdl/defs.svh"));
+            assert!(
+                s.rtl
+                    .as_ref()
+                    .unwrap()
+                    .read(c)
+                    .documents()
+                    .any(|d| d.path == "hdl/defs.svh")
+            );
+            assert!(!s.project.files.contains_key(path));
+        })
     });
 }

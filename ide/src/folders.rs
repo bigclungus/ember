@@ -417,7 +417,7 @@ impl Ide {
             self.index.borrow_mut().add(path, text);
             self.pending_symbols.remove(path);
         }
-        if active != self.project.active {
+        if active != self.project.active && !self.rtl_active {
             self.open(&self.project.active.clone(), None, w, cx);
             if let Some(handle) = focus {
                 handle.focus(w, cx);
@@ -434,14 +434,6 @@ impl Ide {
                 self.listing.update(cx, |ed, cx| ed.set_value("", w, cx));
             }
         }
-        if !automatic {
-            self.log(format!(
-                "Folder refreshed · {} added · {} updated · {} removed",
-                changes.added.len(),
-                changes.updated.len(),
-                changes.removed.len()
-            ));
-        }
         if !changes.conflicts.is_empty()
             && (!automatic || changes.conflicts != self.folders.conflicts)
         {
@@ -456,6 +448,23 @@ impl Ide {
             }
         }
         self.folders.conflicts = changes.conflicts;
+        let rtl_added = if let Some(view) = &self.rtl
+            && Some(view.read(cx).root()) == self.project.root.as_deref()
+        {
+            view.update(cx, |rtl, cx| {
+                rtl.add_workspace_sources(&self.project.rtl_files, w, cx)
+            })?
+        } else {
+            0
+        };
+        if !automatic {
+            self.log(format!(
+                "Folder refreshed · {} added · {} updated · {} removed",
+                changes.added.len() + rtl_added,
+                changes.updated.len(),
+                changes.removed.len()
+            ));
+        }
         Ok(())
     }
 }
@@ -464,6 +473,46 @@ impl Ide {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[gpui::test]
+    fn refresh_enrolls_rtl_sources_without_replacing_the_live_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        fs::write(root.join("main.mbr"), "fn main() {}").unwrap();
+        fs::write(root.join("top.sv"), "module top; endmodule\n").unwrap();
+        let (ide, cx) = cx.add_window_view(|w, cx| {
+            Ide::with_project(Project::open(root).unwrap(), "Ready".into(), w, cx)
+        });
+        cx.update(|w, cx| ide.update(cx, |s, cx| s.open("top.sv", None, w, cx)));
+        cx.simulate_input("// draft");
+        fs::remove_file(root.join("main.mbr")).unwrap();
+        fs::write(root.join("lib.mbr"), "fn helper() {}").unwrap();
+        fs::create_dir(root.join("rtl")).unwrap();
+        fs::write(root.join("rtl/uart.v"), "module uart; endmodule\n").unwrap();
+        cx.update(|w, cx| {
+            ide.update(cx, |s, cx| {
+                let focus = w.focused(cx).unwrap();
+                for _ in 0..2 {
+                    s.apply_scan(Project::open(root).unwrap(), true, None, w, cx)
+                        .unwrap();
+                }
+                assert!(s.rtl_active && focus.is_focused(w));
+                assert_eq!(s.project.active, "lib.mbr");
+                assert!(s.project.rtl_files.contains("rtl/uart.v"));
+                let rtl = s.rtl.as_ref().unwrap().read(cx);
+                assert_eq!(rtl.documents().count(), 2);
+                assert_eq!(rtl.tabs().count(), 1);
+                let top = rtl.tabs().next().unwrap();
+                assert!(top.active && top.dirty && top.path == "top.sv");
+                let buffers = rtl.search_sources(cx);
+                assert!(buffers["top.sv"].contains("draft"));
+                assert!(buffers["rtl/uart.v"].contains("module uart"));
+            })
+        });
+    }
 
     #[gpui::test]
     fn explorer_commands_touch_disk_and_manual_refresh_preserves_drafts(

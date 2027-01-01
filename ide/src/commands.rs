@@ -187,32 +187,8 @@ fn palette() -> Vec<(&'static str, Action)> {
 impl Ide {
     pub(crate) fn ask(&mut self, p: Prompt, initial: &str, w: &mut Window, cx: &mut Cx) {
         self.rtl_search.clear();
-        if p == Prompt::Search
-            && !self.project.rtl_files.is_empty()
-            && let Some(root) = &self.project.root
-        {
-            if let Some(r) = &self.rtl
-                && r.read(cx).root() == root
-            {
-                self.rtl_search = r.read(cx).search_sources(cx);
-            }
-            // Read other on-disk HDL sources once when opening search, never
-            // on every keystroke. Live buffers win over saved versions.
-            let mut budget = 16 * 1024 * 1024;
-            for p in &self.project.rtl_files {
-                if self.rtl_search.contains_key(p) {
-                    continue;
-                }
-                if let Ok(file) = project::destination(root, p, false)
-                    && let Ok(meta) = file.symlink_metadata()
-                    && meta.is_file()
-                    && meta.len() <= budget.min(4 * 1024 * 1024)
-                    && let Ok(source) = std::fs::read_to_string(file)
-                {
-                    budget -= meta.len();
-                    self.rtl_search.insert(p.clone(), source);
-                }
-            }
+        if p == Prompt::Search {
+            self.rtl_search = self.workspace_rtl_sources(cx);
         }
         self.prompt = Some(p);
         self.select_choice(0);
@@ -877,16 +853,10 @@ impl Ide {
                 self.build(None, cx);
                 self.panel = Panel::Problems;
             }
-            Action::Tests | Action::UpdateDeps => {
+            Action::Tests => self.run_tests(),
+            Action::UpdateDeps => {
                 self.panel = Panel::Output;
-                self.project_command(
-                    if matches!(a, Action::Tests) {
-                        Command::Tests
-                    } else {
-                        Command::UpdateDependencies
-                    },
-                    cx,
-                )?;
+                self.project_command(Command::UpdateDependencies, cx)?;
             }
             Action::Value => {
                 let v = self

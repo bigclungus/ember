@@ -284,7 +284,7 @@ pub(super) fn prepare(
         .map(|p| {
             fs::read_to_string(p)
                 .map(|s| (p.clone(), s))
-                .map_err(io_err)
+                .map_err(|e| format!("Cannot read RTL source {}: {e}", p.display()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let modules = inspect(&sources);
@@ -394,7 +394,8 @@ pub(super) fn report(
     output: &str,
     log: &mut String,
 ) -> Result<(), String> {
-    let status = fs::read_to_string(cwd.join("test-results.txt")).map_err(io_err)?;
+    let status = fs::read_to_string(cwd.join("test-results.txt"))
+        .map_err(|e| format!("Simulation did not produce readable test-results.txt: {e}"))?;
     let mut rows = status.lines();
     let end = rows.next().ok_or("Missing simulation status.")?;
     for row in rows {

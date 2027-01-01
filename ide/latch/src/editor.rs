@@ -773,7 +773,7 @@ impl Editor {
 
         cx.emit(EditorEvent::Changed);
     }
-    fn replace(&mut self, r: Range<usize>, value: &str, cx: &mut Context<Self>) {
+    pub(crate) fn replace(&mut self, r: Range<usize>, value: &str, cx: &mut Context<Self>) {
         if r.is_empty() && value.is_empty() {
             return;
         }

@@ -18,7 +18,7 @@ mod build;
 mod github;
 mod inspect;
 mod run;
-pub use build::Output;
+pub use build::{Output, TestResults};
 pub use inspect::{Frame, Variable};
 
 type Files = BTreeMap<String, String>;
@@ -39,7 +39,10 @@ pub enum Command {
     RenderDevices(bool),
     Stop,
     Value(String),
-    Tests,
+    Tests {
+        files: Files,
+        entry: String,
+    },
     UpdateDependencies,
 }
 
@@ -58,6 +61,7 @@ pub enum Event {
     Frame(Frame),
     /// Remote sources have GitHub URL keys. Only lockfiles are writable.
     Files(Files),
+    Tests(TestResults),
     Message(String),
     Error(String),
     SimulationError(String),
@@ -144,9 +148,9 @@ impl Engine {
 
     pub fn send(&self, command: Command) {
         match command {
-            Command::Build { run, .. } => {
+            Command::Build { .. } | Command::Tests { .. } => {
                 let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
-                if run.is_some() {
+                if matches!(command, Command::Build { run: Some(_), .. }) {
                     self.reset(revision);
                 }
                 // A blocked library fetch must not accumulate full copies of
@@ -159,7 +163,7 @@ impl Engine {
                 self.pending.lock().unwrap().take();
                 self.reset(revision);
             }
-            Command::Value(_) | Command::Tests | Command::UpdateDependencies => {
+            Command::Value(_) | Command::UpdateDependencies => {
                 let _ = self
                     .compile
                     .send((self.revision.load(Ordering::Relaxed), Some(command)));

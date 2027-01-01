@@ -120,6 +120,9 @@ pub(super) struct Lab {
     message: String,
     pending: bool,
     pub(super) programming: bool,
+    // A manual SRAM or persistent load is one step. Build & Flash also
+    // includes the preceding synthesis, route, pack and optional firmware.
+    pub(super) program_steps: usize,
     confirmation: Option<Command>,
     version: u64,
     terminal: Terminal,
@@ -159,6 +162,7 @@ impl Lab {
             message: String::new(),
             pending: false,
             programming: false,
+            program_steps: 1,
             confirmation: None,
             version: 0,
             terminal: Terminal::default(),
@@ -371,6 +375,7 @@ impl Latch {
         };
         self.lab.version += 1;
         let version = self.lab.version;
+        self.lab.error = None;
         self.lab.confirmation = None;
         if !self.flash_active() {
             self.lab.state = None;
@@ -382,6 +387,7 @@ impl Latch {
             // flight. Fetch the new queue position at least once, then
             // maintain it across brief outages for the server grace period.
             let mut queue_until = Instant::now() + Duration::from_secs(30);
+            let mut first_poll = true;
             loop {
                 let Ok(Ok(Some(cursor))) = c.update(|_, c| {
                     view.update(c, |s, _| {
@@ -400,6 +406,7 @@ impl Latch {
                     .background_executor()
                     .spawn(async move { server.poll(cursor) })
                     .await;
+                let initial = std::mem::take(&mut first_poll);
                 let Ok(Ok(Some(delay))) = c.update(|w, c| {
                     view.update(c, |s, c| {
                         let lab = &mut s.lab;
@@ -459,13 +466,17 @@ impl Latch {
                                 return None;
                             }
                             Err(e) => {
-                                let message = format!("{e} Reconnecting…");
-                                changed = lab.error.as_ref() != Some(&message);
-                                lab.error = Some(message);
+                                // A sleeping bridge may lose the first GET. Keep
+                                // Connecting visible for one quick retry, but
+                                // never authorize commands from stale state.
+                                let retry = initial && e.is::<client::StatusUnavailable>();
+                                let message = (!retry).then(|| format!("{e} Reconnecting…"));
+                                changed = lab.state.is_some() || lab.error != message;
+                                lab.error = message;
                                 lab.state = None;
                                 lab.clear_preview(w, c);
                                 lab.confirmation = None;
-                                delay = 2500;
+                                delay = if retry { 180 } else { 2500 };
                             }
                         }
                         if visible && changed {
@@ -574,6 +585,7 @@ impl Latch {
                     let lab = &mut s.lab;
                     lab.pending = false;
                     lab.programming = false;
+                    lab.program_steps = 1;
                     if !lab.client.as_ref().is_some_and(|v| Arc::ptr_eq(v, &owner)) {
                         c.notify();
                         return;
@@ -735,4 +747,60 @@ fn hdmi_viewer_can_open_before_capture_starts(cx: &mut gpui::TestAppContext) {
     cx.simulate_click(click, Modifiers::default());
     cx.run_until_parked();
     cx.read(|c| assert!(!view.read(c).lab.show_preview));
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn lab_retries_only_the_initial_gateway_failure_quickly(cx: &mut gpui::TestAppContext) {
+    const GET: &str = "GET /state?after=77 ";
+    let (client, task) = client::tests::gateway_fixture(&[
+        (GET, 504),
+        (GET, 504),
+        (GET, 200),
+        (GET, 502),
+        (GET, 503),
+        (GET, 200),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, c| Latch::new(Some(dir.path().to_owned()), w, c));
+    cx.update(|w, c| {
+        view.update(c, |s, c| {
+            s.lab.client = Some(Arc::new(client));
+            s.lab.terminal.cursor = 77;
+            s.lab.error = Some("old error".into());
+            s.perform(Op::Lab, w, c);
+            assert!(s.lab.error.is_none());
+        });
+    });
+    cx.run_until_parked();
+    let poll = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut gpui::VisualTestContext, connected, error: Option<&str>| {
+        cx.read(|c| {
+            let lab = &view.read(c).lab;
+            assert_eq!(lab.state.is_some(), connected);
+            assert_eq!(lab.error.is_some(), error.is_some());
+            if let Some(code) = error {
+                assert!(lab.error.as_ref().unwrap().contains(code));
+            }
+        });
+    };
+    check(cx, false, None);
+    poll(cx, 200);
+    check(cx, false, Some("504"));
+    poll(cx, 200);
+    check(cx, false, Some("504"));
+    poll(cx, 2300);
+    check(cx, true, None);
+    poll(cx, 200);
+    check(cx, false, Some("502"));
+    cx.update(|w, c| view.update(c, |s, c| s.perform(Op::Lab, w, c)));
+    cx.run_until_parked();
+    check(cx, false, None);
+    poll(cx, 200);
+    check(cx, true, None);
+    task.join().unwrap();
 }

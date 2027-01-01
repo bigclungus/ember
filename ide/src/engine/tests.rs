@@ -25,6 +25,48 @@ fn build(engine: &Engine, files: &[(&str, &str)], run: Option<Step>) -> Arc<Outp
     output
 }
 
+fn run_tests(engine: &Engine, files: &[(&str, &str)]) -> TestResults {
+    engine.send(Command::Tests {
+        entry: files[0].0.into(),
+        files: files.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+    });
+    let Event::Tests(results) = next(engine) else {
+        panic!("missing test results")
+    };
+    results
+}
+
+#[test]
+fn test_snapshot_returns_navigable_failures_and_compiler_diagnostics() {
+    let engine = Engine::new();
+    let report = run_tests(
+        &engine,
+        &[(
+            "math/lib.mbr",
+            "@test fn check() {\n    assert(1 == 2, \"wrong value\");\n}",
+        )],
+    );
+    assert_eq!(report.summary, "0/1 tests passed");
+    assert_eq!(report.rows.len(), 1);
+    let row = &report.rows[0];
+    assert!(row.name.contains("check"));
+    assert!(row.failure.is_some());
+    assert_eq!(row.at.path, "math/lib.mbr");
+    assert!(report.log().contains("FAIL"));
+
+    let invalid = run_tests(
+        &engine,
+        &[("math/lib.mbr", "@test fn check() { missing(); }")],
+    );
+    assert!(!invalid.rows.is_empty());
+    assert!(invalid.rows[0].failure.is_some());
+    assert_eq!(invalid.rows[0].at.path, "math/lib.mbr");
+
+    let empty = run_tests(&engine, &[("math/lib.mbr", "fn add() = 1;")]);
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.summary, "No @test cases found");
+}
+
 fn paused(engine: &Engine) -> Frame {
     loop {
         let Event::Frame(f) = next(engine) else {
@@ -124,11 +166,9 @@ fn nested_project_respects_manifest_and_reports_workspace_locations() {
             .values()
             .any(|p| p.path == "app/drivers/sub/mod.mbr")
     );
-    engine.send(Command::Tests);
-    let Event::Message(result) = next(&engine) else {
-        panic!()
-    };
-    assert!(result.contains("1/1 tests passed"), "{result}");
+    let result = run_tests(&engine, &files);
+    assert_eq!(result.summary, "1/1 tests passed");
+    assert!(result.log().contains("PASS"));
 }
 
 #[test]
@@ -199,11 +239,8 @@ path = "./std"
     let fixed = build(&engine, &files, None);
     assert!(fixed.diagnostics.is_empty(), "{:?}", fixed.diagnostics);
     assert!(fixed.definitions.values().any(|p| p.path == "std/lib.mbr"));
-    engine.send(Command::Tests);
-    let Event::Message(report) = next(&engine) else {
-        panic!()
-    };
-    assert!(report.contains("1/1 tests passed"), "{report}");
+    let report = run_tests(&engine, &files);
+    assert_eq!(report.summary, "1/1 tests passed");
     engine.send(Command::Value("kit::read()".into()));
     let Event::Message(value) = next(&engine) else {
         panic!()

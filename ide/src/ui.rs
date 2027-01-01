@@ -14,6 +14,9 @@ mod palette;
 #[cfg(target_family = "wasm")]
 #[path = "../../next/src/shell.rs"]
 mod shell;
+#[cfg(not(target_family = "wasm"))]
+#[path = "testing.rs"]
+pub(crate) mod testing;
 pub(crate) use explorer::{FileTree, TreeAction};
 
 pub const BG: u32 = 0x13161d;
@@ -353,6 +356,8 @@ impl Ide {
             }
         } else if self.rtl_active && self.rtl.as_ref().is_some_and(|v| v.read(cx).modal_open()) {
             return;
+        } else if cmd && key.key == "1" {
+            self.act(Action::ToggleExplorer, w, cx)
         } else if key.key == "tab" && key.modifiers.control {
             self.act(
                 if self.rtl_active {
@@ -494,40 +499,16 @@ impl Ide {
                     .size_full(),
             )
     }
-    fn document_tabs(&self, w: &Window, cx: &mut Cx) -> Div {
-        let mut tabs = row()
-            .id("tabs")
-            .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .h(px(36.))
-            .flex_1()
-            .min_w_0()
-            .bg(rgb(SIDE))
-            .border_b_1()
-            .border_color(rgb(EDGE));
-        #[cfg(not(target_family = "wasm"))]
-        let rtl = self.rtl_active;
-        #[cfg(target_family = "wasm")]
-        let rtl = false;
-        for p in &self.project.tabs {
-            let path = p.clone();
-            let active = !rtl && p == &self.project.active;
-            let name = p.rsplit('/').next().unwrap_or(p).to_owned();
-            let dirty = self.project.dirty(p);
-            let conflict = self.folders.conflicts.contains(p);
-            let close = hit(format!("close-{p}"), cx, {
-                let path = p.clone();
-                move |s, w, cx| s.close_tab(&path, w, cx)
-            })
-            .size(px(19.))
-            .justify_center()
-            .rounded(px(4.))
-            .hover(|b| b.bg(rgb(ACTIVE)))
-            .tooltip(tip("Close tab"))
-            .child(glyph("close", 13., if active { TEXT } else { FAINT }));
-            let tab = hit(format!("tab-{p}"), cx, move |s, w, cx| {
-                s.open(&path, None, w, cx)
-            })
+    fn document_tab(
+        p: &str,
+        active: bool,
+        dirty: bool,
+        conflict: bool,
+        tab: Stateful<Div>,
+        close: Stateful<Div>,
+    ) -> Stateful<Div> {
+        let name = p.rsplit('/').next().unwrap_or(p).to_owned();
+        tab.debug_selector(|| format!("tab-{p}"))
             .relative()
             .gap(px(8.))
             .h_full()
@@ -538,7 +519,7 @@ impl Ide {
             .tooltip(tip(if conflict {
                 format!("{p} changed on disk. Export your edits before reloading.")
             } else {
-                p.clone()
+                p.to_owned()
             }))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |b| {
@@ -561,63 +542,68 @@ impl Ide {
             .when(dirty && !conflict, |b| {
                 b.child(div().size(px(6.)).rounded_full().bg(rgb(ORANGE)))
             })
-            .child(close);
-            tabs = tabs.child(tab);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(view) = &self.rtl {
-            let items = view.read(cx).tabs().collect::<Vec<_>>();
-            for t in items {
-                let active = rtl && t.active;
-                let index = t.index;
-                let label = t.path.rsplit('/').next().unwrap_or(&t.path).to_owned();
-                let tab = hit(format!("rtl-{index}"), cx, move |s, w, c| {
-                    s.act(Action::RtlOp(ember_latch::Op::Tab(index)), w, c)
-                })
-                .h_full()
-                .relative()
-                .gap(px(8.))
-                .pl(px(13.))
-                .pr(px(8.))
-                .border_r_1()
-                .border_color(rgb(EDGE))
-                .tooltip(tip(t.path.clone()))
-                .text_color(rgb(if active { TEXT } else { MUTED }))
-                .when(active, |b| {
-                    b.bg(rgb(BG)).child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top_0()
-                            .h(px(2.))
-                            .bg(rgb(ORANGE)),
-                    )
-                })
-                .when(!active, |b| {
-                    b.hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                })
-                .child(file_mark(&t.path))
-                .child(div().max_w(px(200.)).truncate().child(label))
-                .when(t.dirty, |b| {
-                    b.child(div().size(px(6.)).rounded_full().bg(rgb(ORANGE)))
-                })
-                .child(
-                    hit(format!("rtl-close-{index}"), cx, move |s, w, c| {
-                        s.close_hdl(index, w, c)
-                    })
+            .child(
+                close
                     .size(px(19.))
                     .justify_center()
                     .rounded(px(4.))
                     .hover(|b| b.bg(rgb(ACTIVE)))
                     .tooltip(tip("Close tab"))
-                    .child(glyph(
-                        "close",
-                        13.,
-                        if active { TEXT } else { FAINT },
-                    )),
-                );
-                tabs = tabs.child(tab);
+                    .child(glyph("close", 13., if active { TEXT } else { FAINT })),
+            )
+    }
+
+    fn document_tabs(&self, w: &Window, cx: &mut Cx) -> Div {
+        let mut tabs = row()
+            .id("tabs")
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .h(px(36.))
+            .flex_1()
+            .min_w_0()
+            .bg(rgb(SIDE))
+            .border_b_1()
+            .border_color(rgb(EDGE));
+        #[cfg(not(target_family = "wasm"))]
+        let rtl = self.rtl_active;
+        #[cfg(target_family = "wasm")]
+        let rtl = false;
+        for p in &self.project.tabs {
+            let path = p.clone();
+            let tab = hit(format!("tab-{p}"), cx, move |s, w, cx| {
+                s.open(&path, None, w, cx)
+            });
+            let path = p.clone();
+            let close = hit(format!("close-{p}"), cx, move |s, w, cx| {
+                s.close_tab(&path, w, cx)
+            });
+            tabs = tabs.child(Self::document_tab(
+                p,
+                !rtl && p == &self.project.active,
+                self.project.dirty(p),
+                self.folders.conflicts.contains(p),
+                tab,
+                close,
+            ));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(view) = &self.rtl {
+            for t in view.read(cx).tabs().collect::<Vec<_>>() {
+                let index = t.index;
+                let tab = hit(format!("rtl-{index}"), cx, move |s, w, c| {
+                    s.act(Action::RtlOp(ember_latch::Op::Tab(index)), w, c)
+                });
+                let close = hit(format!("rtl-close-{index}"), cx, move |s, w, c| {
+                    s.close_hdl(index, w, c)
+                });
+                tabs = tabs.child(Self::document_tab(
+                    &t.path,
+                    rtl && t.active,
+                    t.dirty,
+                    false,
+                    tab,
+                    close,
+                ));
             }
         }
         let compact = self.center_width(w) < 530.;
@@ -629,7 +615,20 @@ impl Ide {
             .child(tabs);
         #[cfg(not(target_family = "wasm"))]
         if rtl {
-            return tabs
+            // Align the scrollable tab strip with the HDL editor. The tools
+            // occupy the header above the inspector when it is visible.
+            let right = self
+                .rtl
+                .as_ref()
+                .map_or(0., |v| v.read(cx).inspector_width());
+            let tools = row()
+                .flex_none()
+                .h_full()
+                .min_w(px(right))
+                .border_l_1()
+                .border_b_1()
+                .border_color(rgb(EDGE))
+                .justify_end()
                 .child(shortcut(
                     "rtl-palette",
                     "terminal",
@@ -658,6 +657,7 @@ impl Ide {
                     Action::Lab,
                     cx,
                 ));
+            return tabs.child(tools);
         }
         tabs.child(
             hit("local-history", cx, |s, w, cx| {
@@ -918,8 +918,13 @@ impl Ide {
     #[cfg(not(target_family = "wasm"))]
     fn bottom(&self, w: &Window, cx: &mut Cx) -> Div {
         let width = self.center_width(w);
-        let wide = width > 765.;
-        let compact = width < 590.;
+        let wide = width > 890.;
+        let compact = width
+            < if self.panel == Panel::Tests {
+                770.
+            } else {
+                630.
+            };
         let mut tabs = row()
             .id("panel-tabs")
             .overflow_x_scroll()
@@ -953,6 +958,7 @@ impl Ide {
             for (label, icon, p) in [
                 ("Output", "output", Panel::Output),
                 ("Problems", "warning", Panel::Problems),
+                ("Tests", "beaker", Panel::Tests),
                 ("Memory", "server", Panel::Memory),
                 ("Stack", "debug-stackframe", Panel::Stack),
                 ("Devices", "pulse", Panel::Devices),
@@ -993,6 +999,11 @@ impl Ide {
                     b.child(glyph(icon, 15., if active { ORANGE } else { color }))
                 })
                 .when(!compact || active, |b| b.child(label))
+                .when(p == Panel::Tests, |b| {
+                    b.when_some(self.test_indicator(), |b, color| {
+                        b.child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                    })
+                })
                 .when(warn && width > 460., |b| {
                     b.child(
                         div()
@@ -1007,6 +1018,9 @@ impl Ide {
         }
         tabs = tabs
             .child(div().flex_1())
+            .when(self.panel == Panel::Tests, |b| {
+                b.child(self.test_controls(cx))
+            })
             .when(self.panel == Panel::Output && !self.logs.is_empty(), |b| {
                 b.child(tool("clear", "clear-all", "Clear log", cx, |s, _, _| {
                     s.logs.clear()
@@ -1036,6 +1050,7 @@ impl Ide {
                 Panel::Memory | Panel::Stack => self.memory_panel(cx),
                 Panel::Build => self.stages(cx),
                 Panel::Problems => self.problems(cx),
+                Panel::Tests => self.test_body(cx),
                 _ => self.output_panel(cx),
             };
             let frac = match self.panel {
@@ -1139,6 +1154,42 @@ impl Ide {
     }
 }
 #[cfg(not(target_family = "wasm"))]
+fn hardware_progress_bar(progress: ember_latch::HardwareProgress, compact: bool) -> Stateful<Div> {
+    use gpui::{Animation, AnimationExt};
+    let mut bar = row()
+        .flex_none()
+        .gap(px(2.))
+        .w(px(if compact { 48. } else { 88. }))
+        .h(px(5.));
+    for step in 1..=progress.total {
+        let segment = div().flex_1().h_full().rounded(px(2.));
+        bar = if step == progress.step {
+            bar.child(segment.bg(rgb(ORANGE)).with_animation(
+                "hardware-stage",
+                Animation::new(Duration::from_millis(1500)).repeat(),
+                |segment, phase| segment.opacity(0.5 + (phase - 0.5).abs()),
+            ))
+        } else {
+            bar.child(segment.bg(rgb(if step < progress.step { GREEN } else { ACTIVE })))
+        };
+    }
+    let label = format!("{}/{} · {}", progress.step, progress.total, progress.label);
+    row()
+        .id("hardware-progress")
+        .debug_selector(|| "hardware-progress".into())
+        .h_full()
+        .flex_none()
+        .border_t_1()
+        .border_color(rgb(EDGE))
+        .gap_2()
+        .px_2()
+        .whitespace_nowrap()
+        .tooltip(tip(label.clone()))
+        .child(bar)
+        .child(label)
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl Render for Ide {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         if self.panel != Panel::Hidden {
@@ -1164,6 +1215,9 @@ impl Render for Ide {
             .text_size(px(12.))
             .text_color(rgb(ORANGE))
             .child(div().flex_1().min_w_0().overflow_hidden().child(status))
+            .when_some(self.hardware_progress(cx), |b, progress| {
+                b.child(hardware_progress_bar(progress, content_size(w).0 < 900.))
+            })
             .when(self.package_command.is_some(), |b| {
                 b.child(
                     button("package-command", "Copy install command", cx, |s, _, cx| {
@@ -1233,33 +1287,28 @@ impl Render for Ide {
                     .min_h_0()
                     .overflow_hidden()
                     .when(self.activity_bar, |b| b.child(self.rail(cx)))
-                    .when(
-                        if self.rtl_active {
-                            self.rtl_files_panel
-                        } else {
-                            self.explorer
-                        },
-                        |b| {
-                            b.child(self.explorer(cx).w(px(if self.rtl_active {
-                                self.explorer_width.min(264.)
-                            } else {
-                                explorer_width
-                            })))
-                            .child(divider(Divider::Files, cx))
-                        },
-                    )
+                    .when(self.explorer, |b| {
+                        let mut explorer = col()
+                            .w(px(explorer_width))
+                            .h_full()
+                            .flex_none()
+                            .overflow_hidden()
+                            .bg(rgb(SIDE))
+                            .child(self.explorer(cx));
+                        if self.rtl_active
+                            && let Some(view) = &self.rtl
+                        {
+                            explorer = explorer.child(view.update(cx, |r, c| r.design_panel(c)));
+                        }
+                        b.child(explorer).child(divider(Divider::Files, cx))
+                    })
                     .child({
                         let main = col().h_full().flex_1().min_w_0().overflow_hidden();
                         if self.rtl_active
                             && let Some(view) = self.rtl.clone()
                         {
-                            let status = view
-                                .read(cx)
-                                .flash_status()
-                                .map(str::to_owned)
-                                .or_else(|| self.rtl_message.clone());
                             main.child(self.document_tabs(w, cx))
-                                .when_some(status, |b, msg| {
+                                .when_some(self.rtl_message.clone(), |b, msg| {
                                     b.child(
                                         row()
                                             .h(px(27.))
@@ -1267,15 +1316,13 @@ impl Render for Ide {
                                             .px_2()
                                             .flex_none()
                                             .child(div().flex_1().truncate().child(msg.clone()))
-                                            .when(view.read(cx).flash_status().is_none(), |b| {
-                                                b.child(tool(
-                                                    "rtl-dismiss",
-                                                    "close",
-                                                    "Dismiss message",
-                                                    cx,
-                                                    |s, _, _| s.rtl_message = None,
-                                                ))
-                                            })
+                                            .child(tool(
+                                                "rtl-dismiss",
+                                                "close",
+                                                "Dismiss message",
+                                                cx,
+                                                |s, _, _| s.rtl_message = None,
+                                            ))
                                             .id("rtl-notice")
                                             .tooltip(tip(msg)),
                                     )

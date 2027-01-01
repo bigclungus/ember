@@ -1,5 +1,13 @@
 # Ember IDE changelog
 
+## 0.1.34
+
+- Browse Software, RTL and Project files together in Explorer. Selecting a file switches editors, with one shared tab strip. Expand **RTL Design** in Explorer to navigate hierarchy, modules and breakpoints.
+- Open **Tests** from the beaker in either mode. Choose **Run all** to run the current edits, inspect failures and jump to source.
+- See newly added folders, HDL files and unsaved RTL edits in chat. Agent can edit local HDL, and Ask stays read-only.
+- Build nested RTL designs with workspace-relative includes and memory images. Newly added RTL files join the open design automatically.
+- Follow synthesis, place and route, packing and programming in the status bar. The Lab tab retries an initial temporary status failure without repeating device commands.
+
 ## 0.1.33
 
 - Watch the Tang Nano’s HDMI output in **RTL → Lab → HDMI** at up to 30 fps. Video runs independently of UART and board control, skips stale frames on slow connections and reconnects automatically. Snapshot-only hosts still work.

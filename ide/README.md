@@ -6,16 +6,18 @@ Ember desktop is a Rust and GPUI application for Apple silicon Macs, x86-64 Wind
 
 ## Verilog and FPGA development
 
-Open a trusted local folder containing your software and HDL. Select a file in Explorer or the shared tab strip to switch tools in the same window. **Software** and **RTL** in the title bar switch back to the last editor in each mode. **Ctrl+Tab** does the same on all desktop platforms.
+Open a trusted local folder containing your software and HDL. Explorer groups mixed projects into **Software**, **RTL** and **Project**. Expand **RTL Design** below the files in RTL mode for hierarchy, modules and breakpoints. Select a file in Explorer or the shared tab strip to switch tools in the same window. **Software** and **RTL** in the title bar switch back to the last editor in each mode. **Ctrl+Tab** does the same on all desktop platforms.
 
 | Active file | Run and step | Tools |
 | --- | --- | --- |
 | Ember or ASM | Run the software CPU and step through code | CPU inspector, memory, stack and simulated devices |
 | Verilog or SystemVerilog | Play a Verilator trace and step between clock edges | Design hierarchy, signal inspector, Waveforms, Tests, Hardware and Lab |
 
+Select the beaker on the left rail or **Tests** in the bottom panel. Choose **Run all** for the current Ember entry or detected RTL testbenches. Select a result for details and use its source link to jump to the code. Each mode retains its own results.
+
 Switching preserves the debugger and waveform state. The simulators have independent clocks and memory. In **RTL**, press **F1** and try **Open Tang Nano 20K UART probe example** to [test a design](latch/README.md#try-the-tang-nano-20k) without writing firmware.
 
-For a CPU design, [connect the firmware ROM](../docs/firmware.md), select the Ember entry or ASM tab and configure **RTL → Hardware**. In **Lab**, select **Sign in**, complete browser sign-in and **Take control**. **Build & Flash** compiles the current software separately from the debugger. After confirmation, Ember synthesizes, routes, checks timing, packs and loads the design into the Tang Nano 20K's volatile SRAM. Watch the [Lab UART console](../lab/README.md) for boot output, then **Release** the board.
+For a CPU design, [connect the firmware ROM](../docs/firmware.md), select the Ember entry or ASM tab and configure **RTL → Hardware**. In **Lab**, select **Sign in**, complete browser sign-in and **Take control**. **Build & Flash** compiles the current software separately from the debugger. After confirmation, Ember synthesizes, routes, checks timing, packs and loads the design into the Tang Nano 20K's volatile SRAM. Follow the current step in the bottom status bar, even while editing software. Watch the [Lab UART console](../lab/README.md) for boot output, then **Release** the board.
 
 ## Install or update on Linux
 
@@ -56,7 +58,7 @@ The first launch and each new workspace start empty. Create a file with **Ctrl+N
 
 To try the example, press **F1**, select **Open Starter workspace**, choose **Devices**, and press **F5**. Expect the display to say “Hello, Ember!” and GPIO pin 0 to light. Open **Live ASM**, select a line in the factorial function and press F9. **Debug** loads the first instruction. F5 continues to the breakpoint. Inspect a call frame, expand locals, and click an address to follow it in Memory.
 
-Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the left activity bar, bottom panel and CPU inspector. **View → Toggle Left Activity Bar** also works. Ember remembers this choice separately from Explorer (Ctrl+B or Cmd+B). On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
+Use the left rail for files, search, tests, expression evaluation, sharing and chat. The controls next to the Ember logo toggle the left activity bar, bottom panel and CPU inspector. **View → Toggle Left Activity Bar** also works. Ember remembers this choice separately from Explorer (Ctrl+1 or Cmd+1 in both modes). On narrow windows, hover over a panel icon to see its name. Drag the dividers to resize. The header uses the web theme as a draggable title bar. Linux falls back to the window manager’s own decorations when required.
 
 At the bottom of Explorer, expand **Outline** to jump to declarations in the active Ember file or labels in assembly. Expand **Dependencies** to browse library sources or open or create the project manifest. Both sections start collapsed.
 
@@ -104,7 +106,7 @@ Use the browser IDE's **ZIP** button to move a project into desktop. Choose **Op
 * **Chat** opens in a resizable sidebar on the right. Close it to restore the CPU inspector. Choose **Sign in to Ember** and finish in your browser. Chat and Lab share a 24-hour session that survives restarts when the OS credential store is available. Switching workspaces clears the conversation and keeps you signed in. Signing out of either panel ends the session for both. A custom HTTPS or loopback RelayPool endpoint uses separate credentials under the settings gear.
 * **Ask and Agent** use [pi-rs](https://github.com/jhead/pi-rs) to run tools until the answer is complete or you select Stop. Interim replies, public reasoning summaries and tool activity appear as the model works. Both can list, read and search workspace files and look up references. Only Agent can edit or create files, compile snippets, build projects and run programs in an isolated simulator. The simulator skips peripheral scripts and limits runs to one million instructions. The app includes the [Pi license](assets/pi-rs-LICENSE), available via `ember-ide --pi-license`.
 * **Reasoning effort** applies to both Ask and Agent. Ember sends the selected effort to RelayPool’s Responses API on every step. Auto leaves effort unspecified. Custom relays must support `/models` and `/responses`. The desktop sends self-contained requests with storage disabled. A failed request stops and restores your question if you have not started a new draft.
-* **Workspace context** gives both modes open tab names, build diagnostics and a compact project listing. They fetch source on demand. **Agent writes directly** to your workspace, including local files on disk. Use Undo in a changed file to revert an edit, then Save to update the file on disk. Choose **Ask** for a read-only conversation.
+* **Workspace context** gives both modes open tab names, build diagnostics and a compact project listing. Each message takes a fresh snapshot of the workspace, including local HDL files and unsaved edits. Both modes fetch source on demand. Separately loaded example designs stay outside the workspace. **Agent writes directly** to your workspace, including local files on disk. Use Undo in a changed file to revert an edit, then Save to update the file on disk. Choose **Ask** for a read-only conversation.
 * **Model** and **Reasoning** are next to the composer. Search the model list or add a custom model ID in settings. Use Enter to send and Shift+Enter for a new line.
 * **Updates** check stable GitHub releases at launch. Choose **Save, update and restart** to reopen the current folder or saved workspace after the update. End sharing and fork temporary workspaces first. Check [RELEASE.md](RELEASE.md) for the tagging, trust and signing model.
 

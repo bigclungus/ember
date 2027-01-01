@@ -5,6 +5,37 @@ use ember_latch::{Latch, Op};
 use std::path::Path;
 
 impl Ide {
+    /// Search and chat must use the same files as Explorer, even before an
+    /// HDL tab has been opened. Never include a separately opened example.
+    pub(crate) fn workspace_rtl_sources(&self, cx: &App) -> Files {
+        let Some(root) = &self.project.root else {
+            return Files::new();
+        };
+        let mut files = self
+            .rtl
+            .as_ref()
+            .map(|r| r.read(cx))
+            .filter(|v| v.root() == root)
+            .map(|v| v.search_sources(cx))
+            .unwrap_or_default();
+        files.retain(|path, _| self.project.rtl_files.contains(path));
+        // Bound extra disk reads, preserving live editor text (including drafts).
+        let mut budget = 16 * 1024 * 1024;
+        for p in &self.project.rtl_files {
+            if !files.contains_key(p)
+                && let Ok(file) = project::destination(root, p, false)
+                && let Ok(meta) = file.symlink_metadata()
+                && meta.is_file()
+                && meta.len() <= budget.min(4 * 1024 * 1024)
+                && let Ok(source) = std::fs::read_to_string(file)
+            {
+                budget -= meta.len();
+                files.insert(p.clone(), source);
+            }
+        }
+        files
+    }
+
     pub(crate) fn enter_rtl(&mut self, w: &mut Window, cx: &mut Cx) -> Result<Entity<Latch>> {
         self.release_keyboard();
         if self.rtl.is_none() {
@@ -19,15 +50,17 @@ impl Ide {
                 }
                 let r = view.read(c);
                 if s.rtl_active {
-                    if let Some(i) = r.tabs().position(|t| t.active) {
-                        let index = s.project.tabs.len() + i;
-                        if s.rtl_tab != Some(index) {
-                            s.tab_scroll.scroll_to_item(index);
-                            s.rtl_tab = Some(index);
+                    if let Some((i, tab)) = r.tabs().enumerate().find(|(_, t)| t.active) {
+                        let target = (s.project.tabs.len() + i, tab.path);
+                        if s.rtl_tab.as_ref() != Some(&target) || s.rtl_root != r.root() {
+                            s.tab_scroll.scroll_to_item(target.0);
+                            if s.project.root.as_deref() == Some(r.root()) {
+                                s.file_tree.reveal(&target.1, &mut s.collapsed);
+                            } else {
+                                s.file_tree.reveal_external(&target.1, &mut s.collapsed);
+                            }
+                            s.rtl_tab = Some(target);
                         }
-                    }
-                    if r.panels().0 {
-                        s.rtl_files_panel = false;
                     }
                     if s.rtl_root != r.root() {
                         s.rtl_root = r.root().to_owned();
@@ -146,6 +179,22 @@ impl Ide {
         self.file_tree.reveal(path, &mut self.collapsed);
         Ok(())
     }
+    pub(crate) fn open_external_rtl(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
+        // An example or separately loaded RTL project can have names in common
+        // with workspace files. Only select documents in that design.
+        let Some(rtl) = self.rtl.as_ref().filter(|_| self.rtl_active) else {
+            return;
+        };
+        let design = rtl.read(cx);
+        if self.project.root.as_deref() == Some(design.root()) {
+            return;
+        }
+        let tab = design.documents().find(|t| t.path == path);
+        if let Some(tab) = tab {
+            self.act(Action::RtlOp(Op::Tab(tab.index)), w, cx);
+        }
+    }
+
     pub(crate) fn close_hdl(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
         let Some(r) = self.rtl.clone() else { return };
         let last = r.read(cx).tabs().count() == 1;
@@ -160,12 +209,9 @@ impl Ide {
     }
     pub(crate) fn run_rtl(&mut self, op: Op, w: &mut Window, cx: &mut Cx) -> Result<()> {
         let view = self.enter_rtl(w, cx)?;
-        if matches!(op, Op::Nav) {
-            self.rtl_files_panel = false;
-        }
         if matches!(op, Op::Right | Op::Inspect(_)) && self.chat_open {
             self.close_chat(w, cx);
-            if matches!(op, Op::Right) && view.read(cx).panels().1 {
+            if matches!(op, Op::Right) && view.read(cx).panels().0 {
                 return Ok(());
             }
         }
@@ -202,13 +248,6 @@ impl Ide {
             Action::Breakpoint => Op::ToggleBreak,
             Action::Definition => Op::Definition,
             Action::ToggleInspector => Op::Right,
-            Action::ToggleExplorer => {
-                self.rtl_files_panel = !self.rtl_files_panel;
-                if self.rtl_files_panel && rtl.read(cx).panels().0 {
-                    rtl.update(cx, |r, c| r.perform(Op::Nav, w, c));
-                }
-                return Ok(true);
-            }
             Action::Ask(Prompt::Line) => Op::Jump,
             Action::Ask(Prompt::Open)
                 if self.project.root.as_deref() != Some(rtl.read(cx).root()) =>
@@ -315,4 +354,70 @@ fn rtl_tabs_share_a_window_and_keep_software_entry(cx: &mut gpui::TestAppContext
         assert_eq!(s.project.active, "main.mbr");
         assert_eq!(c.windows().len(), 1);
     });
+}
+
+#[cfg(all(test, debug_assertions, feature = "ui-tests"))]
+#[gpui::test]
+fn mixed_explorer_switches_editors_without_moving_the_tree(cx: &mut gpui::TestAppContext) {
+    use gpui::Modifiers;
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("main.mbr"), "fn main() {}").unwrap();
+    std::fs::create_dir(folder.path().join("rtl")).unwrap();
+    std::fs::write(folder.path().join("rtl/top.sv"), "module top; endmodule\n").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        let mut s = Ide::with_project(Project::open(folder.path()).unwrap(), "Ready".into(), w, c);
+        s.activity_bar = true;
+        s
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| w.draw(c).clear(c));
+        cx.read(|c| ide.read(c).tab_scroll.bounds())
+    };
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    };
+    let software = draw(cx);
+    let tree = cx.debug_bounds("file-rtl/top.sv").unwrap();
+    click(cx, "file-rtl/top.sv");
+    let hardware = draw(cx);
+    assert_eq!(software.left(), hardware.left());
+    assert_eq!(tree, cx.debug_bounds("file-rtl/top.sv").unwrap());
+    assert!(cx.debug_bounds("rtl").is_none());
+    assert!(cx.debug_bounds("rtl-design").is_some());
+    let top = cx.debug_bounds("tab-rtl/top.sv").unwrap();
+    assert!(top.size.width < hardware.size.width / 2.);
+    cx.read(|c| {
+        let s = ide.read(c);
+        assert!(s.rtl_active);
+        let right = s.rtl.as_ref().unwrap().read(c).inspector_width();
+        if right > 0. {
+            assert_eq!(hardware.right(), px(1440. - right));
+        }
+    });
+    cx.simulate_input("// draft");
+    click(cx, "file-main.mbr");
+    assert_eq!(software, draw(cx));
+    assert!(cx.debug_bounds("rtl-design").is_none());
+    cx.read(|c| {
+        let s = ide.read(c);
+        assert!(!s.rtl_active);
+        assert!(s.rtl.as_ref().unwrap().read(c).dirty());
+        assert_eq!(s.project.entry, "main.mbr");
+    });
+    click(cx, "tab-rtl/top.sv");
+    draw(cx);
+    click(cx, "files");
+    draw(cx);
+    assert!(cx.debug_bounds("file-main.mbr").is_none());
+    click(cx, "tab-main.mbr");
+    draw(cx);
+    assert!(cx.debug_bounds("file-main.mbr").is_none());
+    cx.simulate_keystrokes("ctrl-1");
+    assert_eq!(software, draw(cx));
 }

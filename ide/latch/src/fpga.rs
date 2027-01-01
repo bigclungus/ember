@@ -4,7 +4,7 @@ use super::*;
 use crate::device::{Assignment, Device, Port};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 mod deployment;
 mod files;
 mod view;
@@ -114,6 +114,70 @@ struct Run {
     elapsed: f64,
     firmware: Option<String>,
 }
+
+/// Actual pipeline stage, not a time estimate. The active stage is one-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareProgress {
+    pub label: &'static str,
+    pub step: usize,
+    pub total: usize,
+}
+
+impl HardwareProgress {
+    pub const fn firmware() -> Self {
+        Self::flash("Building firmware…", 0, true)
+    }
+
+    const fn programming(software: bool) -> Self {
+        Self::flash("Programming FPGA…", 4, software)
+    }
+
+    const fn flash(label: &'static str, hardware_step: usize, software: bool) -> Self {
+        let offset = software as usize;
+        Self {
+            label,
+            step: hardware_step + offset,
+            total: 4 + offset,
+        }
+    }
+}
+
+// The requested route option belongs to this job. The user can change
+// the setting for a queued build while the current synthesis is running.
+enum Running {
+    Build { route: bool, routing: AtomicBool },
+    Pack,
+}
+
+impl Running {
+    fn build(route: bool) -> Self {
+        Self::Build {
+            route,
+            routing: AtomicBool::new(false),
+        }
+    }
+
+    fn advance(&self, stage: hardware::Stage) {
+        if let Self::Build { routing, .. } = self {
+            routing.store(stage == hardware::Stage::Route, Ordering::Relaxed);
+        }
+    }
+
+    fn progress(&self, flash: Option<bool>) -> HardwareProgress {
+        let (label, step, total) = match self {
+            Self::Build { routing, .. } if routing.load(Ordering::Relaxed) => {
+                ("Place & route…", 2, 2)
+            }
+            Self::Build { route, .. } => ("Synthesizing…", 1, if *route { 2 } else { 1 }),
+            Self::Pack => ("Packing…", if flash.is_some() { 3 } else { 1 }, 1),
+        };
+        match flash {
+            Some(software) => HardwareProgress::flash(label, step, software),
+            None => HardwareProgress { label, step, total },
+        }
+    }
+}
+
 pub(super) struct Panel {
     pub board_fraction: f32,
     page: Page,
@@ -127,7 +191,7 @@ pub(super) struct Panel {
     aborted: Option<reports::Report>,
     pub issue_list: ListState,
     version: u64,
-    running: Option<Arc<AtomicU8>>,
+    running: Option<Arc<Running>>,
     flight: Option<Arc<deployment::Plan>>,
     auto: bool,
     queued: bool,
@@ -256,12 +320,7 @@ impl Panel {
     }
     fn status(&self) -> String {
         if let Some(stage) = &self.running {
-            return match stage.load(Ordering::Relaxed) {
-                1 => "Routing…",
-                2 => "Packing…",
-                _ => "Synthesizing…",
-            }
-            .into();
+            return stage.progress(None).label.into();
         }
         if self.waiting {
             return "Waiting for edits…".into();
@@ -722,7 +781,7 @@ impl Latch {
             .as_ref()
             .map(|_| "Build & Flash · Preparing a temporary SRAM load. Cancel in Lab.".to_owned());
         let version = p.version;
-        let marker = Arc::new(AtomicU8::new(0));
+        let marker = Arc::new(Running::build(p.config.route));
         p.running = Some(marker.clone());
         let watch = marker.clone();
         c.spawn_in(w, async move |view, c| {
@@ -747,6 +806,7 @@ impl Latch {
         })
         .detach();
         let mut request = hardware::Request {
+            root: None,
             top: p.config.top.clone(),
             device: p.dev().part.into(),
             route: p.config.route,
@@ -765,14 +825,10 @@ impl Latch {
                     let dir = tempfile::tempdir()?;
                     let base = dir.path().canonicalize()?;
                     let (staged, firmware) = project::stage_buffers(&base, &root, buffers)?;
+                    request.root = Some(base.clone());
                     request.files = staged.into_iter().map(|(path, _)| path).collect();
-                    let mut build = hardware::build(request, |step| {
-                        progress.store(
-                            if step == hardware::Stage::Route { 1 } else { 0 },
-                            Ordering::Relaxed,
-                        );
-                    })
-                    .map_err(anyhow::Error::msg)?;
+                    let mut build = hardware::build(request, |step| progress.advance(step))
+                        .map_err(anyhow::Error::msg)?;
                     build.root = root.join(build.root.strip_prefix(&base).unwrap_or(Path::new("")));
                     let report = reports::Report::parse(&build);
                     let ports = fs::File::open(build.path("synth.json"))
@@ -831,7 +887,7 @@ impl Latch {
     }
 }
 impl Panel {
-    fn active(&self, marker: &Arc<AtomicU8>) -> bool {
+    fn active(&self, marker: &Arc<Running>) -> bool {
         self.running
             .as_ref()
             .is_some_and(|t| Arc::ptr_eq(t, marker))
@@ -851,7 +907,30 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_BOARD_FRACTION, board_split};
+    use super::{DEFAULT_BOARD_FRACTION, HardwareProgress, Running, board_split, hardware::Stage};
+
+    #[test]
+    fn progress_tracks_the_requested_pipeline_and_real_pack_stage() {
+        let count = |p: HardwareProgress| (p.step, p.total);
+        assert_eq!(count(Running::build(false).progress(None)), (1, 1));
+        let build = Running::build(true);
+        build.advance(Stage::Synthesis);
+        assert_eq!(count(build.progress(None)), (1, 2));
+        assert_eq!(count(build.progress(Some(false))), (1, 4));
+        assert_eq!(count(HardwareProgress::firmware()), (1, 5));
+        assert_eq!(count(build.progress(Some(true))), (2, 5));
+        build.advance(Stage::Route);
+        assert_eq!(count(build.progress(None)), (2, 2));
+        assert_eq!(count(build.progress(Some(false))), (2, 4));
+        assert_eq!(count(build.progress(Some(true))), (3, 5));
+        let pack = Running::Pack;
+        assert_eq!(pack.progress(None).label, "Packing…");
+        assert_eq!(count(pack.progress(None)), (1, 1));
+        assert_eq!(count(pack.progress(Some(false))), (3, 4));
+        assert_eq!(count(pack.progress(Some(true))), (4, 5));
+        assert_eq!(count(HardwareProgress::programming(false)), (4, 4));
+        assert_eq!(count(HardwareProgress::programming(true)), (5, 5));
+    }
 
     #[test]
     fn both_board_columns_remain_readable_after_drag_and_resize() {

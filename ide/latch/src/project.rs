@@ -76,7 +76,10 @@ pub fn collect(root: &Path) -> Result<Vec<PathBuf>> {
 }
 pub fn load(p: &Path) -> Result<String> {
     ensure!(
-        p.metadata()?.len() <= 4 * 1024 * 1024,
+        p.metadata()
+            .with_context(|| format!("Cannot open {}", p.display()))?
+            .len()
+            <= 4 * 1024 * 1024,
         "{} exceeds the 4 MB editor limit",
         label(p)
     );
@@ -155,7 +158,6 @@ pub struct Session {
     pub cycles: usize,
     pub breaks: BTreeMap<PathBuf, Vec<usize>>,
     pub dock: f32,
-    pub left: f32,
     pub right: f32,
     pub looped: bool,
     pub bench: Option<String>,

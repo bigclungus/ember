@@ -25,7 +25,7 @@ pub(super) fn registered(prompt: Prompt, job: Job) -> Vec<AgentToolRef> {
         ),
         (
             "read",
-            "Read an attached file from line, or list workspace paths from line when path is empty.",
+            "Read a file from line, or list paths under a directory from line. An empty path lists the workspace.",
             &["path", "line"],
         ),
         ("search", "Find literal text in the workspace.", &["query"]),

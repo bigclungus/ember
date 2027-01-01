@@ -22,12 +22,8 @@ impl Latch {
     pub fn modal_open(&self) -> bool {
         self.modal.is_some()
     }
-    pub fn panels(&self) -> (bool, bool, bool) {
-        (
-            self.explorer && !self.zoomed,
-            self.right && !self.zoomed,
-            self.dock,
-        )
+    pub fn panels(&self) -> (bool, bool) {
+        (self.right && !self.zoomed, self.dock && !self.zoomed)
     }
     pub fn active_index(&self) -> usize {
         self.active
@@ -46,6 +42,43 @@ impl Latch {
             })
             .collect()
     }
+    pub fn source_text(&self, path: &Path, c: &App) -> Option<String> {
+        self.docs
+            .iter()
+            .find(|d| d.path == path)
+            .map(|d| d.editor.read(c).text(c))
+    }
+
+    /// Commit a checked edit before touching the live buffer. An external
+    /// disk change or a newer keystroke must leave both copies intact.
+    pub fn apply_workspace_edit(
+        &mut self,
+        path: &Path,
+        before: &str,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        c: &mut Context<Self>,
+    ) -> Result<()> {
+        let d = self
+            .docs
+            .iter_mut()
+            .find(|d| d.path == path)
+            .ok_or_else(|| anyhow::anyhow!("RTL document is no longer open"))?;
+        ensure!(
+            d.editor.read(c).text(c) == before && before.get(range.clone()).is_some(),
+            "RTL document changed"
+        );
+        let mut next = before.to_owned();
+        next.replace_range(range.clone(), replacement);
+        project::save(path, &d.saved, &next)?;
+        d.saved = next;
+        d.dirty = false;
+        d.editor
+            .update(c, |ed, c| ed.replace(range, replacement, c));
+        c.notify();
+        Ok(())
+    }
+
     pub fn remember(&self) {
         if !self.source.as_os_str().is_empty() {
             let _ = self.session().write();
@@ -54,21 +87,30 @@ impl Latch {
     pub fn dirty_path(&self, path: &Path) -> bool {
         self.docs.iter().any(|d| d.path == path && d.dirty)
     }
+    fn describe_document(&self, index: usize, doc: &Document) -> Tab {
+        Tab {
+            index,
+            path: doc
+                .path
+                .strip_prefix(&self.root)
+                .unwrap_or(&doc.path)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+            dirty: doc.dirty,
+            active: index == self.active,
+        }
+    }
+    /// All sources in the loaded design, including files without an open tab.
+    pub fn documents(&self) -> impl Iterator<Item = Tab> + '_ {
+        self.docs
+            .iter()
+            .enumerate()
+            .map(|(i, doc)| self.describe_document(i, doc))
+    }
     pub fn tabs(&self) -> impl Iterator<Item = Tab> + '_ {
-        self.tabs.iter().copied().filter_map(|index| {
-            let doc = self.docs.get(index)?;
-            Some(Tab {
-                index,
-                path: doc
-                    .path
-                    .strip_prefix(&self.root)
-                    .unwrap_or(&doc.path)
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/"),
-                dirty: doc.dirty,
-                active: index == self.active,
-            })
-        })
+        self.tabs
+            .iter()
+            .filter_map(|&i| self.docs.get(i).map(|doc| self.describe_document(i, doc)))
     }
     pub fn close_document(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
         // The underlying editor still participates in Save All and the quit guard.

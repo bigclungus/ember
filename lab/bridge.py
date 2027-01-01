@@ -26,6 +26,10 @@ RELAY = "https://apps.clung.us/ember-lab"
 # One 8 MiB bitstream in base64, plus request metadata.
 MAX_POLL = 4 * ((8388608 + 2) // 3) + 65536
 WORKERS = 8
+# Result workers can outlive an intermediary's idle keep-alive timeout.
+# Keep an active UART session fast, but never risk a cold request on an
+# old socket. The bridge must not replay a board operation or its POST.
+MAX_IDLE = 3
 
 
 def host_key(path):
@@ -64,6 +68,9 @@ class Relay:
 
     def post(self, action, body, limit):
         conn = getattr(self.local, "connection", None)
+        if conn is not None and time.monotonic() - self.local.last_response >= MAX_IDLE:
+            conn.close()
+            self.local.connection = conn = None
         if conn is None:
             conn = http.client.HTTPSConnection(self.host, self.port, timeout=25, context=self.context)
             self.local.connection = conn
@@ -75,6 +82,7 @@ class Relay:
                 data = response.read(limit + 1)
                 if len(data) > limit:
                     raise ValueError("Relay response exceeds limit")
+                self.local.last_response = time.monotonic()
                 return None if response.status == 204 else data
         except Exception:
             self.local.connection = None
