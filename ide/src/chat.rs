@@ -429,6 +429,31 @@ impl Chat {
                     self.write = Some((patch, ack));
                     break;
                 }
+                #[cfg(not(target_family = "wasm"))]
+                Reply::ConfirmRtl(detail, ack) => {
+                    if !self.agent {
+                        let _ = ack.send(false);
+                        continue;
+                    }
+                    let answer = w.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Allow this local RTL check?",
+                        Some(&detail),
+                        &["Cancel", "Allow once"],
+                        cx,
+                    );
+                    cx.spawn_in(w, async move |this, cx| {
+                        let allowed = answer.await == Ok(1)
+                            && cx
+                                .update(|_, cx| {
+                                    this.update(cx, |s, _| s.chat.agent && !s.project.guest)
+                                        .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                        let _ = ack.send(allowed);
+                    })
+                    .detach();
+                }
                 Reply::Answer(q, a) => {
                     self.history.push(Exchange {
                         question: q,
@@ -563,7 +588,7 @@ impl Ide {
             self.rtl
                 .iter()
                 .map(|v| v.read(_cx))
-                .filter(|r| self.project.root.as_deref() == Some(r.root()))
+                .filter(|r| r.is_shared_guest() || self.project.root.as_deref() == Some(r.root()))
                 .flat_map(|r| r.tabs())
                 .map(|t| t.path)
                 .filter(|path| self.project.rtl_files.contains(path)),
@@ -586,27 +611,26 @@ impl Ide {
             version: Sha256::digest(code.as_bytes()).into(),
             code,
         };
-        let mut files: Vec<_> = p
-            .files
+        #[cfg(not(target_family = "wasm"))]
+        let sources = self.workspace_sources(_cx);
+        #[cfg(target_family = "wasm")]
+        let sources = &p.files;
+        let mut files: Vec<_> = sources
             .get_key_value(first)
             .into_iter()
-            .chain(p.files.iter().filter(|(path, _)| *path != first))
-            .map(|(path, code)| attach(path.clone(), code.clone(), true))
+            .chain(sources.iter().filter(|(path, _)| *path != first))
+            .map(|(path, code)| {
+                let editable =
+                    !crate::project::valid_rtl(path) || (!p.guest && code.len() <= 1_000_000);
+                attach(path.clone(), code.clone(), editable)
+            })
             .collect();
         #[cfg(not(target_family = "wasm"))]
         {
-            files.extend(
-                self.workspace_rtl_sources(_cx)
-                    .into_iter()
-                    .map(|(path, code)| {
-                        let editable =
-                            !p.guest && crate::project::valid_rtl(&path) && code.len() <= 1_000_000;
-                        attach(path, code, editable)
-                    }),
-            );
             if self.rtl_active
                 && let Some(view) = &self.rtl
-                && p.root.as_deref() == Some(view.read(_cx).root())
+                && (view.read(_cx).is_shared_guest()
+                    || p.root.as_deref() == Some(view.read(_cx).root()))
                 && let Some(t) = view.read(_cx).tabs().find(|t| t.active)
                 && let Some(i) = files.iter().position(|f| f.path == t.path)
             {
@@ -675,6 +699,17 @@ impl Ide {
             open_tabs: self.chat_tabs(cx),
             files: self.attachments(cx),
             entry: self.project.entry.clone(),
+            #[cfg(not(target_family = "wasm"))]
+            rtl: (self.chat.agent && !self.project.guest).then(|| {
+                self.rtl
+                    .as_ref()
+                    .map(|r| r.read(cx))
+                    .filter(|r| {
+                        r.is_shared_guest() || Some(r.root()) == self.project.root.as_deref()
+                    })
+                    .map(|r| r.check_target(self.rtl_active))
+                    .unwrap_or_default()
+            }),
             diagnostics: self.chat_diagnostics(),
         };
         self.chat.clear_turn();
@@ -723,11 +758,29 @@ impl Ide {
             self.chat.agent && !self.project.guest,
             "Read-only workspace"
         );
-        let root = self
-            .project
-            .root
-            .as_ref()
-            .context("Open a local folder first")?;
+        if self.project.root.is_none() {
+            let mut text = if patch.create {
+                self.project.validate_document(path)?;
+                ensure!(
+                    patch.start == 0 && patch.before.is_empty() && patch.after.len() <= 50_000,
+                    "Invalid new RTL file"
+                );
+                String::new()
+            } else {
+                let source = self.project.rtl_buffers.get(path).context("File removed")?;
+                ensure!(
+                    patch.valid(source),
+                    "The file changed while the agent was working"
+                );
+                source.clone()
+            };
+            text.replace_range(patch.start..patch.start + patch.before.len(), &patch.after);
+            return self.write_memory_rtl(path, text, w, cx);
+        }
+        if self.session.is_some() {
+            self.ensure_rtl(w, cx)?;
+        }
+        let root = self.project.root.as_ref().unwrap();
         let design = self.rtl.as_ref().filter(|r| r.read(cx).root() == root);
         if patch.create {
             ensure!(
@@ -742,6 +795,7 @@ impl Ide {
             self.project.rtl_files.insert(path.clone());
             if let Some(view) = design {
                 if let Err(e) = view.update(cx, |r, c| {
+                    r.disable_auto();
                     r.add_workspace_sources(&self.project.rtl_files, w, c)
                 }) {
                     self.rtl_notice(e, cx);
@@ -855,12 +909,12 @@ impl Ide {
         {
             let total: usize = self.project.files.values().map(String::len).sum();
             anyhow::ensure!(
-                total - old.len() + next.len() <= 8_000_000,
+                total - old.len() + next.len() <= 16_000_000,
                 "Workspace size limit reached"
             );
             if patch.create {
                 anyhow::ensure!(
-                    self.project.files.len() < 512 && path.split('/').count() <= 32,
+                    self.project.files.len() < 1024 && path.split('/').count() <= 32,
                     "Workspace file limit reached"
                 );
                 self.project.dirs = self.project.checked_dirs(Some(path), None)?;
@@ -901,7 +955,7 @@ impl Ide {
         }
         #[cfg(target_family = "wasm")]
         {
-            self.edited_by("Agent", cx);
+            self.workspace_edited("Agent", !crate::project::valid_rtl(path), cx);
             anyhow::ensure!(
                 self.storage_error.is_empty(),
                 "Edited in memory only. Download a ZIP before reloading."

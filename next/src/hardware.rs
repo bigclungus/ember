@@ -107,8 +107,8 @@ impl Ide {
             next.files.insert(path, source);
         }
         ensure!(
-            next.files.len() <= 512
-                && next.files.values().map(String::len).sum::<usize>() <= 8_000_000,
+            next.files.len() <= 1024
+                && next.files.values().map(String::len).sum::<usize>() <= 16_000_000,
             "This board exceeds the browser workspace limit."
         );
         next.dirs = next.checked_dirs(None, None)?;

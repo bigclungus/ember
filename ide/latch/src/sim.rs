@@ -9,11 +9,13 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 mod bench;
+pub(crate) use bench::test_checked;
 pub use bench::{Assertion, Bench, TestResult, Verdict, benches, test};
 
 #[cfg(test)]
@@ -339,7 +341,47 @@ fn io_err(e: std::io::Error) -> String {
 
 /// Bound runtime and memory even for a testbench that spins or prints forever.
 /// Every subprocess gets a new process group, including make's compiler jobs.
-fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<String, String> {
+fn invoke(
+    cmd: &mut Command,
+    dir: &Path,
+    limit: u64,
+    stage: &str,
+    agent: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if let Some(cancelled) = agent {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        // Chat must not pass the IDE's environment (including tokens) to HDL
+        // or to build tools. Keep the absolute search path from tool_command.
+        let path = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "PATH")
+            .and_then(|(_, v)| v.map(|s| s.to_owned()));
+        cmd.env_clear().env("HOME", dir);
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        for key in [
+            "SYSTEMROOT",
+            "SystemDrive",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "SDKROOT",
+            "DEVELOPER_DIR",
+            "VERILATOR_ROOT",
+            "VERILATOR_BIN",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+    }
     let log_path = dir.join("latch-tool.log");
     let log = File::create(&log_path)
         .map_err(|e| format!("{stage}: cannot write {}: {e}", log_path.display()))?;
@@ -365,7 +407,9 @@ fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<Stri
         if let Some(status) = child.try_wait().map_err(io_err)? {
             break (status, None);
         }
-        let issue = if start.elapsed().as_secs() >= limit {
+        let issue = if agent.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            Some("cancelled".to_owned())
+        } else if start.elapsed().as_secs() >= limit {
             Some(format!("exceeded the {limit}s time limit"))
         } else if fs::metadata(&log_path).is_ok_and(|m| m.len() > LOG_LIMIT) {
             Some("produced too much output".to_owned())
@@ -401,11 +445,18 @@ fn invoke(cmd: &mut Command, dir: &Path, limit: u64, stage: &str) -> Result<Stri
 }
 
 pub fn lint(request: &Request) -> Result<String, String> {
+    lint_checked(request, None)
+}
+
+pub(crate) fn lint_checked(
+    request: &Request,
+    agent: Option<&AtomicBool>,
+) -> Result<String, String> {
     let top = &request.top;
     let temp = tempfile::tempdir().map_err(io_err)?;
     let mut cmd = tool(&paths(&request.files)?, top, request.root.as_deref())?;
     cmd.args(["--lint-only", "-Wall", "-Wno-DECLFILENAME"]);
-    let log = invoke(&mut cmd, temp.path(), 30, "Verilator lint")?;
+    let log = invoke(&mut cmd, temp.path(), 30, "Verilator lint", agent)?;
     Ok(if log.is_empty() {
         format!("{top}: lint passed.")
     } else {
@@ -613,13 +664,14 @@ pub(crate) fn run_with_firmware(
     request: Request,
     firmware: Option<crate::rom::Image>,
 ) -> Result<Trace, String> {
-    simulate(request, None, firmware)?.ok_or_else(|| "No waveform generated.".into())
+    simulate(request, None, firmware, None)?.ok_or_else(|| "No waveform generated.".into())
 }
 
-fn simulate(
+pub(crate) fn simulate(
     request: Request,
     mut result: Option<&mut TestResult>,
     firmware: Option<crate::rom::Image>,
+    agent: Option<&AtomicBool>,
 ) -> Result<Option<Trace>, String> {
     let files = paths(&request.files)?;
     let candidate = tempfile::tempdir().map_err(io_err)?;
@@ -662,7 +714,9 @@ fn simulate(
         "--exe",
         "driver.cpp",
     ]);
-    let mut cache = CACHE
+    // Never share native executables between chat and the live design.
+    let private = Mutex::new(VecDeque::new());
+    let mut cache = (if agent.is_some() { &private } else { &CACHE })
         .lock()
         .map_err(|_| "Restart Latch to clear the Verilator cache.")?;
     let begin = Instant::now();
@@ -676,7 +730,7 @@ fn simulate(
             "Line breakpoints disabled. Use letters, digits and underscores for HDL filenames.\n",
         );
     }
-    let output = invoke(&mut cmd, dir, 60, "Verilator")?;
+    let output = invoke(&mut cmd, dir, 60, "Verilator", agent)?;
     if !output.is_empty() {
         let _ = writeln!(log, "{output}");
     }
@@ -713,6 +767,7 @@ fn simulate(
             dir,
             180,
             "Model compilation (requires make and a C++ toolchain)",
+            agent,
         )?;
         if !output.is_empty() {
             let _ = writeln!(log, "{output}");
@@ -740,7 +795,7 @@ fn simulate(
     if result.is_some() {
         model.arg("+latch-test");
     }
-    let output = invoke(&mut model, cwd, 20, "Simulation")?;
+    let output = invoke(&mut model, cwd, 20, "Simulation", agent)?;
     if !output.is_empty() {
         let _ = writeln!(log, "{output}");
     }

@@ -112,8 +112,8 @@ impl Ide {
             .child(layout(
                 "layout-panel",
                 "Toggle bottom panel",
-                dock,
-                if rtl {
+                dock || self.panel == Panel::Share,
+                if rtl && self.panel != Panel::Share {
                     Action::RtlOp(Op::Dock)
                 } else {
                     Action::Panel(if self.panel == Panel::Hidden {
@@ -433,9 +433,6 @@ impl Ide {
                 Action::Preferences,
             ),
         ] {
-            if id == "collab" && self.rtl_active {
-                continue;
-            }
             if id == "help" {
                 rail = rail.child(div().flex_1());
             }

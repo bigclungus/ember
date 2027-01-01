@@ -345,6 +345,58 @@ fn validate_tool(agent: bool, name: &str) -> Result<()> {
 }
 
 impl Prompt {
+    #[cfg(not(target_family = "wasm"))]
+    fn rtl_action(&self, language: &str, source: &str) -> Option<ember_latch::check::Action> {
+        use ember_latch::check::Action;
+        let is_rtl = |path: &str| {
+            ember_latch::supports(std::path::Path::new(path))
+                || path
+                    .rsplit_once('#')
+                    .is_some_and(|(path, _)| ember_latch::supports(std::path::Path::new(path)))
+        };
+        match language.to_ascii_lowercase().as_str() {
+            "lint" => Some(Action::Lint),
+            "test" => Some(Action::Test),
+            "simulate" | "rtl" | "verilog" | "systemverilog" | "sv" => Some(Action::Simulate),
+            "build" | "run"
+                if is_rtl(source)
+                    || source.is_empty()
+                        && (self.rtl.as_ref().is_some_and(|r| r.active)
+                            || self.entry.is_empty()
+                                && self.files.iter().any(|f| is_rtl(&f.path))) =>
+            {
+                Some(Action::Simulate)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn check_rtl(
+        &self,
+        action: ember_latch::check::Action,
+        source: &str,
+        job: &Job,
+    ) -> Result<String> {
+        let target = self.rtl.as_ref().context(
+            "Verilator needs a local desktop workspace. Guests must fork their own copy first.",
+        )?;
+        let files = self
+            .files
+            .iter()
+            .filter(|f| crate::project::valid_rtl(&f.path))
+            .map(|f| (f.path.as_str(), f.code.as_str()));
+        let plan = ember_latch::check::Plan::new(action, workspace_path(source), target, files)?;
+        let (ack, wait) = tokio::sync::oneshot::channel();
+        job.emit(Reply::ConfirmRtl(plan.warning(), ack))?;
+        ensure!(
+            wait.await.unwrap_or(false),
+            "Local RTL check declined. Do not retry."
+        );
+        job.check()?;
+        plan.run_confirmed(&job.cancelled)
+    }
+
     // Compile from the same snapshot the user shared. Resolve local workspace
     // overrides, but never fetch external packages or execute board scripts.
     #[cfg(not(target_family = "wasm"))]
@@ -522,6 +574,10 @@ impl Prompt {
             "check" => {
                 let language = arg("language")?;
                 let source = arg("source")?;
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(action) = self.rtl_action(language, source) {
+                    return self.check_rtl(action, source, job).await;
+                }
                 let project = matches!(language, "build" | "run");
                 let source = if project {
                     workspace_path(source)
@@ -615,9 +671,7 @@ impl Prompt {
                 let patch = if let Some(file) = self.files.iter().find(|f| f.path == path) {
                     Patch::propose(file, before, after)?
                 } else {
-                    let valid = crate::project::valid(path);
-                    #[cfg(not(target_family = "wasm"))]
-                    let valid = valid || crate::project::valid_rtl(path);
+                    let valid = crate::project::valid_document(path);
                     ensure!(before.is_empty() && valid, "Outside the workspace");
                     ensure!(
                         !after.is_empty() && after.len() <= 50_000,
@@ -710,6 +764,7 @@ mod tests {
             open_tabs: vec![],
             files: vec![],
             entry: String::new(),
+            rtl: None,
             diagnostics: String::new(),
         }
     }
@@ -783,6 +838,7 @@ mod tests {
                 json!({"path":"new.asm","before":"","after":"halt"}),
             ),
             ("check", json!({"language":"run","source":"main.asm"})),
+            ("check", json!({"language":"test","source":"tb/top.sv"})),
             ("check", json!({"language":"asm","source":"halt"})),
             ("unknown", json!({})),
         ] {
@@ -791,6 +847,82 @@ mod tests {
         }
         assert_eq!(p.files.len(), 1);
         assert_eq!(p.files[0].code, "halt");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn agent_checks_hdl_only_with_a_local_workspace_and_confirmation() {
+        let mut p = example();
+        p.entry = "main.mbr".into();
+        p.files.push(file("main.mbr", "fn main() {}"));
+        p.files.push(file("rtl/top.sv", "module top; endmodule"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = Job {
+            tx,
+            cancelled: Default::default(),
+        };
+        let args = json!({"language":"build","source":"./rtl/top.sv"});
+        let denied = p.tool("check", &args, &job).await.unwrap_err();
+        assert!(denied.to_string().contains("Guests"));
+        assert!(rx.try_recv().is_err());
+        p.rtl = Some(Default::default());
+        assert!(p.rtl_action("run", "").is_none());
+        p.rtl.as_mut().unwrap().active = true;
+        assert!(p.rtl_action("run", "").is_some());
+        assert!(p.rtl_action("build", "main.mbr").is_none());
+        assert!(p.rtl_action("test", "tb/test.sv#check").is_some());
+        let editor = std::thread::spawn(move || {
+            let Reply::ConfirmRtl(detail, answer) =
+                rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("missing local confirmation")
+            };
+            assert!(detail.contains("Build and simulate top"));
+            assert!(detail.contains("1 workspace file"));
+            answer.send(false).unwrap();
+        });
+        let denied = p.tool("check", &args, &job).await.unwrap_err();
+        assert!(denied.to_string().contains("declined"));
+        editor.join().unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires Verilator, GNU Make and a C++ compiler"]
+    async fn agent_build_runs_confirmed_systemverilog() {
+        let mut p = example();
+        p.entry = "main.mbr".into();
+        p.rtl = Some(Default::default());
+        p.files.push(file("main.mbr", "fn main() {}"));
+        p.files.push(file("rtl/const.svh", "`define FLAG 1'b1\n"));
+        p.files.push(file(
+            "rtl/top.sv",
+            "`include \"const.svh\"\nmodule top(output logic flag); assign flag = `FLAG; endmodule",
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = Job {
+            tx,
+            cancelled: Default::default(),
+        };
+        let editor = std::thread::spawn(move || {
+            let Reply::ConfirmRtl(detail, ack) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("missing confirmation")
+            };
+            assert!(detail.contains("2 workspace files"));
+            ack.send(true).unwrap();
+        });
+        let result = p
+            .tool(
+                "check",
+                &json!({"language":"build","source":"rtl/top.sv"}),
+                &job,
+            )
+            .await
+            .unwrap();
+        editor.join().unwrap();
+        assert!(
+            result.starts_with("Finished Verilator simulation of top"),
+            "{result}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

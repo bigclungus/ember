@@ -1,5 +1,5 @@
 //! Pi validates arguments and dispatches these five Ember tools. They operate
-//! on the request snapshot and never use the execution environment.
+//! on the request snapshot. Native RTL tools require local confirmation.
 use super::{Job, Prompt, Reply, clip, tool_names, workspace_path};
 use pi_agent::{AgentTool, AgentToolRef, ToolContext, ToolExecutionMode, ToolResult};
 use pi_core::AbortSignal;
@@ -31,7 +31,11 @@ pub(super) fn registered(prompt: Prompt, job: Job) -> Vec<AgentToolRef> {
         ("search", "Find literal text in the workspace.", &["query"]),
         (
             "check",
-            "For workspace builds or isolated CPU runs, use language 'build' or 'run' and source equal to the entry path (empty for current). For scratch checks use language 'ember' or 'asm' and literal source. No peripheral execution.",
+            if cfg!(target_family = "wasm") {
+                "For workspace builds or isolated CPU runs, use language 'build' or 'run' and source equal to the entry path (empty for current). For scratch checks use language 'ember' or 'asm' and literal source. No peripheral execution."
+            } else {
+                "Use language 'build' or 'run' with source equal to a workspace entry path (empty for current). Ember and ASM run on the isolated CPU. Verilog/SystemVerilog .v/.sv paths build and simulate with Verilator. Use 'lint' for RTL lint, 'test' for a self-checking testbench, e.g. source 'tb/tests.sv#bench'. RTL checks require local approval. For scratch checks use language 'ember' or 'asm' and literal source."
+            },
             &["language", "source"],
         ),
         (
@@ -67,6 +71,19 @@ fn bounded(text: &str) -> &str {
 
 impl EmberTool {
     fn label(&self, args: &Value, prompt: &Prompt) -> String {
+        #[cfg(not(target_family = "wasm"))]
+        if self.name == "check"
+            && let Some(action) = prompt.rtl_action(
+                args["language"].as_str().unwrap_or_default(),
+                args["source"].as_str().unwrap_or_default(),
+            )
+        {
+            return match action {
+                ember_latch::check::Action::Lint => "Lint RTL with Verilator".into(),
+                ember_latch::check::Action::Simulate => "Simulate RTL with Verilator".into(),
+                ember_latch::check::Action::Test => "Run RTL testbench".into(),
+            };
+        }
         // Display only a name from the attached workspace, never arbitrary
         // model arguments, proposed snippets or the contents of a file.
         let filename = || {
@@ -105,6 +122,10 @@ impl EmberTool {
                     true,
                 )
             }
+            "check" if text.starts_with("Finished Verilator simulation") => {
+                ("Simulated".into(), true)
+            }
+            "check" if text.starts_with("Linted ") => ("Linted".into(), true),
             "check"
                 if [
                     "Compiled\n",
@@ -115,6 +136,7 @@ impl EmberTool {
                     "Checked library ",
                     "Built ",
                     "Finished ",
+                    "Passed ",
                 ]
                 .iter()
                 .any(|s| text.starts_with(*s)) =>
@@ -210,6 +232,7 @@ mod tests {
             open_tabs: vec![],
             files: vec![],
             entry: String::new(),
+            rtl: None,
             diagnostics: String::new(),
         };
         let tools = registered(prompt, job);

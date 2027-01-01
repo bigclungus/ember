@@ -447,12 +447,18 @@ impl Ide {
         }
     }
     fn edited(&mut self, cx: &mut Cx) {
-        self.edited_by("Edit", cx)
+        self.workspace_edited("Edit", true, cx)
     }
-    fn edited_by(&mut self, reason: &str, cx: &mut Cx) {
+    fn workspace_edited(&mut self, reason: &str, software_changed: bool, cx: &mut Cx) {
         self.save();
         self.record_history(reason);
         self.selection = None;
+        // HDL and ROM edits do not invalidate the software debugger or
+        // request an unrelated background Ember build.
+        if !software_changed {
+            cx.notify();
+            return;
+        }
         // Text changes do not own the debugger. Keep its image, event IDs
         // and memory alive. Source positions refer to the previous revision.
         if self.has_session() && !self.session_edited {
@@ -528,7 +534,7 @@ impl Ide {
                         if s.project.files[&p] != text {
                             s.pending_symbols.insert(p.clone());
                             s.project.files.insert(p.clone(), text);
-                            s.edited(cx);
+                            s.workspace_edited("Edit", !project::valid_rtl(&p), cx);
                         }
                     }
                 })
@@ -580,19 +586,22 @@ impl Ide {
         w: &mut Window,
         cx: &mut Cx,
     ) -> anyhow::Result<()> {
+        let rtl = project::valid_rtl(path);
         ensure!(
-            project::valid(path) && text.len() <= 1_000_000,
+            project::valid(path) && (!rtl || text.len() <= 4 * 1024 * 1024),
             "Invalid file path or size"
         );
         let files = &self.project.files;
         ensure!(
-            files.len() < 512 || files.contains_key(path),
+            files.contains_key(path)
+                || (files.len() < 1024
+                    && (!rtl || files.keys().filter(|p| project::valid_rtl(p)).count() < 300)),
             "Too many files to restore"
         );
         ensure!(
             files.values().map(String::len).sum::<usize>() - files.get(path).map_or(0, String::len)
                 + text.len()
-                <= 8_000_000,
+                <= 16_000_000,
             "Not enough space to restore this file"
         );
         if !files.contains_key(path) {
@@ -616,7 +625,7 @@ impl Ide {
         });
         self.project.files.insert(path.into(), text);
         self.pending_symbols.insert(path.into());
-        self.edited_by("Restore", cx);
+        self.workspace_edited("Restore", !rtl, cx);
         self.marks(cx);
         self.status = format!("Restored {path}");
         Ok(())
@@ -691,7 +700,11 @@ impl Ide {
         if entry.is_empty() {
             self.pending = None;
             if action != "check" {
-                self.status = "Select an entry file".into();
+                self.status = if project::valid_rtl(&self.project.active) {
+                    "Open this workspace in Ember desktop to build RTL.".into()
+                } else {
+                    "Select an entry file".into()
+                };
                 self.output = self.status.clone();
             }
             return;
@@ -706,7 +719,13 @@ impl Ide {
         // Resuming needs only control data. The worker owns the loaded image.
         let mut req = json!({"id":self.generation,"action":action,"entry":entry,"speed":self.speed,"files":{},"breakpoints":breakpoints});
         if !resume {
-            req["files"] = json!(self.project.files);
+            let files: BTreeMap<_, _> = self
+                .project
+                .files
+                .iter()
+                .filter(|(path, _)| !project::valid_rtl(path))
+                .collect();
+            req["files"] = json!(files);
         }
         if matches!(action, "run" | "debug") {
             self.session_edited = false;

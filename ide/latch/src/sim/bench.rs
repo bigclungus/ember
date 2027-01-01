@@ -39,7 +39,11 @@ pub struct TestResult {
     pub assertions: Vec<Assertion>,
 }
 
-pub fn test(mut request: Request) -> TestResult {
+pub fn test(request: Request) -> TestResult {
+    test_checked(request, None)
+}
+
+pub(crate) fn test_checked(mut request: Request, agent: Option<&AtomicBool>) -> TestResult {
     let mut result = TestResult {
         top: request.top.clone(),
         verdict: Verdict::Error,
@@ -50,7 +54,7 @@ pub fn test(mut request: Request) -> TestResult {
         assertions: vec![],
     };
     request.drives.clear();
-    if let Err(message) = simulate(request, Some(&mut result), None) {
+    if let Err(message) = simulate(request, Some(&mut result), None, agent) {
         result.verdict = Verdict::Error;
         result.log = message;
     }

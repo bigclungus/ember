@@ -14,11 +14,24 @@ const currentKey = 'ember.ide.next.v1';
 const legacyKey = 'ember.ide.project.v1';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const supported = (name: string) =>
-  /\.(mbr|ember|ts|s|asm|emberasm)$/i.test(name) ||
-  /(^|\/)(board\.toml|board\.json|ember\.toml|ember\.workspace\.toml|ember\.lock)$/.test(name);
+export const maxFiles = 1024, maxBytes = 16_000_000;
 const ignored = (part: string) =>
-  part.startsWith('.') || ['target', 'node_modules', 'dist', 'build'].includes(part);
+  part.startsWith('.') || ['target', 'node_modules', 'dist', 'build', 'obj_dir'].includes(part);
+const software = (name: string) => /\.(mbr|ember|s|asm|emberasm)$/i.test(name);
+const rtl = (name: string) => /\.(v|sv|vh|svh|mem|hex|binmem)$/.test(name);
+// Match the native RTL collector, including its eight levels of subdirectories.
+function supported(name: string) {
+  if (rtl(name)) {
+    const parts = name.split('/');
+    return parts.length <= 9 && !parts.some(ignored);
+  }
+  return software(name) || /\.ts$/i.test(name) ||
+    /(^|\/)(board\.toml|board\.json|ember\.toml|ember\.workspace\.toml|ember\.lock)$/.test(name);
+}
+
+export function firstSource(paths: string[]) {
+  return paths.find(path => /\.(sv|v)$/.test(path)) ?? paths[0] ?? '';
+}
 
 function checkPath(path: string) {
   const parts = path.split('/');
@@ -35,6 +48,7 @@ class Snapshot {
   private names = new Set<string>();
   private bytes = 0;
   private count = 0;
+  private rtlCount = 0;
 
   folder(path: string) {
     checkPath(path);
@@ -59,8 +73,10 @@ class Snapshot {
     if (!supported(path)) throw Error('Unsupported project file: ' + path);
     if (path.includes('/')) this.folder(path.slice(0, path.lastIndexOf('/')));
     this.reserve(path);
-    if (bytes > 1_000_000 || (this.bytes += bytes) > 8_000_000 || ++this.count > 512)
-      throw Error('Select a smaller project (512 files, 1 MB per file, 8 MB total).');
+    if (rtl(path) && (bytes > 4 * 1024 * 1024 || ++this.rtlCount > 300))
+      throw Error('Select a smaller RTL project (300 files, 4 MiB per RTL file).');
+    if ((this.bytes += bytes) > maxBytes || ++this.count > maxFiles)
+      throw Error('Select a smaller project (1024 files, 16 MB total).');
   }
 
   async read(path: string, file: File) {
@@ -76,11 +92,11 @@ class Snapshot {
       const rank = ['main.mbr', 'main.ember', 'lib.mbr', 'lib.ember'].indexOf(parts.at(-1)!);
       return rank < 0 ? Infinity : parts.length * 4 + rank;
     };
-    const entry = previous && Object.hasOwn(files, previous.entry) ? previous.entry :
+    const entry = previous && software(previous.entry) && Object.hasOwn(files, previous.entry) ? previous.entry :
       paths.filter(p => /\.(mbr|ember)$/i.test(p)).sort((a, b) => priority(a) - priority(b))[0] ??
       paths.find(p => /\.(s|asm|emberasm)$/i.test(p)) ?? '';
     const active = previous && (!previous.active || Object.hasOwn(files, previous.active)) ?
-      previous.active : entry || paths[0] || '';
+      previous.active : entry || firstSource(paths);
     const tabs = new Set(previous?.tabs.filter(p => Object.hasOwn(files, p)));
     if (active) tabs.add(active);
     const breaks = previous?.breaks?.filter(([path,line])=>

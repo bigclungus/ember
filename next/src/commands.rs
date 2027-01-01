@@ -192,6 +192,7 @@ impl Ide {
             .filter(|p| p.starts_with(&prefix))
             .cloned()
             .collect();
+        let software_changed = files.iter().any(|p| !project::valid_rtl(p));
         self.project.change_folder(old, new)?;
         if let Some(dest) = new {
             self.history.rename(old, dest);
@@ -214,7 +215,7 @@ impl Ide {
             self.file_tree
                 .reveal(&format!("{dest}/"), &mut self.collapsed);
         }
-        self.edited(cx);
+        self.workspace_edited("Edit", software_changed, cx);
         Ok(())
     }
 
@@ -250,7 +251,7 @@ impl Ide {
             self.editors.remove(path);
             self.project.normalize();
             self.open(&self.project.active.clone(), None, w, cx);
-            self.edited(cx);
+            self.workspace_edited("Edit", !project::valid_rtl(path), cx);
         }
     }
 
@@ -532,6 +533,24 @@ impl Ide {
             p != Prompt::Rename || self.project.files.contains_key(&old),
             "Select a workspace file"
         );
+        let rtl = project::valid_rtl(&path);
+        let rename = p == Prompt::Rename;
+        let from_rtl = rename && project::valid_rtl(&old);
+        ensure!(
+            rename || self.project.files.len() < 1024,
+            "Workspace file limit reached"
+        );
+        if rtl && !from_rtl {
+            let files = &self.project.files;
+            ensure!(
+                files.keys().filter(|p| project::valid_rtl(p)).count() < 300,
+                "Workspace limit of 300 RTL files reached"
+            );
+            ensure!(
+                !rename || files[&old].len() <= 4 * 1024 * 1024,
+                "RTL files cannot exceed 4 MiB"
+            );
+        }
         self.project.dirs = self.project.checked_dirs(Some(&path), None)?;
         let text = if p == Prompt::Rename {
             self.history.rename(&old, &path);
@@ -558,6 +577,7 @@ impl Ide {
             String::new()
         };
         self.add_file(path, text, w, cx);
+        self.workspace_edited("Edit", !rtl || (rename && !from_rtl), cx);
         Ok(())
     }
     fn add_file(&mut self, path: String, text: String, w: &mut Window, cx: &mut Cx) {
@@ -568,7 +588,6 @@ impl Ide {
         }
         self.project.normalize();
         self.open(&path, None, w, cx);
-        self.edited(cx);
     }
 
     pub fn act(&mut self, a: Action, w: &mut Window, cx: &mut Cx) {
@@ -731,6 +750,7 @@ impl Ide {
                 {
                     self.live = false;
                     self.add_file(p, src, w, cx);
+                    self.edited(cx);
                 }
             }
             Definition | Docs => {

@@ -1,6 +1,26 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use std::io::Write;
+
+impl Document {
+    pub(super) fn store(&mut self, root: &Path, text: &str) -> Result<()> {
+        ensure!(!root.as_os_str().is_empty(), "No local RTL folder");
+        if self.new_file {
+            project::create(root, &self.path, text)?;
+            self.new_file = false;
+        } else {
+            if self.path.starts_with(root) {
+                ensure!(
+                    self.path.canonicalize()? == self.path,
+                    "RTL file path changed"
+                );
+            }
+            project::save(&self.path, &self.saved, text)?;
+        }
+        Ok(())
+    }
+}
+
 impl Latch {
     pub(super) fn doc(
         &self,
@@ -21,7 +41,10 @@ impl Latch {
                 EditorEvent::Changed => {
                     let doc = &mut s.docs[i];
                     let text = doc.editor.read(c).text(c);
-                    doc.dirty = text != doc.saved;
+                    if s.memory_only {
+                        doc.saved.clone_from(&text);
+                    }
+                    doc.dirty = doc.new_file || text != doc.saved;
                     doc.lines = sim::module_lines(&text);
                     doc.modules = doc.lines.iter().map(|a| a.0.clone()).collect();
                     s.revision += 1;
@@ -34,11 +57,20 @@ impl Latch {
                         e.set_hint(None, c);
                         e.set_debug(None, s.docs[i].breaks.clone(), c);
                     });
-                    w.set_window_edited(s.docs.iter().any(|d| d.dirty));
+                    if !s.memory_only {
+                        w.set_window_edited(s.dirty());
+                    }
                     s.source_changed(w, c);
                 }
                 EditorEvent::ToggleBreakpoint(n) => s.breakpoint(i, *n, c),
                 EditorEvent::CursorMoved => {}
+                EditorEvent::History(redo) => {
+                    if s.sharing {
+                        c.emit(SharedHistory(*redo));
+                    } else {
+                        id.update(c, |e, c| e.local_history(*redo, c));
+                    }
+                }
                 EditorEvent::Definition(file, line, column) => s.navigate(
                     if *file == usize::MAX { i } else { *file },
                     *line,
@@ -53,6 +85,7 @@ impl Latch {
         Document {
             path,
             saved,
+            new_file: false,
             dirty: false,
             editor,
             modules,
@@ -61,7 +94,10 @@ impl Latch {
         }
     }
     pub fn breakpoint(&mut self, i: usize, n: usize, c: &mut Context<Self>) {
-        let b = &mut self.docs[i].breaks;
+        let Some(doc) = self.docs.get_mut(i) else {
+            return;
+        };
+        let b = &mut doc.breaks;
         if b.contains(&n) {
             b.retain(|k| *k != n)
         } else {
@@ -144,7 +180,7 @@ impl Latch {
         self.focus(w, c);
         c.notify()
     }
-    fn sync_symbols(&self, i: usize, c: &mut Context<Self>) {
+    pub(super) fn sync_symbols(&self, i: usize, c: &mut Context<Self>) {
         let symbols = self
             .docs
             .iter()
@@ -166,6 +202,7 @@ impl Latch {
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> Result<usize> {
+        ensure!(!self.memory_only, "This workspace has no local RTL folder");
         let loaded: HashSet<_> = self.docs.iter().map(|d| d.path.as_path()).collect();
         let paths: Vec<_> = files
             .iter()
@@ -219,6 +256,10 @@ impl Latch {
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> Result<()> {
+        ensure!(
+            !self.memory_only && !self.sharing,
+            "Open a separate RTL project outside the shared session"
+        );
         let path = path.canonicalize()?;
         let paths = project::collect(&path)?;
         let pristine = project::pristine(&path, &paths);
@@ -320,7 +361,7 @@ impl Latch {
         w.set_window_edited(false);
         self.open_hardware(w, c);
         self.activate(self.active, None, w, c);
-        if pristine {
+        if pristine && !self.sharing {
             self.build(false, false, w, c)
         }
         c.notify();
@@ -335,7 +376,7 @@ impl Latch {
     pub fn save_one(&mut self, i: usize, w: &mut Window, c: &mut Context<Self>) -> Result<()> {
         if let Some(d) = self.docs.get_mut(i).filter(|d| d.dirty) {
             let text = d.editor.read(c).text(c);
-            project::save(&d.path, &d.saved, &text)
+            d.store(&self.root, &text)
                 .with_context(|| format!("Cannot save {}", d.path.display()))?;
             d.saved = text;
             d.dirty = false;
@@ -345,6 +386,12 @@ impl Latch {
         Ok(())
     }
     pub fn leave(&mut self, op: Op, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only || self.sharing {
+            return self.error(
+                "Leave the shared workspace to open another design.".into(),
+                c,
+            );
+        }
         self.pause();
         if self.docs.iter().any(|d| d.dirty) {
             let prompt = w.prompt(
@@ -378,6 +425,9 @@ impl Latch {
         }
     }
     fn finish_leave(&mut self, op: Op, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only || self.sharing {
+            return;
+        }
         let probe = matches!(op, Op::Probe);
         let path = match op {
             Op::Example => project::example(),
@@ -393,6 +443,12 @@ impl Latch {
         }
     }
     pub fn pick(&mut self, op: Op, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only || self.sharing {
+            return self.error(
+                "Leave the shared workspace to open another design.".into(),
+                c,
+            );
+        }
         let prompt = c.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: !matches!(op, Op::Import),
@@ -433,6 +489,14 @@ impl Latch {
                 .unwrap_or("top.sv".into()),
             _ => "module.sv".into(),
         };
+        if self.memory_only || self.sharing {
+            if matches!(op, Op::NewFile | Op::NewBench) {
+                c.emit(NewSource(name));
+            } else {
+                self.error("Use workspace actions to save a local copy.".into(), c);
+            }
+            return;
+        }
         let dir = if matches!(op, Op::NewProject) {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Documents")
         } else {
@@ -457,6 +521,12 @@ impl Latch {
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> Result<()> {
+        ensure!(
+            !self.memory_only
+                && (!self.sharing
+                    || matches!(op, Op::NewFile | Op::NewBench) && p.starts_with(&self.root)),
+            "Cannot write outside the shared workspace"
+        );
         if matches!(op, Op::Export) {
             ensure!(!self.trace.vcd.is_empty(), "Build a simulation first.");
             if p.extension().is_none() {
@@ -492,6 +562,7 @@ impl Latch {
             let d = &mut self.docs[self.active];
             d.path = p.clone();
             d.saved = text;
+            d.new_file = false;
             d.dirty = false;
             if self.source.is_file() {
                 self.source = p.clone();

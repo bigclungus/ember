@@ -93,6 +93,38 @@ pub fn save(p: &Path, before: &str, text: &str) -> Result<()> {
     );
     atomic(p, text.as_bytes())
 }
+
+/// Save an in-memory addition only on an explicit host save. Recheck each
+/// parent since the folder may have been replaced since the last scan.
+pub(super) fn create(root: &Path, path: &Path, text: &str) -> Result<()> {
+    ensure!(
+        root.is_absolute() && root.canonicalize()? == root,
+        "RTL folder changed"
+    );
+    let relative = path.strip_prefix(root)?;
+    ensure!(
+        allowed(relative)
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+        "Invalid RTL path"
+    );
+    let mut parent = root.to_path_buf();
+    for part in relative.parent().context("Invalid RTL destination")? {
+        parent.push(part);
+        match parent.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&parent)?,
+            Err(e) => return Err(e.into()),
+            Ok(m) => ensure!(m.is_dir(), "Invalid RTL directory"),
+        }
+        ensure!(parent.canonicalize()? == parent, "RTL directory changed");
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path)?;
+    Ok(())
+}
 /// Stage private copies for tools so unsaved buffers can be tested and
 /// synthesized without altering a project or following parent components.
 pub fn stage_buffers(
@@ -295,6 +327,24 @@ pub fn parse_value(text: &str, width: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn staged_source_requires_a_new_file_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("rtl/lib/top.sv");
+        create(&root, &file, "module top; endmodule").unwrap();
+        assert!(create(&root, &file, "override").is_err());
+        assert_eq!(load(&file).unwrap(), "module top; endmodule");
+        assert!(create(&root, &root.join("../escape.v"), "bad").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("alias")).unwrap();
+            assert!(create(&root, &root.join("alias/escape.v"), "bad").is_err());
+            assert!(!outside.path().join("escape.v").exists());
+        }
+    }
     #[test]
     fn new_bench_has_no_stimulus_or_fake_result() {
         let template = bench_template(Path::new("tb sample.sv"));

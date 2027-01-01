@@ -19,6 +19,7 @@ fn prompt(agent: bool) -> Prompt {
         open_tabs: vec!["main.mbr".into()],
         history: vec![],
         entry: "main.mbr".into(),
+        rtl: None,
         diagnostics: "build failed".into(),
         files: vec![Attachment {
             path: "main.mbr".into(),

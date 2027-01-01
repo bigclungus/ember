@@ -42,7 +42,7 @@ const { outputFiles } = buildSync({
 const { createShare } = await import('data:text/javascript;base64,' +
   Buffer.from(outputFiles[0].contents).toString('base64'));
 
-const path = 'main.mbr';
+const path = 'rtl/top.sv';
 // Drop a real guest mailbox while keeping the native host online. The first
 // rejoin sees a missing room, as it would during a relay restart.
 let registration, disconnected = false, missed = false, rejoined = false;
@@ -71,7 +71,7 @@ async function waitFor(predicate, message) {
   while (!predicate()) {
     const state = guest.poll();
     if (state) {
-      if (state.entry !== path || Object.keys(state.files).length !== 1 || !Object.hasOwn(state.files,path))
+      if (state.entry !== 'main.mbr' || state.files['rom.hex'] !== 'ab' || Object.keys(state.files).length !== 3 || !Object.hasOwn(state.files,path))
         throw Error('Unexpected remote project');
       project = state;
       guest.select({path,start:0,end:0});
@@ -82,7 +82,7 @@ async function waitFor(predicate, message) {
 }
 function append(text) {
   const next = project.files[path] + text;
-  project = {...project,files:{[path]:next}};
+  project = {...project,files:{...project.files,[path]:next}};
   if (!guest.save(project)) throw Error('Guest attempted to write local workspace');
   guest.select({path,start:next.length,end:next.length});
 }
@@ -96,7 +96,7 @@ try {
   // The initial sync closes the dialog. Reopen it to inspect the live peers.
   guest.toggle(project);
   await waitFor(() => fields.get('#peer-list').children.some(row =>
-    row.textContent === 'NativeTest · main.mbr · Relay'
+    row.textContent === 'NativeTest · rtl/top.sv · Relay'
   ), 'Missing native presence on relay');
   fields.get('#room-close').onclick();
   append(' & web');

@@ -229,6 +229,11 @@ impl Latch {
         let mut all = match &self.modal {
             Some(Popup::Commands) => commands(),
             Some(Popup::Hardware(pick)) => self.hardware_choices(pick),
+            Some(Popup::Project) if self.memory_only || self.sharing => vec![
+                ("Go to file…".into(), "⌘P".into(), Op::Modal(Popup::Files)),
+                ("New file…".into(), "⌘N".into(), Op::NewFile),
+                ("New testbench…".into(), "".into(), Op::NewBench),
+            ],
             Some(Popup::Project) => vec![
                 ("Open file or folder…".into(), "⌘O".into(), Op::Open),
                 ("New project…".into(), "⇧⌘N".into(), Op::NewProject),
@@ -277,6 +282,23 @@ impl Latch {
                 .collect(),
             _ => vec![],
         };
+        if self.memory_only || self.sharing {
+            all.retain(|(_, _, op)| {
+                !matches!(
+                    op,
+                    Op::Open
+                        | Op::Import
+                        | Op::Example
+                        | Op::Probe
+                        | Op::Load(_)
+                        | Op::NewProject
+                        | Op::SaveAs
+                        | Op::Export
+                        | Op::AutoTest
+                        | Op::Hw(HardwareAction::Auto)
+                )
+            });
+        }
         let q = self.query.read(c).value().to_lowercase();
         if !q.is_empty() {
             all.retain(|(a, b, _)| format!("{a} {b}").to_lowercase().contains(&q))
@@ -364,11 +386,12 @@ impl Latch {
         match op {
             Lab => {
                 self.zoomed = false;
-                self.dock = true;
+                self.show_dock(c);
                 self.tab = DockTab::Lab;
                 self.start_lab(w, c);
             }
             Hw(action) => self.hardware_action(action, w, c),
+            Modal(Popup::Hardware(_)) if self.memory_only => self.error(LOCAL_TOOLS.into(), c),
             Modal(kind) => {
                 self.resume_drive = self.playing && matches!(&kind, Popup::Value(..));
                 if !matches!(&kind, Popup::Benches | Popup::Hardware(_)) {
@@ -414,6 +437,7 @@ impl Latch {
             Open | Import => self.pick(op, w, c),
             Load(_) | Example | Probe => self.leave(op, w, c),
             NewFile | NewBench | NewProject | SaveAs | Export => self.output(op, w, c),
+            Save | SaveAll if self.memory_only => c.emit(SaveWorkspace),
             Save | SaveAll => {
                 let r = if matches!(op, Save) {
                     self.save_one(self.active, w, c)
@@ -424,6 +448,7 @@ impl Latch {
                     self.error(format!("{e:#}"), c)
                 }
             }
+            Reveal if self.memory_only => self.error("This workspace is in memory.".into(), c),
             Reveal => {
                 if let Some(d) = self.docs.get(self.active) {
                     c.reveal_path(&d.path)
@@ -436,7 +461,11 @@ impl Latch {
                 self.zoomed = false;
             }
             Dock => {
-                self.dock = self.zoomed || !self.dock;
+                if self.zoomed || !self.dock || self.share_open {
+                    self.show_dock(c);
+                } else {
+                    self.dock = false;
+                }
                 self.zoomed = false;
                 if self.dock && self.tab == DockTab::Lab {
                     self.start_lab(w, c);
@@ -454,7 +483,7 @@ impl Latch {
             }
             ShowConsole(b) => {
                 self.tab = if b { DockTab::Console } else { DockTab::Waves };
-                self.dock = true;
+                self.show_dock(c);
                 self.zoomed = false
             }
             Tab(i) => self.activate(i, None, w, c),
@@ -557,12 +586,12 @@ impl Latch {
                 self.sync_editor(c);
                 self.inspect = true;
                 self.waves.update(c, |v, c| v.show_signal(i, c));
-                self.dock = true;
+                self.show_dock(c);
                 self.tab = DockTab::Waves
             }
             Track(i) => self.waves.update(c, |v, c| v.toggle_signal(i, c)),
             ZoomIn | ZoomOut | Fit | Radix => {
-                self.dock = true;
+                self.show_dock(c);
                 self.tab = DockTab::Waves;
                 self.waves.update(c, |v, c| match op {
                     ZoomIn => v.zoom_in(c),

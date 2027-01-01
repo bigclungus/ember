@@ -475,7 +475,11 @@ fn mode_switch_preserves_toolbar_and_update_access(cx: &mut gpui::TestAppContext
         cx.simulate_click(bounds[1].center(), Modifiers::none());
         assert_eq!(draw(cx), bounds);
         cx.read(|c| assert!(ide.read(c).rtl_active));
-        assert!(cx.debug_bounds("collab").is_none());
+        assert_eq!(cx.debug_bounds("collab").unwrap(), share);
+        cx.simulate_click(share.center(), Modifiers::none());
+        cx.read(|c| assert!(ide.read(c).rtl_active && ide.read(c).panel != Panel::Share));
+        cx.simulate_click(share.center(), Modifiers::none());
+        cx.read(|c| assert!(ide.read(c).rtl_active && ide.read(c).panel == Panel::Share));
         cx.simulate_click(bounds[0].center(), Modifiers::none());
         assert_eq!(draw(cx), bounds);
         cx.read(|c| assert!(!ide.read(c).rtl_active && ide.read(c).panel == Panel::Share));

@@ -378,7 +378,7 @@ impl Ide {
 
     fn apply_scan(
         &mut self,
-        fresh: Project,
+        mut fresh: Project,
         automatic: bool,
         discard: Option<&str>,
         w: &mut Window,
@@ -389,7 +389,41 @@ impl Ide {
                 !automatic && discard.is_none(),
                 "Confirm a shared folder refresh first"
             );
-            share::validate(&fresh.files)?;
+            // Refresh can add RTL files. Retain the shared drafts, including
+            // new documents that haven't been explicitly saved to disk yet.
+            let root = fresh
+                .root
+                .as_ref()
+                .ok_or_else(|| anyhow!("Workspace folder changed"))?;
+            let mut sources = fresh.files.clone();
+            sources.extend(self.project.rtl_buffers.clone());
+            let mut bytes = sources.values().map(String::len).sum::<usize>();
+            for path in fresh.rtl_files.difference(&self.project.rtl_files) {
+                let file = project::destination(root, path, false)?;
+                ensure!(
+                    file.symlink_metadata()?.is_file() && file.metadata()?.len() <= 4 * 1024 * 1024,
+                    "Invalid RTL file {path}"
+                );
+                let source = std::fs::read_to_string(file)?;
+                bytes += source.len();
+                ensure!(bytes <= 16_000_000, "Shared workspace too large");
+                sources.insert(path.clone(), source);
+            }
+            share::validate(&sources)?;
+            fresh
+                .rtl_files
+                .extend(self.project.rtl_files.iter().cloned());
+        } else if let Some(view) = &self.rtl
+            && fresh.root.as_deref() == Some(view.read(cx).root())
+        {
+            // A newly shared file may not be on disk when the host stops
+            // sharing. Keep its unsaved buffer visible until the host saves.
+            fresh.rtl_files.extend(
+                view.read(cx)
+                    .documents()
+                    .filter(|doc| doc.dirty && project::valid_rtl(&doc.path))
+                    .map(|doc| doc.path),
+            );
         }
         let active = self.project.active.clone();
         let focus = w.focused(cx).filter(|_| {

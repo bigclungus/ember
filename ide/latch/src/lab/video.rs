@@ -50,7 +50,11 @@ fn connect(client: &Client, try_stream: bool) -> anyhow::Result<Feed> {
 
 impl Latch {
     pub(crate) fn stop_hidden_video(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if (self.tab != DockTab::Lab || !self.dock || self.zoomed || self.suspended)
+        if (self.tab != DockTab::Lab
+            || !self.dock
+            || self.zoomed
+            || self.suspended
+            || self.share_open)
             && (self.lab.preview_task.is_some() || self.lab.preview.is_some())
         {
             self.lab.clear_preview(w, c);

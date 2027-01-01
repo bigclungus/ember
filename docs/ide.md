@@ -76,6 +76,8 @@ The circuit board icon or **Configure hardware** opens the [hardware editor](har
 
 Choose **Share → Start sharing → Copy link**. Anyone with the link can edit all IDE workspace files, including unsaved buffers. Share it only with trusted people. Guests open a separate in-memory workspace. Their browser files stay private. The host's browser workspace autosaves as usual.
 
+On desktop, open **Share** from the left bar in either Software or RTL. One session covers the workspace. Select a collaborator to jump to their file and cursor. Verilog, SystemVerilog, headers and text memory images travel with your software files, even when no software entry point exists. Guests can edit these files in the browser or desktop IDE. Desktop hosts use **Save All** to write shared drafts to disk. A peer removing a source from the session never deletes the host’s disk copy.
+
 Up to eight people can join. Change your display name in Share. Colored carets and highlights show where other people are editing. Undo and redo target your own typing. Board configuration and new peripheral files are shared like other workspace files. Draft board forms, debugger state, breakpoints and AI chat stay local. Review shared TypeScript before running it.
 
 **Stop sharing** revokes the link. Guests can choose **Share → Fork locally** to save the current files in a separate browser workspace and leave the session. The fork action remains available after sharing ends until the guest closes the tab. Press F1 and type **Switch to** to open another saved workspace. Download a ZIP for a portable copy.
@@ -93,5 +95,7 @@ On phones, chat occupies the screen. The model and reasoning controls are below 
 Use **Preview** to check the context before sending. **Ask** is read-only. It sends the prompt, recent turns, reference excerpts and the indicated code context. Start a new chat to clear earlier turns.
 
 **Agent** starts with open tab names and a limited file listing. It reads and searches files on demand and can build and run the project on a separate CPU without peripheral scripts. Expand **Activity** to see interim replies, public reasoning summaries when available, and tool results. Edits take effect immediately, including in shared workspaces. Use **Stop** to interrupt a request. Use Undo or History in the affected editor to roll back a change.
+
+For RTL, open a local folder in the desktop IDE and install Verilator, GNU Make and a C++ compiler. Ask Agent to lint a module, simulate it, or run a testbench such as `test/tb_uart.sv`. The check uses the current editor contents, including unsaved and shared edits. Choose **Allow once** only for code you trust. The tools and generated program run with your account’s permissions, and the model receives the output. Browser sessions, guests and Ask mode cannot launch native checks.
 
 Each build indexes the user guides, language and assembly references, and examples. The IDE pairs them with live Rust toolchain metadata, symbols and diagnostics. Reload after a release to pick up the new editor and compiler together.

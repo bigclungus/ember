@@ -5,56 +5,66 @@ use ember_latch::{Latch, Op};
 use std::path::Path;
 
 impl Ide {
-    /// Search and chat must use the same files as Explorer, even before an
-    /// HDL tab has been opened. Never include a separately opened example.
-    pub(crate) fn workspace_rtl_sources(&self, cx: &App) -> Files {
-        let Some(root) = &self.project.root else {
-            return Files::new();
-        };
-        let mut files = self
-            .rtl
-            .as_ref()
-            .map(|r| r.read(cx))
-            .filter(|v| v.root() == root)
-            .map(|v| v.search_sources(cx))
-            .unwrap_or_default();
-        files.retain(|path, _| self.project.rtl_files.contains(path));
-        // Bound extra disk reads, preserving live editor text (including drafts).
-        let mut budget = 16 * 1024 * 1024;
-        for p in &self.project.rtl_files {
-            if !files.contains_key(p)
-                && let Ok(file) = project::destination(root, p, false)
-                && let Ok(meta) = file.symlink_metadata()
-                && meta.is_file()
-                && meta.len() <= budget.min(4 * 1024 * 1024)
-                && let Ok(source) = std::fs::read_to_string(file)
-            {
-                budget -= meta.len();
-                files.insert(p.clone(), source);
-            }
-        }
-        files
-    }
-
-    pub(crate) fn enter_rtl(&mut self, w: &mut Window, cx: &mut Cx) -> Result<Entity<Latch>> {
-        self.release_keyboard();
+    pub(crate) fn ensure_rtl(&mut self, w: &mut Window, cx: &mut Cx) -> Result<Entity<Latch>> {
         if self.rtl.is_none() {
             let root = self.project.root.clone();
             if let Some(dir) = &root {
                 ensure!(dir.is_dir(), "Reopen the missing project folder");
             }
-            let rtl = cx.new(|c| Latch::new_with_account(root, self.account.clone(), w, c));
+            let memory = root.is_none()
+                && (self.session.is_some()
+                    || self.project.guest
+                    || !self.project.rtl_buffers.is_empty());
+            let focus = w.focused(cx);
+            let rtl = cx.new(|c| {
+                if memory {
+                    Latch::new_shared(self.account.clone(), w, c)
+                } else {
+                    Latch::new_with_account(root, self.account.clone(), w, c)
+                }
+            });
+            rtl.update(cx, |r, c| -> Result<()> {
+                r.set_sharing(self.session.is_some(), c);
+                if memory {
+                    r.apply_shared_sources(&self.project.rtl_buffers, w, c)?;
+                }
+                Ok(())
+            })?;
+            if let Some(focus) = focus {
+                focus.focus(w, cx);
+            }
+            self.rtl_revision = rtl.read(cx).shared_revision();
+            cx.subscribe_in(&rtl, w, |s, _, event: &ember_latch::NewSource, w, c| {
+                s.ask(Prompt::New, &event.0, w, c);
+            })
+            .detach();
+            cx.subscribe_in(&rtl, w, |s, _, _: &ember_latch::SaveWorkspace, w, c| {
+                s.act(Action::SaveAll, w, c);
+            })
+            .detach();
+            cx.subscribe_in(&rtl, w, |s, _, event: &ember_latch::SharedHistory, w, c| {
+                s.shared_history(event.0, w, c);
+            })
+            .detach();
+            cx.subscribe_in(&rtl, w, |s, _, _: &ember_latch::ShowDock, _, c| {
+                if s.rtl_active && s.panel == Panel::Share {
+                    s.panel = Panel::Output;
+                    c.notify();
+                }
+            })
+            .detach();
             cx.observe_in(&rtl, w, |s, view, w, c| {
                 if s.rtl.as_ref() != Some(&view) {
                     return;
                 }
+                s.capture_rtl(c);
                 let r = view.read(c);
                 if s.rtl_active {
                     if let Some((i, tab)) = r.tabs().enumerate().find(|(_, t)| t.active) {
                         let target = (s.project.tabs.len() + i, tab.path);
                         if s.rtl_tab.as_ref() != Some(&target) || s.rtl_root != r.root() {
                             s.tab_scroll.scroll_to_item(target.0);
-                            if s.project.root.as_deref() == Some(r.root()) {
+                            if r.is_shared_guest() || s.project.root.as_deref() == Some(r.root()) {
                                 s.file_tree.reveal(&target.1, &mut s.collapsed);
                             } else {
                                 s.file_tree.reveal_external(&target.1, &mut s.collapsed);
@@ -75,9 +85,23 @@ impl Ide {
             .detach();
             self.rtl = Some(rtl);
         }
-        let rtl = self.rtl.clone().unwrap();
+        Ok(self.rtl.clone().unwrap())
+    }
+
+    pub(crate) fn enter_rtl(&mut self, w: &mut Window, cx: &mut Cx) -> Result<Entity<Latch>> {
+        self.release_keyboard();
+        let rtl = self.ensure_rtl(w, cx)?;
         if !self.rtl_active {
             self.rtl_active = true;
+            self.update_rtl_peers(cx);
+            if rtl.read(cx).is_shared_guest()
+                && rtl.read(cx).tabs().next().is_none()
+                && let Some(first) = self.project.first_rtl_source()
+            {
+                rtl.update(cx, |r, c| {
+                    r.select_path(Path::new(""), Path::new(first), None, w, c)
+                })?;
+            }
             self.rtl_root.clear();
             self.rtl_tab = None;
             self.rtl_message = None;
@@ -152,15 +176,30 @@ impl Ide {
         w: &mut Window,
         cx: &mut Cx,
     ) -> Result<()> {
-        let root = self
-            .project
-            .root
-            .clone()
-            .ok_or_else(|| anyhow!("Open a local folder to edit RTL"))?;
-        ensure!(
-            ember_latch::supports(Path::new(path)),
-            "Unsupported RTL file"
-        );
+        ensure!(project::valid_rtl(path), "Unsupported RTL file");
+        if new {
+            self.project.validate_document(path)?;
+        }
+        let Some(root) = self.project.root.clone() else {
+            if new {
+                let file = Path::new(path);
+                let source = if file
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("tb_"))
+                {
+                    ember_latch::bench_template(file)
+                } else {
+                    ember_latch::template(file)
+                };
+                self.write_memory_rtl(path, source, w, cx)?;
+            }
+            let view = self.enter_rtl(w, cx)?;
+            view.update(cx, |r, c| {
+                r.select_path(Path::new(""), Path::new(path), line, w, c)
+            })?;
+            self.file_tree.reveal(path, &mut self.collapsed);
+            return Ok(());
+        };
         let file = project::destination(&root, path, new)?;
         let view = self.enter_rtl(w, cx)?;
         view.update(cx, |r, c| -> Result<()> {
@@ -186,7 +225,7 @@ impl Ide {
             return;
         };
         let design = rtl.read(cx);
-        if self.project.root.as_deref() == Some(design.root()) {
+        if design.is_shared_guest() || self.project.root.as_deref() == Some(design.root()) {
             return;
         }
         let tab = design.documents().find(|t| t.path == path);
@@ -232,6 +271,10 @@ impl Ide {
                 self.close_hdl(i, w, cx);
                 return Ok(true);
             }
+            Action::Save if rtl.read(cx).is_shared_guest() => {
+                self.act(Action::SaveAll, w, cx);
+                return Ok(true);
+            }
             Action::Save => Op::Save,
             Action::Build => Op::Build,
             Action::Step(_) => Op::Step,
@@ -250,11 +293,16 @@ impl Ide {
             Action::ToggleInspector => Op::Right,
             Action::Ask(Prompt::Line) => Op::Jump,
             Action::Ask(Prompt::Open)
-                if self.project.root.as_deref() != Some(rtl.read(cx).root()) =>
+                if !rtl.read(cx).is_shared_guest()
+                    && self.project.root.as_deref() != Some(rtl.read(cx).root()) =>
             {
                 Op::Modal(ember_latch::Popup::Files)
             }
             Action::ReloadFile => {
+                ensure!(
+                    !rtl.read(cx).is_shared_guest() && self.session.is_none(),
+                    "Reload outside the shared session"
+                );
                 let root = rtl.read(cx).root().to_owned();
                 rtl.update(cx, |r, c| r.reload_project(root, w, c))?;
                 return Ok(true);
@@ -262,6 +310,12 @@ impl Ide {
             Action::Export => Op::SaveAs,
             Action::Delete | Action::Ask(Prompt::Rename) => {
                 anyhow::bail!("Use the file's project folder to rename or remove an RTL file")
+            }
+            Action::Panel(Panel::Share) => return Ok(false),
+            Action::Panel(Panel::Output) if self.panel == Panel::Share => {
+                self.panel = Panel::Output;
+                cx.notify();
+                return Ok(true);
             }
             Action::Panel(_)
             | Action::Split

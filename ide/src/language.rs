@@ -372,6 +372,11 @@ pub fn editor(
         "toml"
     } else if ember(path) {
         "ember"
+    } else if matches!(
+        path.rsplit_once('.').map(|(_, ext)| ext),
+        Some("v" | "sv" | "vh" | "svh")
+    ) {
+        "verilog"
     } else {
         "plaintext"
     };
@@ -399,8 +404,10 @@ pub fn editor(
         }
     })
     .detach();
-    ed.lsp_mut().hover_provider = Some(provider.clone());
-    ed.lsp_mut().completion_provider = Some(provider.clone());
+    if !crate::project::valid_rtl(path) {
+        ed.lsp_mut().hover_provider = Some(provider.clone());
+        ed.lsp_mut().completion_provider = Some(provider.clone());
+    }
     ed.create_line_decorations_collection(provider, cx);
     ed
 }

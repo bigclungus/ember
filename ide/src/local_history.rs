@@ -114,7 +114,7 @@ impl Ide {
     ) -> Result<()> {
         ensure!(project::valid(path), "Cannot restore this file");
         if self.session.is_some() {
-            let mut files = self.project.files.clone();
+            let mut files = self.workspace_sources(cx);
             files.insert(path.into(), text.clone());
             share::validate(&files)?;
         }

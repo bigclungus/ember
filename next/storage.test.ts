@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { zipSync } from 'fflate';
-import { archive, fork, readFolder, unpack, workspaceStorage, type Workspace } from './storage.js';
+import { archive, fork, readFolder, unpack, validated, workspaceStorage, type Workspace } from './storage.js';
 
 const sample: Workspace = {
   files: {
@@ -135,6 +135,42 @@ test('ZIP exports preserve empty directories, UTF-8, BOM, CRLF and nested worksp
   assert.deepEqual(restored.tabs, [restored.active]);
 });
 
+test('guest forks and ZIP exports preserve RTL, headers and memory files alongside software', t => {
+  browser(t);
+  const files = {
+    ...sample.files,
+    'rtl/core.sv':'module core; endmodule',
+    'rtl/peripheral.v':'module peripheral; endmodule',
+    'rtl/include/bus.svh':'// svh',
+    'rtl/include/defines.vh':'// vh',
+    'rom/a.hex':'FF',
+    'rom/b.mem':'@0 42',
+    'rom/c.binmem':'00101',
+  };
+  const active = 'rtl/core.sv';
+  const state = workspaceStorage(fork({...sample,files,active,entry:active})).load()!;
+  assert.equal(state.entry,sample.entry);
+  assert.equal(state.active,active);
+  assert.deepEqual(state.tabs,[sample.active,active]);
+  assert.deepEqual({...unpack(archive(state)).files},files);
+  const rtl = unpack(archive({...sample,files:{[active]:files[active],'app/board.toml':''}}));
+  assert.equal(rtl.entry,'');
+  assert.equal(rtl.active,active);
+});
+
+test('RTL uses desktop size limits and excludes generated and deeply nested sources', () => {
+  const image = '0'.repeat(4 * 1024 * 1024);
+  const files = {'a.mem':image,'b.mem':image,'c.mem':image};
+  assert.equal(validated({...sample,files}).files['a.mem'].length,image.length);
+  assert.equal(validated({...sample,files:{'main.mbr':image}}).files['main.mbr'].length,image.length);
+  const many = Object.fromEntries(Array.from({length:301}, (_,i)=>['f'+i+'.sv','']));
+  assert.throws(()=>validated({...sample,files:many}),/300 files/);
+  assert.throws(()=>validated({...sample,files:{'a.mem':image+'0'}}),/smaller/);
+  assert.throws(()=>validated({...sample,files:{...files,'d.mem':image}}),/smaller/);
+  for (const path of ['build/boot.hex','obj_dir/out.v','d/'.repeat(9)+'a.sv'])
+    assert.throws(()=>validated({...sample,files:{[path]:''}}),/Unsupported/);
+});
+
 test('ZIP import rejects collisions, unsafe or oversized paths and non-UTF-8 source', () => {
   const empty = new Uint8Array();
   for (const path of ['../main.mbr', '/main.mbr', 'a//b.ts', 'p/../bad/', 'c:/lib.mbr', 'con.ts', 'a\\b.ts'])
@@ -142,12 +178,12 @@ test('ZIP import rejects collisions, unsafe or oversized paths and non-UTF-8 sou
   for (const path of ['File.ts', 'file.ts/nested.mbr', 'file.ts/'])
     assert.throws(() => unpack(zipSync({ 'file.ts': empty, [path]: empty })), /Conflicting/);
   assert.throws(() => unpack(zipSync({ 'lib.mbr': new Uint8Array([0xff]) })), /encoded|utf-8/i);
-  assert.throws(() => unpack(zipSync({ 'lib.mbr': new Uint8Array(1_000_001) })), /smaller/);
+  assert.throws(() => unpack(zipSync({ 'lib.mbr': new Uint8Array(16_000_001) })), /smaller/);
   assert.throws(() => archive({ ...sample, dirs: ['app/main.mbr'] }), /Conflicting/);
 });
 
 test('folder imports read supported files only, preserve empty folders and never request writes', async () => {
-  const todo = new Set(['src/main.mbr', 'src/lib.mbr']);
+  const todo = new Set(['src/main.mbr', 'src/lib.mbr', 'src/top.sv']);
   function file(name: string) {
     return {
       kind: 'file', name,
@@ -161,12 +197,14 @@ test('folder imports read supported files only, preserve empty folders and never
     return { kind: 'directory', name, async *values() { yield* entries; } };
   }
   const root = folder('project', folder('empty'),
-    folder('src', file('lib.mbr'), file('main.mbr'), file('ignored.bin')),
+    folder('src', file('lib.mbr'), file('main.mbr'), file('top.sv'), file('ignored.bin')),
+    folder('obj_dir', file('ignored.sv')),
     folder('.git', file('secret.ts')), folder('target', file('generated.ts')));
   const result = await readFolder(root as unknown as FileSystemDirectoryHandle);
   assert.deepEqual([...todo], []);
   assert.deepEqual(result.dirs, ['empty', 'src']);
   assert.equal(result.entry, 'src/main.mbr');
   assert.equal(result.files[result.active], '// main.mbr');
-  assert.equal(Object.keys(result.files).length, 2);
+  assert.equal(result.files['src/top.sv'], '// top.sv');
+  assert.equal(Object.keys(result.files).length, 3);
 });

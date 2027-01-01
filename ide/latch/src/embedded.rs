@@ -23,7 +23,10 @@ impl Latch {
         self.modal.is_some()
     }
     pub fn panels(&self) -> (bool, bool) {
-        (self.right && !self.zoomed, self.dock && !self.zoomed)
+        (
+            self.right && !self.zoomed,
+            self.dock && !self.zoomed && !self.share_open,
+        )
     }
     pub fn active_index(&self) -> usize {
         self.active
@@ -59,6 +62,8 @@ impl Latch {
         replacement: &str,
         c: &mut Context<Self>,
     ) -> Result<()> {
+        ensure!(!self.memory_only, "This workspace has no local RTL folder");
+        self.disable_auto();
         let d = self
             .docs
             .iter_mut()
@@ -70,7 +75,7 @@ impl Latch {
         );
         let mut next = before.to_owned();
         next.replace_range(range.clone(), replacement);
-        project::save(path, &d.saved, &next)?;
+        d.store(&self.root, &next)?;
         d.saved = next;
         d.dirty = false;
         d.editor
@@ -150,7 +155,9 @@ impl Latch {
             i
         } else {
             ensure!(
-                path.starts_with(root)
+                !self.memory_only
+                    && !self.sharing
+                    && path.starts_with(root)
                     && path.canonicalize()? == path
                     && project::allowed(path)
                     && self.docs.len() < 300,
@@ -174,10 +181,19 @@ impl Latch {
         c: &mut Context<Self>,
     ) -> Result<()> {
         ensure!(
-            path.starts_with(&self.root) && self.docs.len() < 300,
+            !self.memory_only && path.starts_with(&self.root) && self.docs.len() < 300,
             "Choose a file inside the current RTL project"
         );
-        self.write_output(Op::NewFile, path, w, c)
+        let op = if project::is_source(&path)
+            && path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().starts_with("tb_"))
+        {
+            Op::NewBench
+        } else {
+            Op::NewFile
+        };
+        self.write_output(op, path, w, c)
     }
     pub fn reload_project(
         &mut self,

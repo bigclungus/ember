@@ -2,7 +2,7 @@
 //! thread, all HTTP runs on the two bounded relay queues. No filesystem access.
 mod relay;
 
-use crate::project::{Files, primary, valid};
+use crate::project::{self, Files, primary, valid_document, valid_rtl};
 use crate::selection::changed_span;
 use anyhow::{Context, Result, ensure};
 use relay::{Incoming, Relay, random};
@@ -98,11 +98,30 @@ pub(super) fn validate(files: &Files) -> Result<()> {
         files.len() <= 1024 && files.values().map(String::len).sum::<usize>() <= 16_000_000,
         "Shared workspace too large"
     );
-    for path in files.keys() {
+    let mut names = std::collections::BTreeSet::new();
+    let mut count = 0;
+    for (path, source) in files {
         ensure!(
-            valid(path) && !path.ends_with("board.json") && !path.ends_with("/board.toml"),
-            "Unsupported shared file path: {path}"
+            valid_document(path)
+                && path.split('/').count() <= 32
+                && names.insert(path.to_ascii_lowercase()),
+            "Unsupported or duplicate shared file path: {path}"
         );
+        if valid_rtl(path) {
+            count += 1;
+            ensure!(
+                count <= 300 && source.len() <= 4 * 1024 * 1024,
+                "Shared RTL exceeds 300 files or 4 MiB per file"
+            );
+        }
+    }
+    for path in files.keys() {
+        for (i, _) in path.match_indices('/') {
+            ensure!(
+                !names.contains(&path[..i].to_ascii_lowercase()),
+                "Shared file and folder conflict at {path}"
+            );
+        }
     }
     Ok(())
 }
@@ -215,12 +234,16 @@ impl Project {
         };
         let mut files = Files::new();
         ensure!(self.paths.len(&tx) <= 1024, "Too many shared files");
+        let mut ids = std::collections::BTreeSet::new();
         let mut total = 0;
         for (path, v) in self.paths.iter(&tx) {
             let path = path.strip_prefix('/').context("Invalid shared path")?;
             let id = string(v).context("Missing shared file identity")?;
             ensure!(
-                id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                path != BOARD
+                    && id.len() == 24
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && ids.insert(id.clone()),
                 "Invalid shared file identity"
             );
             let value = tx
@@ -237,7 +260,9 @@ impl Project {
         validate(&files)?;
         let root = entry
             .strip_prefix('/')
-            .filter(|path| files.contains_key(*path))
+            .filter(|path| {
+                files.contains_key(*path) && (project::ember(path) || project::asm(path))
+            })
             .map(str::to_owned)
             .unwrap_or_else(|| primary(&files));
         Ok(Some((files, root)))
@@ -294,7 +319,7 @@ impl Project {
                 path: p
                     .path
                     .strip_prefix('/')
-                    .filter(|path| valid(path))
+                    .filter(|path| valid_document(path))
                     .unwrap_or_default()
                     .to_string(),
                 offset: p
@@ -350,6 +375,19 @@ impl Session {
         Ok(Self::new(Project::new(), false, name, secret))
     }
     fn new(project: Project, owner: bool, name: &str, secret: [u8; 32]) -> Self {
+        Self::with_relay(project, owner, name, secret, Relay::connect(owner, &secret))
+    }
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn offline(files: &Files, entry: &str) -> Self {
+        let project = Project::new();
+        project.sync(files, entry).unwrap();
+        Self::with_relay(project, true, "Test", [0; 32], Relay::offline())
+    }
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn test_snapshot(&self) -> (Files, String) {
+        self.project.snapshot().unwrap().unwrap()
+    }
+    fn with_relay(project: Project, owner: bool, name: &str, secret: [u8; 32], net: Relay) -> Self {
         Self {
             project,
             history: BTreeMap::new(),
@@ -357,7 +395,7 @@ impl Session {
             connected: false,
             name: display_name(name),
             invite: format!("{INVITE}{}", hex::encode(secret)),
-            net: Relay::connect(owner, &secret),
+            net,
             peers: BTreeMap::new(),
             pending: VecDeque::new(),
             last_vector: Instant::now(),
@@ -623,9 +661,15 @@ mod tests {
 #[ignore = "requires Node and access to the public Ember relay"]
 fn web_peer_round_trip() {
     use std::{process::Command, thread};
-    let path = "main.mbr";
-    let files = |s: &str| Files::from([(path.to_owned(), s.to_owned())]);
-    let mut session = Session::host("NativeTest", &files("hello from native"), path).unwrap();
+    let path = "rtl/top.sv";
+    let files = |s: &str| {
+        Files::from([
+            (path.to_owned(), s.to_owned()),
+            ("main.mbr".into(), "fn main() {}".into()),
+            ("rom.hex".into(), "ab".into()),
+        ])
+    };
+    let mut session = Session::host("NativeTest", &files("hello from native"), "main.mbr").unwrap();
     session.presence(path, 2);
     let deadline = Instant::now() + Duration::from_secs(50);
     let mut peer = None;
@@ -639,14 +683,14 @@ fn web_peer_round_trip() {
                 Event::Ended(reason) => panic!("Session ended early ({reason})"),
                 Event::Peers(peers) => seen |= peers.iter().any(|p| p.name == "WebTest"),
                 Event::Project(current, entry) => {
-                    assert_eq!(entry, path);
+                    assert_eq!(entry, "main.mbr");
                     if sent {
                         assert_eq!(current, files("hello from native & web!!"));
                         received = true;
                     } else {
                         assert_eq!(current, files("hello from native & web"));
                         session
-                            .sync(&files("hello from native & web!"), path)
+                            .sync(&files("hello from native & web!"), "main.mbr")
                             .unwrap();
                         sent = true;
                     }

@@ -42,6 +42,11 @@ fn verdict(v: Verdict, t: Palette) -> (&'static str, Hsla) {
 }
 
 impl Suite {
+    pub(super) fn stop_auto(&mut self) {
+        self.auto = false;
+        self.waiting = false;
+        self.queued = None;
+    }
     fn chosen(&self, top: &str) -> Option<&str> {
         self.selected.as_deref().or_else(|| {
             self.benches
@@ -198,12 +203,12 @@ impl Latch {
         rows
     }
     pub fn tests_visible(&self) -> bool {
-        self.dock && !self.zoomed && self.tab == DockTab::Tests
+        self.dock && !self.zoomed && !self.share_open && self.tab == DockTab::Tests
     }
-    pub fn show_tests(&mut self, c: &App) {
+    pub fn show_tests(&mut self, c: &mut Context<Self>) {
         self.tab = DockTab::Tests;
         self.zoomed = false;
-        self.dock = true;
+        self.show_dock(c);
         self.discover(c);
     }
     pub fn select_bench(&mut self, name: Option<String>, w: &mut Window, c: &mut Context<Self>) {
@@ -230,6 +235,9 @@ impl Latch {
         }
     }
     pub fn toggle_auto(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.sharing || self.memory_only {
+            return self.error(AUTO_DISABLED.into(), c);
+        }
         self.show_tests(c);
         self.tests.auto = !self.tests.auto;
         if self.tests.auto {
@@ -240,6 +248,9 @@ impl Latch {
         }
     }
     pub fn run_tests(&mut self, all: bool, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only {
+            return self.error(LOCAL_TOOLS.into(), c);
+        }
         self.refresh_firmware(w, c);
         self.tests.waiting = false;
         if self.tests.running {

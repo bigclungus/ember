@@ -166,6 +166,7 @@ impl Latch {
     /// Called before compiling software, then again before asking to program.
     /// No build is queued on a future handoff. A reservation must be held now.
     pub fn preflight_flash(&mut self, w: &mut Window, c: &mut Context<Self>) -> Result<()> {
+        ensure!(!self.memory_only, "{}", crate::LOCAL_TOOLS);
         ensure!(
             !self.flash_active(),
             "Build & Flash is already in progress."

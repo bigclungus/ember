@@ -356,6 +356,14 @@ impl Ide {
             }
         } else if self.rtl_active && self.rtl.as_ref().is_some_and(|v| v.read(cx).modal_open()) {
             return;
+        } else if cmd
+            && matches!(key.key.as_str(), "z" | "y")
+            && self.shared_history(shift || key.key == "y", w, cx)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
         } else if cmd && key.key == "1" {
             self.act(Action::ToggleExplorer, w, cx)
         } else if key.key == "tab" && key.modifiers.control {
@@ -387,15 +395,6 @@ impl Ide {
             };
             self.act(a, w, cx)
         } else {
-            if cmd
-                && matches!(key.key.as_str(), "z" | "y")
-                && self.shared_history(shift || key.key == "y", w, cx)
-            {
-                cx.stop_propagation();
-                w.prevent_default();
-                cx.notify();
-                return;
-            }
             let a = match key.key.as_str() {
                 "f1" => Action::Ask(Prompt::Commands),
                 "f5" if shift => Action::Stop,
@@ -942,7 +941,11 @@ impl Ide {
                 .child(shortcut(
                     "back-to-output",
                     "arrow-left",
-                    "Back to output",
+                    if self.rtl_active {
+                        "Back to RTL panels"
+                    } else {
+                        "Back to output"
+                    },
                     Action::Panel(Panel::Output),
                     cx,
                 ))
@@ -1307,6 +1310,7 @@ impl Render for Ide {
                         if self.rtl_active
                             && let Some(view) = self.rtl.clone()
                         {
+                            view.update(cx, |r, c| r.set_share_open(self.panel == Panel::Share, c));
                             main.child(self.document_tabs(w, cx))
                                 .when_some(self.rtl_message.clone(), |b, msg| {
                                     b.child(
@@ -1335,6 +1339,7 @@ impl Render for Ide {
                                         .overflow_hidden()
                                         .child(view),
                                 )
+                                .when(self.panel == Panel::Share, |b| b.child(self.bottom(w, cx)))
                         } else {
                             main.child(self.document(w, cx)).child(self.bottom(w, cx))
                         }

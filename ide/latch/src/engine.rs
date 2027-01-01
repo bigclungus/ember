@@ -245,6 +245,9 @@ impl Latch {
         }
     }
     pub fn build(&mut self, lint: bool, start: bool, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only {
+            return self.error(LOCAL_TOOLS.into(), c);
+        }
         self.refresh_firmware(w, c);
         if self.busy {
             return;
@@ -311,7 +314,7 @@ impl Latch {
             if lint { "Linting" } else { "Building model" }
         );
         if lint {
-            self.dock = true;
+            self.show_dock(c);
             self.tab = DockTab::Console
         }
         c.spawn_in(w, async move |view, c| {
@@ -422,6 +425,9 @@ impl Latch {
         self.seek(self.now, c);
     }
     pub fn import(&mut self, p: PathBuf, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only || self.sharing {
+            return self.error("Leave the shared workspace to import a trace.".into(), c);
+        }
         self.pause();
         self.busy = true;
         self.job += 1;
@@ -441,7 +447,7 @@ impl Latch {
                         s.now = 0;
                         s.log = format!("Imported trace • {} signals\n{}", t.signals.len(), t.log);
                         s.accept(t, true, c);
-                        s.dock = true;
+                        s.show_dock(c);
                         s.inspect = true;
                         s.right = true;
                         s.zoomed = false

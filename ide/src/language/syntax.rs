@@ -13,6 +13,8 @@ enum Mode {
     Assembly,
     Toml,
     TypeScript,
+    Verilog,
+    VerilogComment,
 }
 
 pub(super) fn highlighter(language: &str) -> Option<Box<dyn InputHighlighter>> {
@@ -21,6 +23,7 @@ pub(super) fn highlighter(language: &str) -> Option<Box<dyn InputHighlighter>> {
         "emberasm" => Mode::Assembly,
         "toml" => Mode::Toml,
         "typescript" => Mode::TypeScript,
+        "verilog" => Mode::Verilog,
         _ => return None,
     };
     Some(Box::new(Syntax {
@@ -52,6 +55,12 @@ static TYPESCRIPT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r#"//.*|'(?:[^'\\]|\\.)*'?|"(?:[^"\\]|\\.)*"?|(?-u:\b(?:const|let|function|export|import|default|return|if|else|from|type|interface|new|definePeripheral|clock|irqLine|ramPort|rw32|ro32|wo32|w1c32|0x[0-9a-fA-F]+|\d+)\b)|[{}()\[\]]"#
 ).unwrap()
+});
+// Verilog apostrophes introduce based literals, not character strings.
+static VERILOG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"//.*|/\*|"(?:[^"\\]|\\.)*"?|(?-u:(?:\d[\d_]*)?'[sS]?[bBoOdDhH][a-fA-F0-9_xXzZ?]+|'[01xXzZ]|\d[\d_]*|[`$]?[a-zA-Z_][\w$]*)|[+\-*%!=<>&|^~@#]+|/|[{}()\[\]]"#
+    ).unwrap()
 });
 
 fn call_follows(suffix: &str) -> bool {
@@ -129,6 +138,17 @@ fn scan(
     };
     let mut at = 0;
     while at < line.len() {
+        if state.next == Mode::VerilogComment {
+            let Some(close) = line[at..].find("*/") else {
+                emit(at..line.len(), "comment");
+                break;
+            };
+            let end = at + close + 2;
+            emit(at..end, "comment");
+            at = end;
+            state.next = Mode::Verilog;
+            continue;
+        }
         if let Some(name) = section
             && at == name.start()
         {
@@ -142,6 +162,7 @@ fn scan(
             Mode::InlineAsm | Mode::Assembly => &ASM,
             Mode::Toml => &TOML,
             Mode::TypeScript => &TYPESCRIPT,
+            Mode::Verilog | Mode::VerilogComment => &VERILOG,
         };
         let Some(m) = pattern.find_at(line, at) else {
             break;
@@ -169,6 +190,11 @@ fn scan(
                 }
                 state.bracket(false)
             }
+            "/*" if state.next == Mode::Verilog => {
+                state.next = Mode::VerilogComment;
+                "comment"
+            }
+            _ if first == b'\'' && state.next == Mode::Verilog => "number",
             _ if first == b'"' || first == b'\'' => "string",
             _ if state.next != Mode::TypeScript
                 && word.starts_with("///")
@@ -191,6 +217,23 @@ fn scan(
                 }
             }
             _ if first.is_ascii_digit() => "number",
+            _ if state.next == Mode::Verilog => match word {
+                "module" | "endmodule" | "interface" | "endinterface" | "package"
+                | "endpackage" | "import" | "begin" | "end" | "assign" | "always"
+                | "always_comb" | "always_ff" | "always_latch" | "posedge" | "negedge"
+                | "initial" | "if" | "else" | "case" | "casex" | "casez" | "endcase"
+                | "default" | "unique" | "for" | "while" | "generate" | "endgenerate"
+                | "function" | "endfunction" | "task" | "endtask" | "return" | "input"
+                | "output" | "inout" | "parameter" | "localparam" | "typedef" | "automatic"
+                | "assert" | "property" | "endproperty" => "keyword",
+                "logic" | "wire" | "reg" | "bit" | "int" | "integer" | "signed" | "unsigned"
+                | "struct" | "enum" | "packed" | "genvar" => "type",
+                _ if first == b'`' => "preproc",
+                _ if first == b'$' => "function",
+                _ if !first.is_ascii_alphabetic() && first != b'_' => "operator",
+                _ if after.trim_start().starts_with('(') => "function",
+                _ => "variable",
+            },
             _ if state.next == Mode::TypeScript => match word {
                 "definePeripheral" | "clock" | "irqLine" | "ramPort" | "rw32" | "ro32" | "wo32"
                 | "w1c32" => "type",
@@ -285,6 +328,7 @@ impl Syntax {
             let line = text.slice_line(row).to_string();
             self.lines[row] = if !line.contains(['{', '}', '[', ']', '(', ')'])
                 && (mode != Mode::Ember || !line.contains("asm"))
+                && (self.root != Mode::Verilog || !line.contains('/'))
             {
                 Line::new(mode, depth)
             } else {
@@ -301,6 +345,7 @@ impl InputHighlighter for Syntax {
     fn language(&self) -> SharedString {
         match self.root {
             Mode::TypeScript => "typescript",
+            Mode::Verilog => "verilog",
             Mode::Toml => "toml",
             Mode::Assembly => "emberasm",
             _ => "ember",
@@ -400,6 +445,41 @@ mod tests {
         let mut tokens = vec![];
         scan(mode, 0, source, |r, style| tokens.push((&source[r], style)));
         tokens
+    }
+
+    #[test]
+    fn verilog_literals_directives_and_multiline_comments() {
+        assert_eq!(
+            tokens(Mode::Verilog, "`define MASK 8'hff // header"),
+            [
+                ("`define", "preproc"),
+                ("MASK", "variable"),
+                ("8'hff", "number"),
+                ("// header", "comment"),
+            ]
+        );
+        let mut syntax = Syntax {
+            root: Mode::Verilog,
+            text: Rope::new(),
+            lines: vec![],
+        };
+        syntax.refresh(None, &Rope::from("/* start\n[ (\n*/\nalways_ff"));
+        assert_eq!(syntax.entry(2), (Mode::VerilogComment, 0));
+        assert_eq!(syntax.entry(3), (Mode::Verilog, 0));
+        assert_eq!(
+            tokens(Mode::Verilog, "always_ff @(posedge clk) q <= '0;"),
+            [
+                ("always_ff", "keyword"),
+                ("@", "operator"),
+                ("(", BRACKETS[0]),
+                ("posedge", "keyword"),
+                ("clk", "variable"),
+                (")", BRACKETS[0]),
+                ("q", "variable"),
+                ("<=", "operator"),
+                ("'0", "number"),
+            ]
+        );
     }
 
     #[test]

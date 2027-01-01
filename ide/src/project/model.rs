@@ -33,9 +33,19 @@ pub fn supported(p: &str) -> bool {
         )
 }
 pub fn valid(p: &str) -> bool {
-    supported(p) && valid_path(p)
+    (supported(p) && valid_path(p)) || (cfg!(target_family = "wasm") && valid_rtl(p))
 }
-#[cfg(not(target_family = "wasm"))]
+pub fn valid_document(p: &str) -> bool {
+    (supported(p) && valid_path(p)) || valid_rtl(p)
+}
+pub fn valid_rtl(p: &str) -> bool {
+    matches!(
+        p.rsplit_once('.').map(|(_, ext)| ext),
+        Some("v" | "sv" | "vh" | "svh" | "mem" | "hex" | "binmem")
+    ) && valid_path(p)
+        && p.split('/').count() <= 9
+        && !p.split('/').any(|part| part == "obj_dir" || excluded(part))
+}
 pub(super) fn excluded(part: &str) -> bool {
     part.starts_with('.') || matches!(part, "target" | "node_modules" | "dist" | "build")
 }
@@ -155,8 +165,30 @@ pub struct Project {
     #[cfg(not(target_family = "wasm"))]
     #[serde(skip)]
     pub(crate) rtl_files: BTreeSet<String>,
+    /// In-memory HDL for named workspaces, guests and archives. While hosting a
+    /// folder this mirrors the published drafts, never a second disk snapshot.
+    #[cfg(not(target_family = "wasm"))]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) rtl_buffers: Files,
 }
 impl Project {
+    /// All editable documents share a workspace-relative namespace. Local HDL
+    /// buffers are hydrated at the snapshot boundary by the native editor.
+    pub fn workspace_paths(&self) -> impl Iterator<Item = &String> {
+        let keys = self.files.keys();
+        #[cfg(not(target_family = "wasm"))]
+        let keys = keys.chain(&self.rtl_files);
+        keys
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn workspace_files(&self) -> impl Iterator<Item = (&String, &String)> {
+        let files = self.files.iter();
+        #[cfg(not(target_family = "wasm"))]
+        let files = files.chain(&self.rtl_buffers);
+        files
+    }
+
     // Check the entire namespace independently of archive order. A folder
     // may be implied only by a descendant, and file and folder names must
     // remain distinct on case-insensitive filesystems.
@@ -167,9 +199,9 @@ impl Project {
     ) -> Result<BTreeSet<String>> {
         let mut dirs = BTreeSet::new();
         let mut used = BTreeSet::new();
-        for p in self.files.keys().map(String::as_str).chain(file) {
+        for p in self.workspace_paths().map(String::as_str).chain(file) {
             ensure!(
-                valid(p) && used.insert(p.to_ascii_lowercase()),
+                valid_document(p) && used.insert(p.to_ascii_lowercase()),
                 "Invalid or duplicate file {p}"
             );
             dirs.extend(parents(p).map(str::to_owned));
@@ -207,7 +239,7 @@ impl Project {
         p
     }
     pub fn normalize(&mut self) {
-        if !self.files.contains_key(&self.entry) {
+        if !self.files.contains_key(&self.entry) || !(ember(&self.entry) || asm(&self.entry)) {
             self.entry = primary(&self.files);
         }
         if !self.files.contains_key(&self.active) {
@@ -239,6 +271,11 @@ impl Project {
             "Folder does not exist"
         );
         let prefix = format!("{old}/");
+        #[cfg(not(target_family = "wasm"))]
+        ensure!(
+            !self.rtl_files.iter().any(|p| p.starts_with(&prefix)),
+            "Move or remove RTL sources in the project folder first"
+        );
         if let Some(new) = new {
             self.checked_dirs(None, Some(new))?;
             ensure!(

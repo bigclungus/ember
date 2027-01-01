@@ -16,12 +16,14 @@ impl Ide {
         let active = self.project.active.clone();
         p.name = "Browser".into();
         p.normalize();
+        let mut software_changed = self.project.entry != p.entry;
         for path in self
             .project
             .files
             .keys()
             .filter(|p0| !p.files.contains_key(*p0))
         {
+            software_changed |= !project::valid_rtl(path);
             self.editors.remove(path);
             self.index.borrow_mut().remove(path);
             self.pending_symbols.remove(path);
@@ -31,6 +33,7 @@ impl Ide {
             if old == Some(source) {
                 continue;
             }
+            software_changed |= !project::valid_rtl(path);
             if let (Some(ed), Some(old)) = (self.editors.get(path), old) {
                 ed.update(cx, |ed, cx| {
                     let selection = selection::map_selection(old, source, ed.selected_range());
@@ -47,12 +50,13 @@ impl Ide {
         if self.project.active != active {
             self.open_background(&self.project.active.clone(), w, cx);
         }
-        self.edited_by(
+        self.workspace_edited(
             if self.share_label == "Share" {
                 "Hardware"
             } else {
                 "Shared"
             },
+            software_changed,
             cx,
         );
         self.marks(cx);

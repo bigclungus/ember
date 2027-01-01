@@ -11,6 +11,7 @@ The browser runs the GPUI editor, Explorer, chat, hardware setup, live device pa
 - Use Ctrl or Command + I for chat. Ask and Agent start with open tabs and a compact file listing. Both can read and search workspace files and look up references. Only Agent can edit, build and run programs on a separate CPU. Use Stop to interrupt a turn or Undo in each affected editor to revert edits.
 - **Configure hardware** opens the Setup tab. Adding a peripheral writes its editable source and updates `board.toml`. Run or debug the project to see its simulated devices in the Board tab. Approve only trusted TypeScript.
 - Choose **Share** to create a private edit link. Guests can use **Fork locally** to save an independent workspace. If the host or relay drops out, leave the editor open. It retries automatically and merges edits when the host returns. Unsynced guest edits live in memory. Fork before leaving or reloading to keep a copy. Press F1 and type **Switch to** to return to another workspace.
+- Desktop and browser peers can edit Verilog and SystemVerilog sources, headers and text memory images together, including projects with no software entry. Folder imports, ZIP downloads and forks include `.v`, `.sv`, `.vh`, `.svh`, `.mem`, `.hex` and `.binmem`. Build and Run in the browser use the software entry. Use the desktop IDE for RTL simulation and synthesis.
 
 ## Editing code
 

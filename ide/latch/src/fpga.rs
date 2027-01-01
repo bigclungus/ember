@@ -214,6 +214,11 @@ fn valid_clock(n: f64) -> bool {
 }
 
 impl Panel {
+    pub(super) fn stop_auto(&mut self) {
+        self.auto = false;
+        self.queued = false;
+        self.waiting = false;
+    }
     pub fn new(w: &mut Window, c: &mut Context<Latch>) -> Self {
         let field = c.new(|c| {
             gpui_component::input::TextareaState::new(w, c)
@@ -239,7 +244,7 @@ impl Panel {
             config: Settings::default(),
             boards: vec![],
             field,
-            tools: hardware::tools(),
+            tools: Default::default(),
             last: None,
             firmware_stamp: Default::default(),
             firmware_watch: None,
@@ -381,7 +386,11 @@ impl Panel {
 }
 impl Latch {
     pub fn open_hardware(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only {
+            return;
+        }
         let mut panel = Panel::new(w, c);
+        panel.tools = hardware::tools();
         panel.version = self.fpga.version + 1;
         panel.load(&self.source);
         if panel.config.top.is_empty()
@@ -414,6 +423,9 @@ impl Latch {
     // Exporting a new image is a source edit even though the HDL didn't
     // change. Invalidate playback, tests and pack/flash in the same revision.
     pub(crate) fn refresh_firmware(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.memory_only {
+            return;
+        }
         let stamp = rom::stamp(&self.root);
         if self.fpga.firmware_stamp != stamp {
             self.fpga.firmware_stamp = stamp;
@@ -438,7 +450,7 @@ impl Latch {
         if matches!(pick, Pick::Board) {
             self.fpga.refresh_library();
         }
-        self.dock = true;
+        self.show_dock(c);
         self.zoomed = false;
         self.tab = DockTab::Hardware;
         c.notify()
@@ -572,7 +584,13 @@ impl Latch {
         c.notify()
     }
     pub fn hardware_action(&mut self, a: Action, w: &mut Window, c: &mut Context<Self>) {
-        self.dock = true;
+        if self.memory_only {
+            return self.error(LOCAL_TOOLS.into(), c);
+        }
+        if self.sharing && matches!(a, Action::Auto) {
+            return self.error(AUTO_DISABLED.into(), c);
+        }
+        self.show_dock(c);
         self.zoomed = false;
         self.tab = DockTab::Hardware;
         let p = &mut self.fpga;

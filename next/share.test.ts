@@ -54,6 +54,59 @@ test('renames retain the same document through concurrent typing, and track the 
   assert.deepEqual(moved.files,alice.poll()!.files);
 });
 
+test('native RTL-only sessions open source, keep a blank build entry and accept guest edits', () => {
+  const native = new Y.Doc();
+  const meta = native.getMap<string>('project');
+  const paths = native.getMap<string>('paths');
+  meta.set('entry','');
+  const files = {
+    'rom/boot.hex':'a5',
+    'rtl/defs.svh':'`define WIDTH 16',
+    'rtl/top.sv':'module top; endmodule',
+    'app/board.toml':'# nested',
+    'app/board.json':'{}',
+  };
+  for (const [i, [path,text]] of Object.entries(files).entries()) {
+    const id = i.toString(16).padStart(24,'0');
+    paths.set('/'+path,id);
+    native.getText(id).insert(0,text);
+  }
+  const guest = new SharedDocument(bytes => Y.applyUpdate(native,bytes));
+  guest.receive(Y.encodeStateAsUpdate(native));
+  const state = guest.poll()!;
+  assert.deepEqual({...state.files},files);
+  assert.equal(state.entry,'');
+  assert.equal(state.active,'rtl/top.sv');
+  assert.deepEqual(state.tabs,[state.active]);
+  const update = '// guest\n' + files['rtl/top.sv'];
+  guest.sync({...state,files:{...files,'rtl/top.sv':update}});
+  assert.equal(native.getText(paths.get('/rtl/top.sv')!).toString(),update);
+  assert.equal(meta.get('entry'),'');
+  assert.equal(meta.has('board'),false);
+});
+
+test('shared RTL uses independent tabs, UTF-16 positions, rename identity and per-peer undo', () => {
+  const {alice,bob} = pair();
+  const path = 'rtl/core.sv', next = 'rtl/cpu.sv';
+  const text = '// 🔥\nmodule core; endmodule';
+  alice.sync({...initial,files:{...initial.files,[path]:text}});
+  const guest = bob.poll()!;
+  assert.equal(guest.active,'main.mbr');
+  const range = bob.range({path,start:6,end:12})!;
+  bob.sync({...guest,active:path,files:{...guest.files,[path]:text+'\n'}});
+  alice.sync({...initial,files:{...initial.files,[next]:text}});
+  const renamed = alice.poll()!;
+  assert.equal(renamed.active,'lib.mbr');
+  assert.equal(renamed.files[next],text+'\n');
+  assert.equal(bob.poll()!.active,next);
+  alice.sync({...renamed,files:{...renamed.files,[next]:'// host\n'+text+'\n'}});
+  const merged = bob.poll()!;
+  assert.equal(merged.entry,'main.mbr');
+  assert.equal(merged.files[next].slice(bob.offset(next,range.anchor),bob.offset(next,range.head)),'module');
+  assert.ok(bob.history(next,false));
+  assert.equal(alice.poll()!.files[next],'// host\n'+text);
+});
+
 test('share accepts native Yjs paths and metadata, rejects invalid files, and never echoes inbound changes', () => {
   const remote = new Y.Doc();
   remote.getMap('project').set('entry','/a.mbr');
@@ -133,6 +186,12 @@ test('room loss preserves concurrent edits, presence and undo until an explicit 
   await until(()=>peer.peers.size===1 && host.peers.size===1);
   assert.ok(peer.shared.history('main.mbr',false));
   await until(()=>host.shared.state?.files['main.mbr']==='A🍓hello');
+  const path = 'rtl/testbench.sv', source = 'module testbench; endmodule';
+  const workspace = host.shared.state!;
+  host.shared.sync({...workspace,files:{...workspace.files,[path]:source}});
+  await until(()=>peer.shared.state?.files[path]===source);
+  peer.announce({path,start:7,end:16});
+  await until(()=>host.people().some(p=>p.path===path && p.start===7 && p.end===16));
   host.end();
   await until(()=>peer.ended);
   assert.equal(peer.status,'The host ended this session.');

@@ -24,10 +24,6 @@ fn rtl_path(path: &Path) -> bool {
         && !path.iter().any(|p| p == "obj_dir")
 }
 
-pub(crate) fn valid_rtl(path: &str) -> bool {
-    valid_path(path) && !path.split('/').any(excluded) && rtl_path(Path::new(path))
-}
-
 // Recheck the root and every component at write time. create_dir_all would
 // follow a symlink substituted for a folder since the last disk scan.
 pub(crate) fn destination(root: &Path, path: &str, create_parents: bool) -> Result<PathBuf> {
@@ -127,7 +123,26 @@ pub(crate) fn atomic(
 impl Project {
     pub const DEFAULT_NAME: &'static str = "Workspace";
 
+    pub fn first_rtl_source(&self) -> Option<&String> {
+        self.rtl_files
+            .iter()
+            .find(|p| p.ends_with(".sv") || p.ends_with(".v"))
+            .or_else(|| self.rtl_files.first())
+    }
+    pub fn split_files(files: Files) -> (Files, Files) {
+        files.into_iter().partition(|(path, _)| !valid_rtl(path))
+    }
+
+    pub fn set_rtl_buffers(&mut self, files: Files) {
+        self.rtl_files = files.keys().cloned().collect();
+        self.rtl_buffers = files;
+    }
+
     pub fn validate_new_file(&self, path: &str) -> Result<()> {
+        ensure!(valid(path), "Invalid file path {path}");
+        self.validate_document(path)
+    }
+    pub fn validate_document(&self, path: &str) -> Result<()> {
         self.checked_dirs(Some(path), None)?;
         if let Some(root) = &self.root {
             let target = destination(root, path, false)?;
@@ -163,6 +178,7 @@ impl Project {
             return Ok(Self::from_files(name, files));
         }
         let mut p: Self = serde_json::from_slice(&fs::read(path)?)?;
+        p.rtl_files = p.rtl_buffers.keys().cloned().collect();
         p.dirs = p.checked_dirs(None, None)?;
         p.name = name.into();
         p.normalize();
@@ -183,6 +199,7 @@ impl Project {
     }
     fn fork_at(&self, name: &str, path: &Path) -> Result<Self> {
         let mut p = Self::from_files(name, self.files.clone());
+        p.set_rtl_buffers(self.rtl_buffers.clone());
         p.dirs = self.checked_dirs(None, None)?;
         p.entry = self.entry.clone();
         p.active = self.active.clone();
@@ -197,6 +214,7 @@ impl Project {
         let mut files = Files::new();
         let mut dirs = BTreeSet::new();
         if path.is_file() {
+            let mut rtl = Files::new();
             let mut zip = ZipArchive::new(fs::File::open(path)?)?;
             ensure!(zip.len() <= 5000, "Archive too large");
             for i in 0..zip.len() {
@@ -208,11 +226,26 @@ impl Project {
                         .ok_or_else(|| anyhow!("Invalid archive folder"))?;
                     ensure!(valid_path(dir), "Invalid archive folder {dir}");
                     dirs.insert(dir.to_owned());
-                } else if f.is_file() && supported(f.name()) {
-                    insert(&mut files, f.name().into(), f, &mut bytes)?;
+                } else if f.is_file() && (supported(f.name()) || valid_rtl(f.name())) {
+                    let name = f.name().to_owned();
+                    let hdl = valid_rtl(&name);
+                    let max = if hdl { 4 * 1024 * 1024 } else { 16_000_000 };
+                    let mut text = String::new();
+                    f.take(max + 1).read_to_string(&mut text)?;
+                    bytes += text.len();
+                    ensure!(
+                        text.len() as u64 <= max
+                            && bytes <= 16_000_000
+                            && files.len() + rtl.len() < 1024
+                            && (!hdl || rtl.len() < 300),
+                        "Archive too large"
+                    );
+                    let dest = if hdl { &mut rtl } else { &mut files };
+                    ensure!(dest.insert(name, text).is_none(), "Duplicate archive path");
                 }
             }
             let mut p = Self::from_files(&name, files);
+            p.set_rtl_buffers(rtl);
             p.dirs = dirs;
             p.dirs = p.checked_dirs(None, None)?;
             p.guest = true;
@@ -302,7 +335,7 @@ impl Project {
                     for dir in self.checked_dirs(None, None)? {
                         zip.add_directory(format!("{dir}/"), SimpleFileOptions::default())?;
                     }
-                    for (name, text) in &self.files {
+                    for (name, text) in self.workspace_files() {
                         zip.start_file(name, SimpleFileOptions::default())?;
                         zip.write_all(text.as_bytes())?;
                     }
@@ -340,6 +373,35 @@ mod tests {
         let restored = Project::load_at(Project::DEFAULT_NAME, &path)?;
         assert_eq!(restored.files, p.files);
         assert_eq!(restored.active, "app.mbr");
+        Ok(())
+    }
+    #[test]
+    fn mixed_workspace_retains_all_drafts_in_zip_fork_and_reload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = Project::from_files(
+            "Peer",
+            Files::from([("main.mbr".into(), "fn main() {}".into())]),
+        );
+        p.guest = true;
+        p.set_rtl_buffers(Files::from([
+            ("src/top.sv".into(), "module top; endmodule".into()),
+            ("src/boot.hex".into(), "7f".into()),
+            ("src/opcodes.svh".into(), "`define STOP 1".into()),
+        ]));
+        assert!(p.validate_document("src/TOP.sv").is_err());
+        assert!(p.validate_document("src/top.sv/lib.mbr").is_err());
+        let zip = dir.path().join("mixed.zip");
+        p.export(&zip, true)?;
+        let imported = Project::open(&zip)?;
+        assert_eq!(imported.rtl_buffers, p.rtl_buffers);
+        let file = dir.path().join("fork.json");
+        imported.fork_at("Mine", &file)?;
+        let loaded = Project::load_at("Mine", &file)?;
+        assert_eq!(loaded.files, p.files);
+        assert_eq!(loaded.rtl_files, p.rtl_files);
+        assert_eq!(loaded.rtl_buffers, p.rtl_buffers);
+        assert_eq!(loaded.entry, "main.mbr");
+        assert!(!loaded.guest);
         Ok(())
     }
     #[test]

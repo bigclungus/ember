@@ -186,9 +186,9 @@ fn palette() -> Vec<(&'static str, Action)> {
 }
 impl Ide {
     pub(crate) fn ask(&mut self, p: Prompt, initial: &str, w: &mut Window, cx: &mut Cx) {
-        self.rtl_search.clear();
+        self.search_files.clear();
         if p == Prompt::Search {
-            self.rtl_search = self.workspace_rtl_sources(cx);
+            self.search_files = self.workspace_sources(cx);
         }
         self.prompt = Some(p);
         self.select_choice(0);
@@ -283,13 +283,7 @@ impl Ide {
                 }
             }
             Prompt::Open => {
-                for p in self
-                    .project
-                    .files
-                    .keys()
-                    .chain(self.project.rtl_files.iter())
-                    .chain(self.references.keys())
-                {
+                for p in self.project.workspace_paths().chain(self.references.keys()) {
                     add(p.clone(), Action::Open(p.clone()))
                 }
             }
@@ -324,7 +318,7 @@ impl Ide {
                 }
             }
             Prompt::Search if !text.is_empty() => {
-                'files: for (p, source) in self.project.files.iter().chain(&self.rtl_search) {
+                'files: for (p, source) in &self.search_files {
                     for (index, line) in source.lines().enumerate() {
                         if let Some(col) = line.to_lowercase().find(&text) {
                             let at = Location {
@@ -357,7 +351,7 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
-        self.rtl_search.clear();
+        self.search_files.clear();
         self.folders.rename = None;
         self.focus_editor(w, cx);
     }
@@ -454,7 +448,7 @@ impl Ide {
                     }
                     self.switchable_rtl(cx)?;
                     let next = if p == Prompt::Fork {
-                        self.project.fork(&value)?
+                        self.workspace_snapshot(cx)?.fork(&value)?
                     } else {
                         Project::default().fork(&value)?
                     };
@@ -528,7 +522,9 @@ impl Ide {
             "Save local edits before switching workspaces"
         );
         ensure!(
-            !self.project.guest || (self.project.files.is_empty() && self.project.dirs.is_empty()),
+            !self.project.guest
+                || (self.project.workspace_paths().next().is_none()
+                    && self.project.dirs.is_empty()),
             "Fork the temporary workspace before switching"
         );
         self.project.autosave()
@@ -672,7 +668,7 @@ impl Ide {
         })
         .detach();
     }
-    fn export(&self, zip: bool, w: &mut Window, cx: &mut Cx) {
+    fn export(&mut self, zip: bool, w: &mut Window, cx: &mut Cx) {
         let dir = self
             .project
             .root
@@ -686,23 +682,25 @@ impl Ide {
         };
         // A live folder update can change or close the active tab while
         // the system save dialog is open. Export what the user picked.
-        let snapshot = Project {
-            active: self.project.active.clone(),
-            files: if zip {
-                self.project.files.clone()
-            } else {
-                self.project
+        let snapshot = if zip {
+            match self.workspace_snapshot(cx) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.error(e);
+                    return;
+                }
+            }
+        } else {
+            Project {
+                active: self.project.active.clone(),
+                files: self
+                    .project
                     .files
                     .get_key_value(&self.project.active)
                     .map(|(p, t)| Files::from([(p.clone(), t.clone())]))
-                    .unwrap_or_default()
-            },
-            dirs: if zip {
-                self.project.dirs.clone()
-            } else {
-                Default::default()
-            },
-            ..Default::default()
+                    .unwrap_or_default(),
+                ..Default::default()
+            }
         };
         let pick = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn_in(w, async move |this, cx| {
@@ -768,6 +766,7 @@ impl Ide {
             Action::Save | Action::SaveAll => {
                 if matches!(a, Action::SaveAll)
                     && let Some(r) = &self.rtl
+                    && !r.read(cx).is_shared_guest()
                 {
                     r.update(cx, |r, c| r.save_all(w, c))?;
                 }

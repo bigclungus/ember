@@ -447,6 +447,7 @@ impl Latch {
                                 }
                                 let fetch = visible
                                     && !s.zoomed
+                                    && !s.share_open
                                     && lab.show_preview
                                     && lab.preview_task.is_none()
                                     && ((state.preview && !was_live)

@@ -1,4 +1,5 @@
 mod board;
+pub mod check;
 mod controls;
 mod device;
 mod editor;
@@ -12,6 +13,9 @@ mod palette;
 mod project;
 mod reports;
 pub mod rom;
+#[path = "../../src/selection.rs"]
+mod selection;
+mod shared;
 mod sim;
 mod testing;
 mod ui;
@@ -20,7 +24,8 @@ mod waves;
 pub use controls::{Op, Popup, commands};
 pub use fpga::{Action as HardwareAction, HardwareProgress};
 pub use lab::Account;
-pub use project::allowed as supports;
+pub use project::{allowed as supports, bench_template, template};
+pub use shared::{NewSource, SaveWorkspace, SharedHistory, ShowDock};
 mod embedded;
 use editor::{Editor, EditorEvent};
 pub use embedded::Tab;
@@ -41,9 +46,13 @@ use std::{
 };
 use waves::{WaveEvent, Waves};
 
+const LOCAL_TOOLS: &str = "Open the design in a trusted local folder to run RTL tools.";
+const AUTO_DISABLED: &str = "Automatic builds and tests are disabled for shared RTL. Run trusted code manually from a local folder.";
+
 struct Document {
     path: PathBuf,
     saved: String,
+    new_file: bool,
     dirty: bool,
     editor: Entity<Editor>,
     modules: Vec<String>,
@@ -68,6 +77,9 @@ enum DockTab {
 pub struct Latch {
     viewport: Option<Bounds<Pixels>>,
     suspended: bool,
+    memory_only: bool,
+    sharing: bool,
+    share_open: bool,
     docs: Vec<Document>,
     active: usize,
     tabs: Vec<usize>,
@@ -132,8 +144,31 @@ impl Latch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::initialize(path, account, false, window, cx)
+    }
+
+    /// Shared guests and named workspaces have no local project root.
+    pub fn new_shared(
+        account: Entity<Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::initialize(None, account, true, window, cx)
+    }
+
+    fn initialize(
+        path: Option<PathBuf>,
+        account: Entity<Account>,
+        memory_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let waves = cx.new(|_| Waves::new());
-        let session = Session::read();
+        let session = if memory_only {
+            Session::default()
+        } else {
+            Session::read()
+        };
         let query =
             cx.new(|cx| InputState::new(window, cx).validate(|s, _| !s.contains(['\n', '\r'])));
         let search = cx.new(|cx| {
@@ -153,6 +188,9 @@ impl Latch {
             pristine: false,
             viewport: None,
             suspended: false,
+            memory_only,
+            sharing: false,
+            share_open: false,
             right: true,
             dock: true,
             inspect: false,
@@ -199,7 +237,7 @@ impl Latch {
             revision: 0,
             log: String::new(),
             failed: false,
-            tool: sim::available(),
+            tool: if memory_only { None } else { sim::available() },
             diagnostics: vec![],
             imported: false,
             last_error: None,
@@ -234,9 +272,10 @@ impl Latch {
         .detach();
         cx.subscribe(&this.search, |_, _, _: &InputEvent, c| c.notify())
             .detach();
-        if let Err(e) = path
-            .map_or_else(project::example, Ok)
-            .and_then(|p| this.open(p, Some(&session), window, cx))
+        if !memory_only
+            && let Err(e) = path
+                .map_or_else(project::example, Ok)
+                .and_then(|p| this.open(p, Some(&session), window, cx))
         {
             this.error(format!("{e:#}"), cx);
         }
@@ -247,7 +286,7 @@ impl Latch {
         self.failed = true;
         self.log = error;
         self.tab = DockTab::Console;
-        self.dock = true;
+        self.show_dock(cx);
         self.zoomed = false;
         self.pause();
         cx.notify()

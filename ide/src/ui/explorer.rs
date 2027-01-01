@@ -680,7 +680,9 @@ impl Ide {
                     && let Some(view) = &self.rtl
                 {
                     let r = view.read(cx);
-                    let same = (self.project.root.as_deref() != Some(r.root())) == external;
+                    let same = (!r.is_shared_guest()
+                        && self.project.root.as_deref() != Some(r.root()))
+                        == external;
                     (
                         same && self.rtl_active && r.tabs().any(|t| t.active && t.path == *p),
                         same && r.dirty_path(&r.root().join(p)),
@@ -748,7 +750,11 @@ impl Ide {
                 .rtl
                 .as_ref()
                 .map(|r| r.read(cx))
-                .filter(|r| self.rtl_active && self.project.root.as_deref() != Some(r.root()))
+                .filter(|r| {
+                    self.rtl_active
+                        && !r.is_shared_guest()
+                        && self.project.root.as_deref() != Some(r.root())
+                })
                 .map(|r| r.documents().map(|tab| tab.path).collect())
                 .unwrap_or_default();
             self.file_tree.set_rtl(&self.project.rtl_files, external);

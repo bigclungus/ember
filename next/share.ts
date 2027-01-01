@@ -1,7 +1,7 @@
 // Same Yjs wire format as the native Yrs client (ide/src/share.rs).
 import * as Y from 'yjs';
 import { Network, packet, random } from '../web/peer-net.js';
-import { fork, validated, type Workspace } from './storage.js';
+import { firstSource, fork, maxBytes, maxFiles, validated, type Workspace } from './storage.js';
 
 type Cursor = { path: string; start: number; end: number };
 type Peer = Cursor & { name: string; color: string };
@@ -110,14 +110,14 @@ export class SharedDocument {
     this.changed = false;
     const files: Record<string,string> = Object.create(null);
     const byId = new Map<string,string>();
-    if (this.paths.size > 512 || this.empty.size > 5000) throw Error('Shared workspace too large.');
+    if (this.paths.size > maxFiles || this.empty.size > 5000) throw Error('Shared workspace too large.');
     let size = 0;
     for (const [key,id] of this.paths) {
       if (!key.startsWith('/') || key === '/'+board || typeof id !== 'string' ||
           !/^[a-f0-9]{24}$/.test(id) || byId.has(id)) throw Error('Invalid shared file.');
       const path = key.slice(1);
       const text = this.doc.getText(id);
-      if ((size += text.length) > 8_000_000) throw Error('Shared workspace too large.');
+      if ((size += text.length) > maxBytes) throw Error('Shared workspace too large.');
       files[path] = text.toString();
       byId.set(id,path);
     }
@@ -128,7 +128,7 @@ export class SharedDocument {
     const moved = (path: string) => byId.get(before.get('/'+path) ?? '') ?? path;
     const previous = this.state;
     return this.state = validated({files,entry,dirs:[...this.empty.keys()],
-      active: previous ? moved(previous.active) : entry,
+      active: previous ? moved(previous.active) : entry || firstSource(Object.keys(files).sort()),
       tabs: previous?.tabs.map(moved) ?? [],
       breaks: previous?.breaks?.map(([path,line]) => [moved(path),line])});
   }

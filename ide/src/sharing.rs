@@ -70,12 +70,7 @@ impl Ide {
                     },
                     cx,
                     |s, _, cx| {
-                        if let Some(session) = s.session.take() {
-                            s.folders.cancel_scan();
-                            session.stop();
-                        }
-                        s.peers.clear();
-                        s.marks(cx);
+                        s.stop_sharing(cx);
                         s.share_status = if s.project.guest {
                             "Left the session"
                         } else {
@@ -94,15 +89,9 @@ impl Ide {
                     "broadcast",
                     "Start sharing",
                     cx,
-                    |s, _, cx| {
-                        match share::Session::host(&s.name, &s.project.files, &s.project.entry) {
-                            Ok(session) => {
-                                s.folders.cancel_scan();
-                                s.session = Some(session);
-                                s.share_status = "Connecting…".into();
-                                s.peers.clear();
-                            }
-                            Err(error) => s.error(error),
+                    |s, w, cx| {
+                        if let Err(e) = s.start_sharing(w, cx) {
+                            s.error(e);
                         }
                         cx.notify();
                     },
@@ -116,7 +105,9 @@ impl Ide {
                 |s, w, cx| s.ask(Prompt::Join, "", w, cx),
             ));
         }
-        if self.project.guest && (!self.project.files.is_empty() || !self.project.dirs.is_empty()) {
+        if self.project.guest
+            && (self.project.workspace_paths().next().is_some() || !self.project.dirs.is_empty())
+        {
             controls = controls.child(command(
                 "share-fork",
                 "repo-forked",
@@ -128,6 +119,14 @@ impl Ide {
 
         let notice = if self.project.guest {
             "Shared files stay in memory. Fork to keep a copy. Review shared TypeScript before running it."
+        } else if self.rtl_active
+            && self.project.root.is_none()
+            && self
+                .rtl
+                .as_ref()
+                .is_some_and(|r| !r.read(cx).is_shared_guest())
+        {
+            "Start sharing copies the displayed RTL design into this workspace. Anyone with the link can edit the workspace, including that copy."
         } else if self.project.root.is_some() {
             "Anyone with the link can edit every file, including unsaved changes. Automatic disk updates pause while sharing. Use Refresh Folder to include external changes and Save to write to disk."
         } else {
@@ -216,7 +215,7 @@ impl Ide {
                         .text_color(rgb(TEXT))
                         .child(peer.name.clone()),
                 );
-            if self.project.files.contains_key(&path) {
+            if self.project.workspace_paths().any(|p| p == &path) {
                 item = item
                     .cursor_pointer()
                     .hover(|r| r.bg(rgb(ACTIVE)))
@@ -231,16 +230,7 @@ impl Ide {
                     )
                     .child(glyph("arrow-right", 14., MUTED))
                     .on_click(cx.listener(move |s, _, w, cx| {
-                        if !s.project.files.contains_key(&path) {
-                            return;
-                        }
-                        s.open(&path, None, w, cx);
-                        if let Some(ed) = s.current() {
-                            ed.update(cx, |ed, cx| {
-                                let byte = ed.text().offset_utf16_to_offset(offset);
-                                ed.set_cursor_position(ed.text().offset_to_position(byte), w, cx);
-                            });
-                        }
+                        s.follow_peer(&path, offset, w, cx);
                     }));
             }
             body = body.child(item);
@@ -260,22 +250,156 @@ impl Ide {
             )
     }
 
-    pub(crate) fn poll_share(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        session.set_name(&self.name);
-        let path = &self.project.active;
-        if let Some(editor) = self
-            .editors
-            .get(path)
-            .filter(|_| self.project.files.contains_key(path))
+    fn start_sharing(&mut self, w: &mut Window, cx: &mut Cx) -> Result<()> {
+        // If RTL is showing a separate example there may be two different
+        // projects on screen. Don't publish arbitrary external folders.
+        let mut snapshot = self.workspace_snapshot(cx)?;
+        let mut active = None;
+        if let Some(view) = self.rtl.as_ref().map(|r| r.read(cx))
+            && !view.is_shared_guest()
+            && self.project.root.as_deref() != Some(view.root())
         {
-            let ed = editor.read(cx);
-            session.presence(path, ed.text().offset_to_offset_utf16(ed.cursor()));
-        } else {
-            session.presence("", 0);
+            self.switchable_rtl(cx)?;
+            if self.rtl_active {
+                ensure!(
+                    self.project.root.is_none() && snapshot.rtl_buffers.is_empty(),
+                    "Open this design as the workspace folder to share it"
+                );
+                active = view.active_cursor(cx);
+                snapshot.set_rtl_buffers(view.search_sources(cx));
+                snapshot.checked_dirs(None, None)?;
+            }
+            self.leave_rtl(w, cx);
+            self.rtl = None;
         }
+        let files = snapshot
+            .workspace_files()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        share::validate(&files)?;
+        if self.project.root.is_some() {
+            let view = self.ensure_rtl(w, cx)?;
+            ensure!(
+                Some(view.read(cx).root()) == self.project.root.as_deref(),
+                "Cannot open the workspace RTL files"
+            );
+            view.update(cx, |r, c| {
+                r.disable_auto();
+                r.add_workspace_sources(&snapshot.rtl_files, w, c)
+            })?;
+            ensure!(
+                view.read(cx).search_sources(cx) == snapshot.rtl_buffers,
+                "RTL sources changed. Refresh the folder and try sharing again."
+            );
+        }
+        let session = share::Session::host(&self.name, &files, &self.project.entry)
+            .map_err(anyhow::Error::msg)?;
+        self.folders.cancel_scan();
+        self.project.set_rtl_buffers(snapshot.rtl_buffers);
+        self.session = Some(session);
+        self.share_status = "Connecting…".into();
+        self.peers.clear();
+        if let Some(view) = &self.rtl {
+            view.update(cx, |r, c| r.set_sharing(true, c));
+            self.rtl_revision = view.read(cx).shared_revision();
+        }
+        if let Some((path, offset)) = active {
+            self.follow_peer(&path, offset, w, cx);
+            self.project.autosave()?;
+        }
+        Ok(())
+    }
+
+    fn stop_sharing(&mut self, cx: &mut Cx) {
+        if let Some(session) = self.session.take() {
+            self.folders.cancel_scan();
+            session.stop();
+        }
+        if let Some(view) = &self.rtl {
+            view.update(cx, |r, c| r.set_sharing(false, c));
+        }
+        if self.project.root.is_some() {
+            self.project.rtl_buffers.clear();
+        }
+        self.peers.clear();
+        self.marks(cx);
+        self.update_rtl_peers(cx);
+    }
+
+    pub(crate) fn update_rtl_peers(&self, cx: &mut Cx) {
+        if let Some(r) = &self.rtl {
+            let peers = self
+                .peers
+                .iter()
+                .filter(|p| self.project.rtl_files.contains(&p.path))
+                .map(|p| (p.path.clone(), p.name.clone(), p.offset))
+                .collect::<Vec<_>>();
+            r.update(cx, |r, c| r.set_peer_cursors(&peers, c));
+        }
+    }
+
+    fn follow_peer(&mut self, path: &str, offset: usize, w: &mut Window, cx: &mut Cx) {
+        if !self.project.workspace_paths().any(|p| p == path) {
+            return;
+        }
+        self.open(path, None, w, cx);
+        if self.rtl_active {
+            if let Some(r) = &self.rtl
+                && r.read(cx).active_cursor(cx).is_some_and(|(p, _)| p == path)
+            {
+                r.update(cx, |r, c| r.jump_to_cursor(offset, w, c));
+            }
+        } else if let Some(ed) = self.current() {
+            ed.update(cx, |ed, cx| {
+                let byte = ed.text().offset_utf16_to_offset(offset);
+                ed.set_cursor_position(ed.text().offset_to_position(byte), w, cx);
+            });
+        }
+    }
+
+    fn workspace_cursor(&self, cx: &App) -> Option<(String, usize)> {
+        if self.rtl_active {
+            return self
+                .rtl
+                .as_ref()?
+                .read(cx)
+                .active_cursor(cx)
+                .filter(|(path, _)| self.project.rtl_files.contains(path));
+        }
+        let path = &self.project.active;
+        if !self.project.files.contains_key(path) {
+            return None;
+        }
+        let ed = self.editors.get(path)?.read(cx);
+        Some((path.clone(), ed.text().offset_to_offset_utf16(ed.cursor())))
+    }
+
+    pub(crate) fn sync_shared(&mut self, cx: &mut Cx) {
+        if self.session.is_none() {
+            return;
+        }
+        let (path, offset) = self.workspace_cursor(cx).unwrap_or_default();
+        let files = self
+            .project
+            .workspace_files()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let session = self.session.as_mut().unwrap();
+        session.presence(&path, offset);
+        if let Err(e) = session.sync(&files, &self.project.entry) {
+            self.error(e);
+        }
+    }
+
+    pub(crate) fn poll_share(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.session.is_none() {
+            return;
+        }
+        self.capture_rtl(cx);
+        let (path, offset) = self.workspace_cursor(cx).unwrap_or_default();
+        let session = self.session.as_mut().unwrap();
+        session.set_name(&self.name);
+        session.presence(&path, offset);
         for _ in 0..12 {
             let Some(event) = self.session.as_mut().and_then(share::Session::poll) else {
                 break;
@@ -284,15 +408,13 @@ impl Ide {
                 share::Event::Status(status) => self.share_status = status,
                 share::Event::Peers(peers) => {
                     self.peers = peers;
+                    self.update_rtl_peers(cx);
                     self.marks(cx);
                 }
                 share::Event::Ended(reason) => {
-                    self.folders.cancel_scan();
-                    self.session = None;
-                    self.peers.clear();
+                    self.stop_sharing(cx);
                     self.share_status = reason;
                     self.panel = Panel::Share;
-                    self.marks(cx);
                 }
                 share::Event::Project(files, entry) => {
                     self.merge_shared(files, entry, "Shared edit", w, cx)
@@ -303,17 +425,28 @@ impl Ide {
     }
 
     pub(crate) fn shared_history(&mut self, redo: bool, w: &mut Window, cx: &mut Cx) -> bool {
-        if !self
-            .current()
-            .is_some_and(|ed| ed.focus_handle(cx).is_focused(w))
-            || self.project.active == "board.toml"
-        {
+        if self.session.is_none() {
             return false;
         }
-        let Some(session) = &mut self.session else {
+        let focused = if self.rtl_active {
+            self.rtl
+                .as_ref()
+                .is_some_and(|v| v.read(cx).editor_focused(w, cx))
+        } else {
+            self.current()
+                .is_some_and(|ed| ed.focus_handle(cx).is_focused(w))
+        };
+        if !focused {
+            return false;
+        }
+        self.capture_rtl(cx);
+        let Some((path, _)) = self.workspace_cursor(cx) else {
             return false;
         };
-        match session.history(&self.project.active, redo) {
+        if path == "board.toml" {
+            return false;
+        }
+        match self.session.as_mut().unwrap().history(&path, redo) {
             Ok(Some((files, entry))) => {
                 self.merge_shared(files, entry, if redo { "Redo" } else { "Undo" }, w, cx)
             }
@@ -337,6 +470,33 @@ impl Ide {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        let (files, rtl) = Project::split_files(files);
+        if rtl != self.project.rtl_buffers {
+            let initial = self.project.guest && self.project.workspace_paths().next().is_none();
+            let result = self.ensure_rtl(w, cx).and_then(|view| {
+                view.update(cx, |r, c| r.apply_shared_sources(&rtl, w, c))?;
+                self.rtl_revision = view.read(cx).shared_revision();
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.stop_sharing(cx);
+                self.error(e);
+                return;
+            }
+            self.cancel_firmware(cx);
+            self.project.set_rtl_buffers(rtl);
+            self.update_rtl_peers(cx);
+            if initial
+                && files.is_empty()
+                && let Some(path) = self.project.first_rtl_source().cloned()
+            {
+                self.open(&path, None, w, cx);
+            }
+            if self.project.root.is_none() && !self.project.guest {
+                self.persist = Some(Instant::now() + Duration::from_millis(600));
+            }
+            cx.notify();
+        }
         if self.project.files == files && self.project.entry == entry {
             return;
         }
@@ -378,7 +538,7 @@ impl Ide {
         self.project.entry = entry;
         self.project.normalize();
         self.record_history(reason);
-        if self.project.active != active {
+        if self.project.active != active && !self.rtl_active {
             self.open(&self.project.active.clone(), None, w, cx);
         }
         if !self.project.guest && self.project.root.is_none() {
@@ -388,4 +548,159 @@ impl Ide {
             self.status = "Shared edits received".into();
         }
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn guest_follows_rtl_and_keeps_mixed_edits_across_mode_switches(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        Ide::with_project(
+            Project {
+                guest: true,
+                ..Default::default()
+            },
+            "Ready".into(),
+            w,
+            c,
+        )
+    });
+    let path = "rtl/core.sv";
+    let draft = "// 😀\nmodule core; endmodule";
+    let files = Files::from([
+        (path.into(), draft.into()),
+        ("main.mbr".into(), "fn main() {}".into()),
+        ("rtl/rom.mem".into(), "00".into()),
+    ]);
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            s.merge_shared(files.clone(), "main.mbr".into(), "Shared edit", w, c);
+            assert!(!s.rtl_active);
+            assert_eq!(s.workspace_sources(c), files);
+            s.follow_peer(path, 5, w, c);
+            assert!(s.rtl_active);
+            assert_eq!(s.workspace_cursor(c), Some((path.to_owned(), 5)));
+            assert_eq!(s.project.entry, "main.mbr");
+        })
+    });
+    cx.simulate_input(" local");
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            let mut changed = s.workspace_sources(c);
+            assert!(changed[path].starts_with("// 😀 local"));
+            assert_eq!(s.project.rtl_buffers[path], changed[path]);
+            changed.insert("main.mbr".into(), "// remote\nfn main() {}".into());
+            s.merge_shared(changed.clone(), "main.mbr".into(), "Shared edit", w, c);
+            assert!(s.rtl_active);
+            assert_eq!(s.workspace_sources(c), changed);
+            s.follow_peer("main.mbr", 3, w, c);
+            assert!(!s.rtl_active);
+            assert_eq!(s.workspace_cursor(c), Some(("main.mbr".into(), 3)));
+            s.open_hdl("rtl/unit.v", true, None, w, c).unwrap();
+            assert_eq!(s.workspace_cursor(c).unwrap().0, "rtl/unit.v");
+            assert!(
+                s.workspace_snapshot(c)
+                    .unwrap()
+                    .rtl_buffers
+                    .contains_key("rtl/unit.v")
+            );
+            assert!(s.project.root.is_none());
+        })
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn rtl_only_guest_opens_source_and_avoids_cpu_rebuilds(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        Ide::with_project(
+            Project {
+                guest: true,
+                ..Default::default()
+            },
+            "Ready".into(),
+            w,
+            c,
+        )
+    });
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            let path = "ip/alu.sv";
+            s.changed = false;
+            for text in ["module alu; endmodule", "module alu; /* peer */ endmodule"] {
+                s.merge_shared(
+                    Files::from([(path.into(), text.into()), ("boot.mem".into(), "ff".into())]),
+                    "".into(),
+                    "Shared edit",
+                    w,
+                    c,
+                );
+                assert!(s.rtl_active);
+                assert!(s.project.entry.is_empty());
+                assert_eq!(s.workspace_cursor(c).unwrap().0, path);
+                assert_eq!(s.workspace_sources(c)[path], text);
+                assert!(!s.changed && s.pending.is_none());
+            }
+            assert!(s.switchable(c).is_err());
+        })
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn one_session_tracks_software_and_rtl_and_routes_undo(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let path = "top.sv";
+    let initial = "module top; endmodule";
+    std::fs::write(folder.path().join(path), initial).unwrap();
+    std::fs::write(folder.path().join("main.mbr"), "fn main() {}").unwrap();
+    let (ide, cx) = cx.add_window_view(|w, c| {
+        Ide::with_project(Project::open(folder.path()).unwrap(), "Ready".into(), w, c)
+    });
+    cx.update(|w, c| {
+        ide.update(c, |s, c| {
+            s.open(path, None, w, c);
+            let sources = s.workspace_sources(c);
+            s.project
+                .set_rtl_buffers(Project::split_files(sources.clone()).1);
+            s.session = Some(share::Session::offline(&sources, "main.mbr"));
+            s.rtl
+                .as_ref()
+                .unwrap()
+                .update(c, |r, c| r.set_sharing(true, c));
+        })
+    });
+    cx.simulate_input("// local\n");
+    cx.run_until_parked();
+    cx.read(|c| {
+        let s = ide.read(c);
+        let (files, entry) = s.session.as_ref().unwrap().test_snapshot();
+        assert_eq!(entry, "main.mbr");
+        assert!(files[path].contains("local"));
+        assert_eq!(files, s.workspace_sources(c));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    cx.read(|c| {
+        let s = ide.read(c);
+        assert_eq!(s.workspace_sources(c)[path], initial);
+        assert_eq!(s.session.as_ref().unwrap().test_snapshot().0[path], initial);
+    });
+    cx.simulate_keystrokes("ctrl-shift-z ctrl-tab");
+    cx.simulate_input("// software\n");
+    cx.run_until_parked();
+    cx.read(|c| {
+        let s = ide.read(c);
+        let (files, entry) = s.session.as_ref().unwrap().test_snapshot();
+        assert_eq!(files, s.workspace_sources(c));
+        assert_eq!(entry, "main.mbr");
+        assert!(files[path].contains("local") && files["main.mbr"].contains("software"));
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join(path)).unwrap(),
+            initial
+        );
+    });
 }

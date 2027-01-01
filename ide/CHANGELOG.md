@@ -1,5 +1,11 @@
 # Ember IDE changelog
 
+## 0.1.35
+
+- Open **Share** in Software or RTL to edit the same workspace with desktop and browser peers. Follow a collaborator into an HDL tab, see their cursor and undo your own edits.
+- Keep Verilog, SystemVerilog, headers and memory images together with Ember, assembly and configuration files in searches, chat, forks and ZIP archives.
+- In a desktop project folder, ask **Agent** to lint a design, simulate a module or run a SystemVerilog testbench with Verilator. Review and allow each local check before it runs.
+
 ## 0.1.34
 
 - Browse Software, RTL and Project files together in Explorer. Selecting a file switches editors, with one shared tab strip. Expand **RTL Design** in Explorer to navigate hierarchy, modules and breakpoints.

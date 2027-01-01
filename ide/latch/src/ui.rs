@@ -537,11 +537,13 @@ impl Latch {
                         .text_color(t.ink)
                         .child("New Verilog file…"),
                 )
-                .child(
-                    btn("project-open", Op::Modal(Popup::Project), c)
-                        .text_color(t.accent)
-                        .child("Open design or example…"),
-                )
+                .when(!self.memory_only && !self.sharing, |area| {
+                    area.child(
+                        btn("project-open", Op::Modal(Popup::Project), c)
+                            .text_color(t.accent)
+                            .child("Open design or example…"),
+                    )
+                })
         }
     }
 
@@ -1313,7 +1315,7 @@ impl Render for Latch {
                 .inset_0(),
             )
             .child(work);
-        if !self.zoomed {
+        if !self.zoomed && !self.share_open {
             shell = shell.child(self.dock(h, width, c))
         }
         if let Some(kind) = self.modal.as_ref() {

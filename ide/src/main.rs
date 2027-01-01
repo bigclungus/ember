@@ -26,6 +26,7 @@ mod sharing;
 mod ui;
 mod update;
 mod updates;
+mod workspace;
 
 use anyhow::{Result, anyhow, ensure};
 use commands::{Action, Prompt};
@@ -104,8 +105,9 @@ struct Ide {
     account: Entity<ember_latch::Account>,
     rtl: Option<Entity<ember_latch::Latch>>,
     rtl_root: std::path::PathBuf,
-    rtl_search: std::collections::BTreeMap<String, String>,
+    search_files: std::collections::BTreeMap<String, String>,
     rtl_active: bool,
+    rtl_revision: u64,
     rtl_message: Option<String>,
     rtl_tab: Option<(usize, String)>,
     flash: Option<firmware::Flash>,
@@ -262,8 +264,9 @@ impl Ide {
             tab_scroll: gpui::ScrollHandle::new(),
             rtl: None,
             rtl_root: Default::default(),
-            rtl_search: Default::default(),
+            search_files: Default::default(),
             rtl_active: false,
+            rtl_revision: 0,
             rtl_message: None,
             rtl_tab: None,
             flash: None,
@@ -579,11 +582,7 @@ impl Ide {
             self.marks(cx);
         }
         self.persist = Some(Instant::now() + Duration::from_millis(600));
-        if let Some(session) = &mut self.session {
-            if let Err(e) = session.sync(&self.project.files, &self.project.entry) {
-                self.error(e);
-            }
-        }
+        self.sync_shared(cx);
         if !self.debugging() && !self.busy() {
             self.status = "Edited".into();
         }

@@ -135,8 +135,8 @@ pub fn handlers(view: Div, modal: bool, cx: &mut Cx) -> Div {
         s.select_choice(s.choice.saturating_sub(1));cx.stop_propagation();cx.notify();
     }))
     .capture_action(cx.listener(|s,_:&edit::Escape,w,cx|if s.prompt.is_some(){s.dismiss(w,cx);cx.stop_propagation();}))
-    .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if !s.rtl_active && s.shared_history(false,w,cx){cx.stop_propagation();}))
-    .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if !s.rtl_active && s.shared_history(true,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Undo,w,cx|if s.shared_history(false,w,cx){cx.stop_propagation();}))
+    .capture_action(cx.listener(|s,_:&edit::Redo,w,cx|if s.shared_history(true,w,cx){cx.stop_propagation();}))
     .capture_action(cx.listener(|s,_:&edit::GoToDefinition,w,cx|{s.act(Action::Definition,w,cx);cx.stop_propagation();}))
 }
 

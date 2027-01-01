@@ -1,5 +1,29 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn chat_tools_receive_only_toolchain_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new("/usr/bin/env");
+    cmd.env("PATH", "/usr/bin:/bin")
+        .env("PRIVATE_TEST_MARKER", "marker");
+    let output = invoke(
+        &mut cmd,
+        dir.path(),
+        5,
+        "env",
+        Some(&AtomicBool::new(false)),
+    )
+    .unwrap();
+    assert!(!output.contains("PRIVATE_TEST_MARKER"));
+    assert!(output.lines().any(|line| line == "PATH=/usr/bin:/bin"));
+    assert!(
+        output
+            .lines()
+            .any(|line| line == format!("HOME={}", dir.path().display()))
+    );
+}
+
 #[test]
 fn discover_only_native_executables() {
     let dir = tempfile::tempdir().unwrap();
@@ -428,7 +452,7 @@ fn missing_build_inputs_name_the_path_and_stage() {
     let error = paths(&[file]).unwrap_err();
     assert!(error.contains("missing.sv"), "{error}");
     let mut cmd = Command::new(dir.path().join("missing-verilator"));
-    let error = invoke(&mut cmd, dir.path(), 1, "Verilator").unwrap_err();
+    let error = invoke(&mut cmd, dir.path(), 1, "Verilator", None).unwrap_err();
     assert!(
         error.contains("Verilator") && error.contains("missing-verilator"),
         "{error}"

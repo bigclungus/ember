@@ -303,6 +303,14 @@ pub(super) struct Relay {
 }
 
 impl Relay {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub fn offline() -> Self {
+        Self {
+            room: Arc::new(Room::new(true, &[0; 32])),
+            tx: mpsc::sync_channel(1).0,
+            rx: mpsc::sync_channel(1).1,
+        }
+    }
     pub fn connect(owner: bool, secret: &[u8; 32]) -> Self {
         let room = Arc::new(Room::new(owner, secret));
         let (in_tx, rx) = mpsc::sync_channel(4);

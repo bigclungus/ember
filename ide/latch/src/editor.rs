@@ -31,6 +31,7 @@ pub use symbols::Symbols;
 pub enum EditorEvent {
     Definition(usize, usize, usize),
     Changed,
+    History(bool),
     ToggleBreakpoint(usize),
     CursorMoved,
 }
@@ -483,6 +484,7 @@ impl DisplayLine {
 
 pub struct Editor {
     buf: Buffer,
+    peers: Vec<(String, usize)>,
     project: Project,
     focus: FocusHandle,
     query: Entity<InputState>,
@@ -566,6 +568,7 @@ impl Editor {
         .detach();
         Self {
             buf: Buffer::new(text),
+            peers: vec![],
             project: Vec::new(),
             focus,
             completion: None,
@@ -638,6 +641,65 @@ impl Editor {
     }
     pub fn text(&self, _: &App) -> String {
         self.buf.text.clone()
+    }
+    pub(super) fn source(&self) -> &str {
+        &self.buf.text
+    }
+    pub(super) fn cursor_utf16(&self) -> usize {
+        self.buf.text[..self.buf.caret.head].encode_utf16().count()
+    }
+    pub(super) fn goto_utf16(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_pos(from_utf16(&self.buf.text, offset), false, cx);
+        self.focus(window, cx);
+    }
+    pub(super) fn set_peers(&mut self, mut marks: Vec<(String, usize)>, cx: &mut Context<Self>) {
+        for (name, pos) in &mut marks {
+            *name = name
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(32)
+                .collect();
+            *pos = from_utf16(&self.buf.text, *pos);
+        }
+        if self.peers != marks {
+            self.peers = marks;
+            cx.notify();
+        }
+    }
+
+    // Apply the changed span to the existing parser and preserve both ends
+    // of a selection, including reverse selections. The host owns shared undo.
+    // A peer edit must never enqueue a fresh local edit or reveal the caret.
+    pub(super) fn apply_remote(&mut self, next: &str, cx: &mut Context<Self>) {
+        let old = &self.buf.text;
+        let (start, end, suffix) = crate::selection::changed_span(old, next);
+        let caret = self.buf.caret;
+        let mapped = crate::selection::map_selection(old, next, caret.anchor..caret.head);
+        self.buf.splice(
+            start..end,
+            &next[start..next.len() - suffix],
+            Caret {
+                anchor: mapped.start,
+                head: mapped.end,
+            },
+        );
+        // Absolute offsets in the private undo stack refer to the pre-merge
+        // document. Yrs tracks and undoes the local user's changes instead.
+        self.buf.undo.clear();
+        self.buf.redo.clear();
+        self.marked = None;
+        self.completion = None;
+        self.preferred_col = None;
+        self.hover = None;
+        self.clear_tip();
+        self.visible.clear();
+        self.search(cx);
+        cx.notify();
     }
     pub fn position(&self, _: &App) -> (usize, usize) {
         let offset = self.buf.caret.head;
@@ -782,6 +844,9 @@ impl Editor {
         self.changed(cx);
     }
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::History(redo));
+    }
+    pub(super) fn local_history(&mut self, redo: bool, cx: &mut Context<Self>) {
         if self.buf.history(redo) {
             self.changed(cx);
         }
@@ -1471,6 +1536,7 @@ impl Editor {
                 let note = problem
                     .map(|(_, t)| (t, p.red))
                     .or_else(|| self.hint.as_ref().filter(|_| debug).map(|s| (s, p.amber)));
+                let mut tag_x = origin.x + line.width + px(13.);
                 if let Some((t, color)) = note {
                     let hint = label(
                         t.lines().next().unwrap_or("").to_owned(),
@@ -1478,8 +1544,9 @@ impl Editor {
                         11.,
                         window,
                     );
-                    let pt = point(origin.x + line.width + px(13.), y + px(2.));
+                    let pt = point(tag_x, y + px(2.));
                     let rect = Bounds::new(pt, size(hint.width + px(10.), lh - px(4.)));
+                    tag_x = rect.right() + px(8.);
                     window.paint_quad(fill(rect, color.opacity(0.1)).corner_radii(px(4.)));
                     let _ = hint.paint(
                         point(pt.x + px(5.), y),
@@ -1489,6 +1556,22 @@ impl Editor {
                         window,
                         cx,
                     );
+                }
+                // Keep names out of the source text and diagnostic hints.
+                for (name, at) in &self.peers {
+                    if !(r.start..=r.end).contains(at) || !self.buf.text.is_char_boundary(*at) {
+                        continue;
+                    }
+                    let colors = [p.violet, p.bus, p.amber, p.accent, p.green];
+                    let id = name.bytes().map(usize::from).sum::<usize>();
+                    let color = colors[id % colors.len()];
+                    let top = point(x(*at), y + px(1.));
+                    window.paint_quad(fill(Bounds::new(top, size(px(2.), lh - px(2.))), color));
+                    window.paint_quad(fill(Bounds::new(top, size(px(5.), px(3.))), color));
+                    let tag = label(name.clone(), color, 11., window);
+                    let pt = point(tag_x, y);
+                    tag_x += tag.width + px(8.);
+                    let _ = tag.paint(pt, lh, gpui::TextAlign::Left, None, window, cx);
                 }
             });
         }
