@@ -8,6 +8,7 @@ pub enum Prompt {
     Files,
     Workspace,
     Open,
+    RtlFiles,
     Search,
     Symbols,
     Entry,
@@ -40,6 +41,7 @@ impl Prompt {
             Self::Files => "File and workspace actions",
             Self::Workspace => "Browser workspace",
             Self::Open => "Quick open",
+            Self::RtlFiles => "RTL files",
             Self::Search => "Search workspace",
             Self::Symbols => "Go to symbol",
             Self::Entry => "Choose build entry",
@@ -57,6 +59,9 @@ impl Prompt {
 pub enum Action {
     Ask(Prompt),
     Open(String),
+    Rtl,
+    Software,
+    NewRtl,
     Jump(Location),
     Entry(String),
     Theme(String),
@@ -101,7 +106,9 @@ impl Action {
     pub fn icon(&self) -> &'static str {
         use Action::*;
         match self {
-            Ask(Prompt::New) => "new-file",
+            Ask(Prompt::New) | NewRtl => "new-file",
+            Rtl | Ask(Prompt::RtlFiles) => "chip",
+            Software => "file-code",
             Ask(Prompt::NewFolder) => "new-folder",
             Ask(Prompt::Rename) => "edit",
             Ask(Prompt::Search | Prompt::Open | Prompt::Symbols) => "search",
@@ -287,7 +294,7 @@ impl Ide {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
         self.prompt = None;
-        if self.panel_expanded || self.inspector_expanded {
+        if self.panel_expanded || self.inspector_expanded || self.explorer_expanded {
             self.focus.focus(w, cx);
         } else if let Some(ed) = self.current() {
             ed.focus_handle(cx).focus(w, cx)
@@ -309,6 +316,8 @@ impl Ide {
             Some(Prompt::Commands | Prompt::Files | Prompt::Workspace) => {
                 for (name, a) in [
                     ("New file", Ask(Prompt::New)),
+                    ("Open RTL files", Ask(Prompt::RtlFiles)),
+                    ("New RTL file", NewRtl),
                     ("New folder", Ask(Prompt::NewFolder)),
                     ("Import folder snapshot", Folder),
                     ("Open workspace ZIP", Import),
@@ -390,6 +399,16 @@ impl Ide {
                     .filter(|p| (ember(p) || asm(p)) && !members.contains(p))
                 {
                     add(p.clone(), Entry(p.clone()))
+                }
+            }
+            Some(Prompt::RtlFiles) => {
+                add("New RTL file…".into(), NewRtl);
+                for path in self.project.files.keys().filter(|p| project::valid_rtl(p)) {
+                    add(path.clone(), Open(path.clone()));
+                }
+                if !self.guest && host("sharing", "") != "yes" {
+                    add("Import folder snapshot".into(), Folder);
+                    add("Open workspace ZIP".into(), Import);
                 }
             }
             Some(Prompt::Open) => {
@@ -590,6 +609,45 @@ impl Ide {
         self.open(&path, None, w, cx);
     }
 
+    // Mode follows the active document. Neither side needs to own a second
+    // workspace, and switching to a memory image never changes the CPU entry.
+    fn switch_source(&mut self, rtl: bool, w: &mut Window, cx: &mut Cx) {
+        let files = &self.project.files;
+        let path = if rtl {
+            files
+                .get_key_value(&self.last_rtl)
+                .map(|(p, _)| p)
+                .or_else(|| {
+                    files
+                        .keys()
+                        .filter(|p| project::valid_rtl(p))
+                        .min_by_key(|p| match p.rsplit('/').next() {
+                            Some("top.sv" | "top.v") => 0,
+                            _ if p.ends_with(".v") || p.ends_with(".sv") => 1,
+                            _ => 2,
+                        })
+                })
+        } else {
+            files
+                .get_key_value(&self.last_software)
+                .map(|(p, _)| p)
+                .or_else(|| files.get_key_value(&self.project.entry).map(|(p, _)| p))
+                .or_else(|| files.keys().find(|p| !project::valid_rtl(p)))
+        }
+        .cloned();
+        if let Some(path) = path
+            && path != self.project.active
+        {
+            self.open(&path, None, w, cx);
+        } else if rtl {
+            self.ask(Prompt::RtlFiles, "", w, cx);
+        } else if self.project.files.keys().all(|p| project::valid_rtl(p)) {
+            self.ask(Prompt::New, "main.mbr", w, cx);
+        } else {
+            self.ask(Prompt::Open, "", w, cx);
+        }
+    }
+
     pub fn act(&mut self, a: Action, w: &mut Window, cx: &mut Cx) {
         use Action::*;
         self.release_keyboard();
@@ -616,7 +674,26 @@ impl Ide {
         ) {
             self.inspector_expanded = false;
         }
+        if !matches!(a, Explorer | Ask(_) | ToggleActivityBar) {
+            self.explorer_expanded = false;
+        }
         match a {
+            Rtl | Software => self.switch_source(matches!(a, Rtl), w, cx),
+            NewRtl => {
+                let path = (0..)
+                    .map(|n| {
+                        if n == 0 {
+                            "top.sv".to_string()
+                        } else {
+                            format!("module{n}.sv")
+                        }
+                    })
+                    .find(|p| !self.project.files.contains_key(p))
+                    .unwrap();
+                self.ask(Prompt::New, &path, w, cx);
+                self.query
+                    .update(cx, |q, cx| q.set_selected_range(0..path.len() - 3, cx));
+            }
             Ask(p) => self.ask(p, if p == Prompt::Rename { &active } else { "" }, w, cx),
             History => self.show_history(&active, w, cx),
             Open(path) => self.open(&path, None, w, cx),
@@ -710,7 +787,7 @@ impl Ide {
                     },
                 );
             }
-            Explorer => self.explorer = !self.explorer,
+            Explorer => self.toggle_explorer(w, cx),
             Chat if self.chat_open => self.close_chat(w, cx),
             Chat => {
                 self.panel_expanded = false;

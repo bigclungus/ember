@@ -154,8 +154,7 @@ impl Group {
     }
 
     fn for_path(path: &str) -> Self {
-        #[cfg(not(target_family = "wasm"))]
-        if ember_latch::supports(std::path::Path::new(path)) {
+        if project::valid_rtl(path) {
             return Self::Rtl;
         }
         if ember(path) || asm(path) {
@@ -263,8 +262,13 @@ impl FileTree {
             self.collapsed.clone_from(collapsed);
             self.rows.clear();
             if !collapsed.contains("workspace") {
-                if self.rtl.is_empty() || self.workspace.is_empty() {
-                    let paths = self.workspace.iter().chain(&self.rtl);
+                // Native HDL paths come from the RTL editor. Web keeps all
+                // documents together. Classify the same namespace in both.
+                let paths = self.workspace.iter().chain(&self.rtl);
+                let (rtl, other): (Vec<_>, Vec<_>) = paths
+                    .clone()
+                    .partition(|p| Group::for_path(p) == Group::Rtl);
+                if rtl.is_empty() || other.is_empty() {
                     Self::append(
                         &mut self.rows,
                         Group::Flat,
@@ -287,12 +291,11 @@ impl FileTree {
                         .filter(|p| !occupied.contains(p.as_str()))
                         .cloned()
                         .collect::<Vec<_>>();
-                    let (software, config): (Vec<_>, Vec<_>) = self
-                        .workspace
-                        .iter()
+                    let (software, config): (Vec<_>, Vec<_>) = other
+                        .into_iter()
                         .partition(|p| Group::for_path(p) == Group::Software);
                     Self::append(&mut self.rows, Group::Software, software, &[], collapsed);
-                    Self::append(&mut self.rows, Group::Rtl, &self.rtl, &[], collapsed);
+                    Self::append(&mut self.rows, Group::Rtl, rtl, &[], collapsed);
                     Self::append(&mut self.rows, Group::Project, config, &empty, collapsed);
                 }
             }
@@ -836,7 +839,13 @@ impl Ide {
             tree = tree.child(list);
         }
         // Fit all five actions at the minimum Explorer width of 182px.
-        let mut icon = |id, name, help, action| shortcut(id, name, help, action, cx).w(px(21.));
+        #[cfg(target_family = "wasm")]
+        let expanded = self.explorer_expanded;
+        #[cfg(not(target_family = "wasm"))]
+        let expanded = false;
+        let mut icon = |id, name, help, action| {
+            shortcut(id, name, help, action, cx).w(px(if expanded { 34. } else { 21. }))
+        };
         #[cfg(not(target_family = "wasm"))]
         let show_outline = !self.rtl_active;
         #[cfg(target_family = "wasm")]
@@ -896,7 +905,17 @@ impl Ide {
                         "ellipsis",
                         "File and workspace actions",
                         Action::Ask(Prompt::Files),
-                    )),
+                    ))
+                    .when(expanded, |b| {
+                        #[cfg(target_family = "wasm")]
+                        let b = b.child(icon(
+                            "explorer-close",
+                            "close",
+                            "Close Explorer",
+                            Action::Explorer,
+                        ));
+                        b
+                    }),
             )
             .child(tree)
             .child(section_header(
@@ -1008,6 +1027,29 @@ mod tests {
                 TreeRow::Group(..) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn mixed_in_memory_workspace_groups_rtl_sources_and_memory_images() {
+        let mut tree = FileTree::default();
+        let files = ["main.mbr", "rtl/top.sv", "rtl/boot.hex", "board.toml"]
+            .into_iter()
+            .map(|p| (p.to_owned(), String::new()))
+            .collect();
+        tree.update(&files, &BTreeSet::new(), &Files::new(), &BTreeSet::new());
+        assert!(matches!(tree.rows[0], TreeRow::Group(Group::Software, 1)));
+        assert!(matches!(tree.rows[2], TreeRow::Group(Group::Rtl, 2)));
+        assert!(matches!(tree.rows[6], TreeRow::Group(Group::Project, 1)));
+        assert_eq!(
+            visible_paths(&tree),
+            [
+                "main.mbr",
+                "rtl/",
+                "rtl/boot.hex",
+                "rtl/top.sv",
+                "board.toml"
+            ]
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]

@@ -149,6 +149,9 @@ struct Ide {
     source_col: usize,
     activity_bar: bool,
     explorer: bool,
+    explorer_expanded: bool,
+    last_software: String,
+    last_rtl: String,
     explorer_width: f32,
     panel_height: f32,
     panel_expanded: bool,
@@ -239,6 +242,9 @@ impl Ide {
             source_col: 1,
             activity_bar: host("activity-bar", "") != "hidden",
             explorer: true,
+            explorer_expanded: false,
+            last_software: String::new(),
+            last_rtl: String::new(),
             explorer_width: 224.,
             panel_height: 165.,
             panel_expanded: false,
@@ -402,6 +408,8 @@ impl Ide {
         self.chat = chat::Chat::new(w, cx);
         self.chat_open = false;
         self.selection = None;
+        self.last_software.clear();
+        self.last_rtl.clear();
         self.editors.clear();
         self.errors.clear();
         self.output.clear();
@@ -481,6 +489,7 @@ impl Ide {
     }
     fn open(&mut self, path: &str, at: Option<&Location>, w: &mut Window, cx: &mut Cx) {
         self.inspector_expanded = false;
+        self.explorer_expanded = false;
         self.open_tab(path, at, true, w, cx);
     }
     // A peer rename or an agent creating a file must leave focus in the
@@ -547,6 +556,11 @@ impl Ide {
                 && self.job.is_none_or(|job| job == "check")
             {
                 self.pending = Some(Instant::now() + Duration::from_millis(150));
+            }
+            if project::valid_rtl(path) {
+                self.last_rtl = path.to_owned();
+            } else if ember(path) || asm(path) {
+                self.last_software = path.to_owned();
             }
             self.project.active = path.to_owned();
             if !self.project.tabs.contains(&self.project.active) {

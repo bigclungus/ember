@@ -323,6 +323,7 @@ async function mobileToolbar() {
   assert.equal(await activityBar(), 'visible');
   console.log('Expanded mobile panels, switched tabs and returned by button and Escape');
   await mobileBoard(touch);
+  await mobileRtl(touch);
   await send('Page.navigate', {url:'about:blank'});
   await send('Emulation.setTouchEmulationEnabled', {enabled:false});
 }
@@ -430,6 +431,41 @@ policy = "round-robin"`,
   });
   await inPage(() => localStorage.setItem('ember.ide.next.activityBar','visible'));
   console.log('Mobile GPUI Board paged private RAM, hid, resumed, expanded and attached a Counter');
+}
+
+async function mobileRtl(touch) {
+  const key = await inPage(() => {
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const key = 'ember.ide.next.v1.fork.' + id;
+    const files = {
+      'main.mbr': 'fn main() {}',
+      'top.sv': 'module top; endmodule',
+      'boot.hex': '00',
+    };
+    localStorage.setItem(key, JSON.stringify({
+      files, dirs:[], active:'main.mbr', entry:'main.mbr', tabs:['main.mbr'],
+    }));
+    history.replaceState(null, '', '#local=' + id);
+    return key;
+  });
+  await send('Page.reload');
+  await result('check');
+  await wait(1200);
+  const workspace = () => inPage(k => JSON.parse(localStorage.getItem(k)), key);
+  await touch(155,155,100); // RTL should prefer source over the alphabetically first ROM.
+  const rtl = await workspace();
+  assert.equal(rtl.active, 'top.sv');
+  assert.equal(rtl.entry, 'main.mbr');
+  await touch(93,93,100); // Software
+  assert.equal((await workspace()).active, 'main.mbr');
+  await touch(21,21,72); // Files
+  await checkEdges('mobile Explorer');
+  await touch(140,140,208); // boot.hex under RTL
+  assert.equal((await workspace()).active, 'boot.hex');
+  // Selecting a file must dismiss Explorer and expose the selector again.
+  await touch(93,93,100);
+  assert.equal((await workspace()).active, 'main.mbr');
+  console.log('Mobile switched between Software and RTL and opened a ROM from Files');
 }
 
 let browserContextId;

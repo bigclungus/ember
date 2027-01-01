@@ -264,6 +264,48 @@ fn file_mark(p: &str) -> Div {
     };
     glyph(name, 16., c)
 }
+// Desktop and web use the same selector. On narrow screens it stays with
+// the editor, outside the horizontally scrolling playback controls.
+fn mode_switch(rtl: bool, cx: &mut Cx) -> Div {
+    row()
+        .flex_none()
+        .bg(rgb(BG))
+        .p(px(2.))
+        .rounded(px(6.))
+        .children(
+            [("Software", false), ("RTL", true)].map(|(name, hardware)| {
+                hit(name, cx, move |s, w, c| {
+                    s.act(
+                        if hardware {
+                            Action::Rtl
+                        } else {
+                            Action::Software
+                        },
+                        w,
+                        c,
+                    )
+                })
+                .debug_selector(|| name.into())
+                .h(px(25.))
+                .w(px(if hardware { 45. } else { 80. }))
+                .justify_center()
+                .rounded(px(4.))
+                .text_size(px(12.))
+                .text_color(rgb(if hardware == rtl { TEXT } else { MUTED }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(hardware == rtl, |b| b.bg(rgb(ACTIVE)))
+                .when(hardware != rtl, |b| b.hover(|b| b.bg(rgb(HOVER))))
+                .child(name)
+                .tooltip(tip(match (hardware, cfg!(target_family = "wasm")) {
+                    (true, true) => "Open RTL sources, headers and memory images",
+                    (false, true) => "Ember, assembly and CPU debugger",
+                    (true, false) => "Verilog, simulation and boards · Ctrl Tab",
+                    (false, false) => "Ember, assembly and CPU debugger · Ctrl Tab",
+                }))
+            }),
+        )
+}
+
 fn content_size(w: &Window) -> (f32, f32) {
     let p = gpui_component::window_paddings(w);
     let size = w.viewport_size();
@@ -677,14 +719,20 @@ impl Ide {
     fn document(&self, w: &Window, cx: &mut Cx) -> Div {
         let compact = self.center_width(w) < 530.;
         let tabs = self.document_tabs(w, cx);
+        let web_compact = cfg!(target_family = "wasm") && compact;
+        let rtl = cfg!(target_family = "wasm") && project::valid_rtl(&self.project.active);
+        let live = self.live && !rtl;
         let bar = row()
             .gap_1()
             .flex_none()
             .px_2()
             .h(px(31.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
-            .child(
+            .text_color(rgb(MUTED));
+        #[cfg(target_family = "wasm")]
+        let bar = bar.child(mode_switch(rtl, cx));
+        let bar = bar.when(!rtl, |bar| {
+            bar.child(
                 hit("entry", cx, |s, w, cx| s.ask(Prompt::Entry, "", w, cx))
                     .gap(px(7.))
                     .px(px(6.))
@@ -693,25 +741,31 @@ impl Ide {
                     .tooltip(tip("Choose build entry"))
                     .hover(|b| b.bg(rgb(HOVER)))
                     .child(glyph("play-circle", 14., GREEN))
-                    .child("Entry")
+                    .when(web_compact, |b| b.flex_1().min_w_0())
+                    .when(!web_compact, |b| b.child("Entry"))
                     .child(
                         div()
-                            .max_w(px(if compact { 100. } else { 215. }))
+                            .when(web_compact, |b| b.flex_1().min_w_0())
+                            .when(!web_compact, |b| {
+                                b.max_w(px(if compact { 100. } else { 215. }))
+                            })
                             .truncate()
                             .text_color(rgb(TEXT))
                             .child(self.project.entry.clone()),
                     )
                     .child(glyph("chevron-down", 12., MUTED)),
             )
-            .child(div().flex_1())
-            .child(shortcut(
-                "docs",
-                "book",
-                "Look up documentation",
-                Action::Docs,
-                cx,
-            ))
-            .child(rule())
+            .when(!web_compact, |b| b.child(div().flex_1()))
+            .when(!web_compact || self.center_width(w) > 320., |b| {
+                b.child(shortcut(
+                    "docs",
+                    "book",
+                    "Look up documentation",
+                    Action::Docs,
+                    cx,
+                ))
+            })
+            .when(!web_compact, |b| b.child(rule()))
             .child(
                 hit("live", cx, |s, w, cx| s.act(Action::Split, w, cx))
                     .h(px(24.))
@@ -726,7 +780,7 @@ impl Ide {
                         14.,
                         if self.live { GREEN } else { MUTED },
                     ))
-                    .child("Live ASM"),
+                    .when(!web_compact, |b| b.child("Live ASM")),
             )
             .when(self.live, |b| {
                 b.child(shortcut(
@@ -736,7 +790,23 @@ impl Ide {
                     Action::CopyAssembly,
                     cx,
                 ))
-            });
+            })
+        });
+        #[cfg(target_family = "wasm")]
+        let bar = bar.when(rtl, |b| {
+            b.child(
+                hit("rtl-files", cx, |s, w, c| s.ask(Prompt::RtlFiles, "", w, c))
+                    .h_full()
+                    .px_1()
+                    .gap_1()
+                    .rounded(px(4.))
+                    .hover(|b| b.bg(rgb(HOVER)))
+                    .child("RTL files")
+                    .child(glyph("chevron-down", 12., MUTED)),
+            )
+            .child(div().flex_1())
+            .child(shortcut("rtl-new", "new-file", "New RTL file", Action::NewRtl, cx).w(px(32.)))
+        });
         if let Some(ed) = self.current() {
             col().flex_1().min_h_0().child(tabs).child(bar).child(
                 row()
@@ -744,7 +814,7 @@ impl Ide {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.source(&self.project.active, ed, cx))
-                    .when(self.live, |b| {
+                    .when(live, |b| {
                         b.child(
                             self.source(LISTING, &self.listing, cx)
                                 .border_l_1()
@@ -774,6 +844,8 @@ impl Ide {
                     },
                     Action::Ask(Prompt::New),
                 ),
+                #[cfg(target_family = "wasm")]
+                ("welcome-rtl", "chip", "Open RTL files", "", Action::Rtl),
                 (
                     "welcome-folder",
                     "folder-opened",

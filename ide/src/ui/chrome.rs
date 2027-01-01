@@ -77,37 +77,7 @@ impl Ide {
                         .child("Ember"),
                 )
             })
-            .child(row().bg(rgb(BG)).p(px(2.)).rounded(px(6.)).children(
-                [("Software", false), ("RTL", true)].map(|(name, hardware)| {
-                    hit(name, cx, move |s, w, c| {
-                        s.act(
-                            if hardware {
-                                Action::Rtl
-                            } else {
-                                Action::Software
-                            },
-                            w,
-                            c,
-                        )
-                    })
-                    .debug_selector(|| name.into())
-                    .h(px(25.))
-                    .w(px(if hardware { 45. } else { 80. }))
-                    .justify_center()
-                    .rounded(px(4.))
-                    .text_size(px(12.))
-                    .text_color(rgb(if hardware == rtl { TEXT } else { MUTED }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(hardware == rtl, |b| b.bg(rgb(ACTIVE)))
-                    .when(hardware != rtl, |b| b.hover(|b| b.bg(rgb(HOVER))))
-                    .child(name)
-                    .tooltip(tip(if hardware {
-                        "Verilog, simulation and boards · Ctrl Tab"
-                    } else {
-                        "Ember, assembly and CPU debugger · Ctrl Tab"
-                    }))
-                }),
-            ))
+            .child(mode_switch(rtl, cx))
             .child(self.activity_button(cx).size(px(28.)))
             .child(layout(
                 "layout-panel",

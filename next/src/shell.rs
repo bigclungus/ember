@@ -75,7 +75,9 @@ impl Ide {
         }
         let cmd = key.modifiers.control || key.modifiers.platform;
         let shift = key.modifiers.shift;
-        if self.inspector_expanded && self.prompt.is_none() && key.key == "escape" {
+        if self.explorer_expanded && self.prompt.is_none() && key.key == "escape" {
+            self.toggle_explorer(w, cx);
+        } else if self.inspector_expanded && self.prompt.is_none() && key.key == "escape" {
             self.toggle_inspector(w, cx);
         } else if self.panel_expanded && self.prompt.is_none() && key.key == "escape" {
             self.toggle_panel_size(w, cx);
@@ -154,10 +156,28 @@ impl Ide {
             self.cpu_space(w)
         }
     }
-    fn available_files(&self, w: &Window) -> f32 {
+    fn files_budget(&self, w: &Window) -> f32 {
         // Keep the Explorer breakpoint stable. Hiding the rail should give the
         // editor more space, never bring back a collapsed file tree.
-        let budget = content_size(w).0 - self.right_space(w) - RAIL - 386.;
+        content_size(w).0 - self.right_space(w) - RAIL - 386.
+    }
+    pub(crate) fn toggle_explorer(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.panel_expanded = false;
+        if self.files_budget(w) >= 182. {
+            self.explorer = !self.explorer;
+        } else {
+            self.explorer_expanded = !self.explorer_expanded;
+            if self.explorer_expanded {
+                self.dragging = None;
+                self.focus.focus(w, cx);
+            } else {
+                self.dismiss(w, cx);
+            }
+        }
+        cx.notify();
+    }
+    fn available_files(&self, w: &Window) -> f32 {
+        let budget = self.files_budget(w);
         if self.explorer && budget >= 182. {
             self.explorer_width.min(budget)
         } else {
@@ -298,6 +318,8 @@ impl Ide {
                         "Pause"
                     } else if self.paused {
                         "Continue"
+                    } else if project::valid_rtl(&self.project.active) {
+                        "Run CPU"
                     } else {
                         "Run"
                     }),
@@ -359,7 +381,7 @@ impl Ide {
                 .child(playback),
         )
     }
-    fn rail(&self, cx: &mut Cx) -> Div {
+    fn rail(&self, files_visible: bool, cx: &mut Cx) -> Div {
         let mut rail = col()
             .items_center()
             .w(px(RAIL))
@@ -389,7 +411,7 @@ impl Ide {
                 rail = rail.child(div().flex_1());
             }
             let on = (id == "sparkle" && self.chat_open)
-                || (id == "files" && self.explorer)
+                || (id == "files" && files_visible)
                 || (id == "split-horizontal" && self.live);
             rail = rail.child(
                 hit(id, cx, move |s, w, cx| s.act(action.clone(), w, cx))
@@ -668,6 +690,9 @@ impl Render for Ide {
         if content_size(w).0 > COMPACT_WIDTH {
             self.inspector_expanded = false;
         }
+        if self.files_budget(w) >= 182. {
+            self.explorer_expanded = false;
+        }
         let files = self.available_files(w);
         let show = files > 0.;
         let cpu = self.cpu_space(w);
@@ -718,6 +743,20 @@ impl Render for Ide {
                 .child(self.chat_screen(cx).size_full())
                 .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
         }
+        if self.explorer_expanded {
+            return root
+                .child(self.header(w, cx))
+                .child(
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(self.activity_bar, |b| b.child(self.rail(true, cx)))
+                        .child(self.explorer(cx).flex_1().min_w_0()),
+                )
+                .child(self.footer(cx))
+                .when_some(self.prompt, |b, p| b.child(self.palette(p, w, cx)));
+        }
         if self.inspector_expanded {
             return root
                 .pb(px(6.))
@@ -741,7 +780,7 @@ impl Render for Ide {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(self.activity_bar, |b| b.child(self.rail(cx)))
+                    .when(self.activity_bar, |b| b.child(self.rail(show, cx)))
                     .when(show, |b| {
                         b.child(self.explorer(cx).w(px(files)))
                             .child(divider(Divider::Files, cx))
