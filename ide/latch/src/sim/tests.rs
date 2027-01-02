@@ -331,14 +331,15 @@ endmodule"#,
         .filter(|s| s.name.starts_with("words["))
         .collect();
     assert_eq!(cells.len(), 512);
-    assert_eq!(
-        cells
-            .iter()
-            .find(|s| s.name == "words[511]")
-            .unwrap()
-            .value_at(5),
-        "10100101"
-    );
+    let (memories, _) = crate::memory_trace::index(&trace);
+    let words = memories
+        .iter()
+        .find(|m| m.path.rsplit('.').next() == Some("words"))
+        .unwrap();
+    assert_eq!((words.entries.len(), words.width), (512, 8));
+    let last = words.find(&[511]).unwrap();
+    assert_eq!(trace.signals[words.entries[last].0].name, "words[511]");
+    assert_eq!(words.bits(&trace, last, 5), "10100101");
     clear_cache();
 }
 

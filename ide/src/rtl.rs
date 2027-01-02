@@ -438,12 +438,33 @@ fn mixed_explorer_switches_editors_without_moving_the_tree(cx: &mut gpui::TestAp
     };
     let software = draw(cx);
     let tree = cx.debug_bounds("file-rtl/top.sv").unwrap();
+    assert!(cx.debug_bounds("local-history").unwrap().top() >= software.bottom());
+    assert!(cx.debug_bounds("rtl-loop").is_none());
     click(cx, "file-rtl/top.sv");
     let hardware = draw(cx);
     assert_eq!(software.left(), hardware.left());
     assert_eq!(tree, cx.debug_bounds("file-rtl/top.sv").unwrap());
     assert!(cx.debug_bounds("rtl").is_none());
     assert!(cx.debug_bounds("rtl-design").is_some());
+    assert!(cx.debug_bounds("local-history").is_none());
+    let mut last = px(0.);
+    for id in ["rtl-prev", "rtl-next", "rtl-restart", "rtl-loop", "run"] {
+        let button = cx.debug_bounds(id).unwrap();
+        assert!(
+            button.bottom() <= hardware.top() && button.left() >= last,
+            "{id}"
+        );
+        last = button.right();
+    }
+    let looped = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|c| ide.read(c).rtl.as_ref().unwrap().read(c).looped())
+    };
+    let before = looped(cx);
+    click(cx, "rtl-loop");
+    draw(cx);
+    assert_ne!(looped(cx), before);
+    click(cx, "rtl-loop");
+    assert_eq!(looped(cx), before);
     let top = cx.debug_bounds("tab-rtl/top.sv").unwrap();
     assert!(top.size.width < hardware.size.width / 2.);
     cx.read(|c| {

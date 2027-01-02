@@ -46,6 +46,9 @@ pub enum Op {
     Focus,
     Find,
     ShowConsole(bool),
+    Memory(Option<String>),
+    MemoryPage(usize),
+    MemoryFormat(MemoryFormat),
     Inspect(bool),
     Signal(usize),
     Pin(usize),
@@ -67,6 +70,8 @@ pub enum Popup {
     Hardware(HardwarePick),
     Project,
     Targets,
+    Memories,
+    MemoryAddress,
     Benches,
     Files,
     Cycles,
@@ -95,6 +100,7 @@ pub fn commands() -> Vec<Entry> {
         ("Go to definition", "F12", Definition),
         ("Navigate back", "⌥⌘←", History(false)),
         ("Navigate forward", "⌥⌘→", History(true)),
+        ("Show RTL memory", "", Memory(None)),
         ("Go to time…", "", Modal(Popup::Time)),
         ("Select top module…", "", Modal(Popup::Targets)),
         ("Set simulation length…", "", Modal(Popup::Cycles)),
@@ -272,6 +278,12 @@ impl Latch {
                         .map(move |m| (m.clone(), label(&d.path), Op::Target(i, m.clone())))
                 })
                 .collect(),
+            Some(Popup::Memories) => self
+                .browser
+                .memories(&self.trace)
+                .iter()
+                .map(|m| (m.path.clone(), m.shape(), Op::Memory(Some(m.path.clone()))))
+                .collect(),
             Some(Popup::Benches) => self.bench_choices(),
             Some(Popup::Board) => self
                 .trace
@@ -352,6 +364,14 @@ impl Latch {
                     return;
                 }
             }
+            Popup::MemoryAddress => {
+                if !self.jump_memory(value.trim()) {
+                    self.message = "Index not found. Use decimal, 0x hex or [row][column].".into();
+                    c.notify();
+                    return;
+                }
+                Op::Dismiss
+            }
             Popup::Time => {
                 if let Some(n) = n
                     && n as u64 <= self.trace.duration_ns
@@ -409,6 +429,7 @@ impl Latch {
                 let placeholder = match &kind {
                     Popup::Hardware(pick) => pick.prompt(),
                     Popup::Cycles => "Clock cycles (1–10,000)",
+                    Popup::MemoryAddress => "Word index, e.g. 42, 0x2a or [2][7]",
                     Popup::Time => "Time in ns",
                     Popup::Value(..) => "Decimal, 0x hex or 0b binary",
                     Popup::Jump => "Line number",
@@ -481,6 +502,16 @@ impl Latch {
                     self.sync_editor(c)
                 }
             }
+            Memory(path) => {
+                self.tab = DockTab::Memory;
+                self.show_dock(c);
+                self.zoomed = false;
+                if let Some(path) = path {
+                    self.memory.select(path);
+                }
+            }
+            MemoryPage(pos) => self.memory.page(pos),
+            MemoryFormat(format) => self.memory.format = format,
             ShowConsole(b) => {
                 self.tab = if b { DockTab::Console } else { DockTab::Waves };
                 self.show_dock(c);

@@ -345,6 +345,15 @@ pub(super) fn completions(
             match k {
                 "path" => directories(index, path, false),
                 "members" if members => directories(index, path, true),
+                "entry" if section == "[firmware]" => index
+                    .symbols
+                    .keys()
+                    .filter(|p| {
+                        crate::project::valid(p)
+                            && (crate::project::ember(p) || crate::project::asm(p))
+                    })
+                    .cloned()
+                    .collect(),
                 "source" => index
                     .symbols
                     .keys()
@@ -417,6 +426,7 @@ mod tests {
         for name in [
             "std/lib.mbr",
             "sandbox/main.mbr",
+            "boot.asm",
             "sandbox/drivers/lib.ember",
             "devices/counter.ts",
             "docs://sdk.ts",
@@ -449,6 +459,18 @@ mod tests {
             Some(lsp::HoverContents::Markup(m)) => m.value,
             _ => String::new(),
         }
+    }
+
+    #[test]
+    fn firmware_uses_workspace_entries_and_numeric_widths() {
+        let path = "fpga.toml";
+        let entries = hints(path, "[firmware]\nentry = |");
+        assert!(entries["sandbox/main.mbr"].ends_with("entry = \"sandbox/main.mbr\""));
+        assert!(entries["boot.asm"].ends_with("entry = \"boot.asm\""));
+        assert!(!entries.contains_key("std://core/lib.mbr"));
+        let widths = hints(path, "[firmware]\nwidth = |");
+        assert!(widths["16"].ends_with("width = 16"));
+        assert!(help(path, "[firmware]\nwi|dth = 16").contains("little-endian"));
     }
 
     #[test]

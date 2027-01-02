@@ -25,6 +25,9 @@ struct Manifest {
     format: String,
     entry: String,
     words: usize,
+    // Older exports always used 32-bit elements.
+    #[serde(default = "full_width", skip_serializing_if = "is_full_width")]
+    width: u8,
     memory_bytes: u32,
     stack_bytes: u32,
     stack_enabled: bool,
@@ -33,8 +36,28 @@ struct Manifest {
 }
 
 pub(crate) struct Image {
+    pub entry: String,
+    pub width: u8,
+    pub elements: usize,
     pub text: String,
     pub digest: String,
+}
+
+fn full_width() -> u8 {
+    32
+}
+
+fn is_full_width(width: &u8) -> bool {
+    *width == full_width()
+}
+
+fn layout(words: usize, width: u8) -> Result<(usize, usize)> {
+    ensure!(
+        matches!(width, 8 | 16 | 32),
+        "Firmware width must be 8, 16 or 32 bits"
+    );
+    let elements = words * (32 / width as usize);
+    Ok((elements, elements * (width as usize / 4 + 1)))
 }
 
 /// Identical to emberc --emit bin, including zero words in sparse sections.
@@ -91,15 +114,19 @@ pub(crate) fn read(root: &Path) -> Result<Option<Image>> {
         "Invalid firmware metadata"
     );
     let bin = regular(&dir, BIN, info.words * 4)?;
-    let text = regular(&dir, HEX, info.words * 9)?;
+    let (elements, hex_size) = layout(info.words, info.width)?;
+    let text = regular(&dir, HEX, hex_size)?;
     ensure!(
         bin.len() == info.words * 4
-            && text.len() == info.words * 9
+            && text.len() == hex_size
             && digest(&bin) == info.sha256
             && digest(&text) == info.hex_sha256,
         "Modified firmware image. Move {DIR} aside and export again"
     );
     Ok(Some(Image {
+        entry: info.entry,
+        width: info.width,
+        elements,
         text: String::from_utf8(text)?,
         digest: digest(&metadata),
     }))
@@ -130,6 +157,28 @@ pub fn publish(
     stack_bytes: u32,
     stack_enabled: bool,
 ) -> Result<()> {
+    publish_with_width(
+        root,
+        entry,
+        words,
+        memory_bytes,
+        stack_bytes,
+        stack_enabled,
+        32,
+    )
+}
+
+/// The binary image stays byte-for-byte identical for software consumers.
+/// Only the lines consumed by $readmemh follow the RTL array element width.
+pub fn publish_with_width(
+    root: &Path,
+    entry: &str,
+    words: &[u32],
+    memory_bytes: u32,
+    stack_bytes: u32,
+    stack_enabled: bool,
+    width: u8,
+) -> Result<()> {
     ensure!(
         root.symlink_metadata()?.is_dir() && root.canonicalize()? == root,
         "Workspace folder changed. Reopen it before export"
@@ -148,14 +197,20 @@ pub fn publish(
         );
     }
     let bin = binary(words);
-    let mut text = String::with_capacity(words.len() * 9);
-    for word in words {
-        writeln!(&mut text, "{word:08X}")?;
+    let (_, hex_size) = layout(words.len(), width)?;
+    let mut text = String::with_capacity(hex_size);
+    for element in bin.chunks_exact(width as usize / 8) {
+        // Little-endian bytes in memory, most significant digit first in hex.
+        for byte in element.iter().rev() {
+            write!(&mut text, "{byte:02X}")?;
+        }
+        text.push('\n');
     }
     let info = Manifest {
         format: FORMAT.into(),
         entry: entry.into(),
         words: words.len(),
+        width,
         memory_bytes,
         stack_bytes,
         stack_enabled,
@@ -241,6 +296,36 @@ mod tests {
     }
 
     #[test]
+    fn narrow_rom_lines_keep_the_binary_and_change_the_route_digest() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let export = |width| {
+            publish_with_width(&root, "app/main.mbr", &[0x78563412], 4096, 128, true, width)
+        };
+        export(32)?;
+        let old = read(&root)?.unwrap();
+        assert_eq!(old.width, 32);
+        assert_eq!(old.text, "78563412\n");
+        export(16)?;
+        let image = read(&root)?.unwrap();
+        assert_eq!(image.elements, 2);
+        assert_eq!(image.text, "3412\n7856\n");
+        assert_ne!(old.digest, image.digest);
+        export(8)?;
+        let byte_image = read(&root)?.unwrap();
+        assert_eq!(byte_image.text, "12\n34\n56\n78\n");
+        assert_eq!(
+            fs::read(root.join(DIR).join(BIN))?,
+            [0x12, 0x34, 0x56, 0x78]
+        );
+        for bad in [0, 4, 64] {
+            assert!(export(bad).is_err());
+            assert!(current(&root, Some(&byte_image.digest)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn existing_files_and_modified_exports_are_preserved() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
@@ -278,6 +363,71 @@ mod tests {
 mod tools {
     use super::*;
     use crate::{hardware, project, sim};
+
+    #[test]
+    fn firmware_halfwords_reach_the_traced_data_ram() -> Result<()> {
+        if sim::available().is_none() {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let source = root.join("data_ram.sv");
+        fs::write(
+            &source,
+            r#"module data_ram #(
+    parameter int DEPTH = 256,
+    parameter int DATA_WIDTH = 16,
+    localparam int ADDR_WIDTH = (DEPTH > 1) ? $clog2(DEPTH) : 1
+) (
+    input logic clk, input logic write_enable,
+    input logic [ADDR_WIDTH-1:0] addr,
+    input logic [DATA_WIDTH-1:0] write_data,
+    output logic [DATA_WIDTH-1:0] read_data
+);
+  logic [DATA_WIDTH-1:0] store [0:DEPTH-1];
+  initial $readmemh("firmware.hex", store);
+  always @(posedge clk) begin
+    if (write_enable) store[addr] <= write_data;
+    read_data <= store[addr];
+  end
+endmodule"#,
+        )?;
+        let mut words = vec![0; 128];
+        words[0] = 0x56781234;
+        words[127] = 0xABCD0000;
+        publish_with_width(&root, "os/main.mbr", &words, 4096, 256, true, 16)?;
+        let req = sim::Request {
+            root: Some(root.clone()),
+            files: vec![source],
+            top: "data_ram".into(),
+            cycles: 3,
+            drives: vec![
+                sim::Drive {
+                    signal: "write_enable".into(),
+                    at_ns: 10,
+                    value: 1,
+                },
+                sim::Drive {
+                    signal: "write_data".into(),
+                    at_ns: 10,
+                    value: 0xBEAF,
+                },
+            ],
+        };
+        let trace = sim::run_with_firmware(req, read(&root)?).map_err(anyhow::Error::msg)?;
+        let (memories, _) = crate::memory_trace::index(&trace);
+        let store = memories.iter().find(|m| m.path.ends_with("store")).unwrap();
+        assert_eq!((store.entries.len(), store.width), (256, 16));
+        for (pos, t, value) in [
+            (0, 5, 0x1234),
+            (1, 5, 0x5678),
+            (255, 5, 0xABCD),
+            (0, 20, 0xBEAF),
+        ] {
+            assert_eq!(store.bits(&trace, pos, t), format!("{value:016b}"));
+        }
+        Ok(())
+    }
 
     // No programmer is involved. Exercise both the interactive model cache
     // and the independent snapshots used for verification and synthesis.

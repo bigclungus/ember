@@ -32,7 +32,7 @@ pub enum WaveEvent {
 }
 
 #[derive(Clone, Copy, Default)]
-enum Radix {
+pub(super) enum Radix {
     #[default]
     Hex,
     Unsigned,
@@ -41,7 +41,7 @@ enum Radix {
 }
 
 impl Radix {
-    fn format(self, bits: &str) -> String {
+    pub(super) fn format(self, bits: &str) -> String {
         if bits.len() <= 1 || matches!(self, Self::Binary) {
             return bits.to_ascii_uppercase();
         }

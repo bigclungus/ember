@@ -1,5 +1,5 @@
 //! Use the compiler's immutable load image, never a running CPU's writable RAM.
-use super::{Command, Cx, Engine, Event, Files, Ide, Output, Window, Work, asm, ember};
+use super::{Command, Cx, Engine, Event, Files, Ide, Output, Window, Work, asm, ember, project};
 use anyhow::{Result, anyhow, bail, ensure};
 use ember_latch::rom;
 use std::{
@@ -21,14 +21,65 @@ fn program(out: &Output) -> Result<&ember_asm::Program> {
         .ok_or_else(|| anyhow!("Build an executable entry with a nonempty image"))
 }
 
-fn publish(root: &Path, entry: &str, image: &ember_asm::Program) -> Result<()> {
-    rom::publish(
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fpga {
+    firmware: Target,
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    entry: String,
+    #[serde(default = "word_width")]
+    width: u8,
+}
+
+fn word_width() -> u8 {
+    32
+}
+
+/// A checked-in binding wins over active tabs. Only the IDE workspace may
+/// supply a source, never an absolute path or a file outside the project.
+fn target(files: &Files, selected: &str) -> Result<Target> {
+    let Some(text) = files.get(project::FPGA) else {
+        ensure!(
+            (ember(selected) || asm(selected)) && files.contains_key(selected),
+            "Select an Ember or ASM entry"
+        );
+        return Ok(Target {
+            entry: selected.into(),
+            width: word_width(),
+        });
+    };
+    let config: Fpga = toml::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| anyhow!("fpga.toml · {e}"))?;
+    let target = config.firmware;
+    let path = &target.entry;
+    ensure!(
+        project::valid(path) && (ember(path) || asm(path)),
+        "fpga.toml · firmware.entry must be a workspace-relative Ember or ASM path"
+    );
+    ensure!(
+        files.contains_key(path),
+        "fpga.toml · Missing firmware entry {path}"
+    );
+    ensure!(
+        matches!(target.width, 8 | 16 | 32),
+        "fpga.toml · firmware.width must be 8, 16 or 32 bits"
+    );
+    Ok(target)
+}
+
+fn publish(root: &Path, target: &Target, image: &ember_asm::Program) -> Result<()> {
+    rom::publish_with_width(
         root,
-        entry,
+        &target.entry,
         &image.words,
         image.memory_bytes,
         image.stack_bytes,
         image.stack_enabled,
+        target.width,
     )
 }
 
@@ -37,15 +88,14 @@ fn publish(root: &Path, entry: &str, image: &ember_asm::Program) -> Result<()> {
 /// invalidate the request too. The ordinary CPU build continues independently.
 pub(super) struct Flash {
     root: PathBuf,
-    entry: String,
+    target: Target,
     files: Files,
     compiler: Option<Engine>,
     locks: Files,
 }
 
 impl Flash {
-    fn compile(ide: &Ide, root: &Path) -> Result<Self> {
-        let entry = ide.build_target();
+    fn compile(ide: &Ide, root: &Path, target: Target) -> Result<Self> {
         ensure!(
             !ide.project.guest && ide.project.root.as_deref() == Some(root),
             "Open a local folder containing the software and RTL"
@@ -54,19 +104,15 @@ impl Flash {
             ide.folders.conflicts.is_empty(),
             "Resolve workspace file conflicts before building firmware"
         );
-        ensure!(
-            (ember(entry) || asm(entry)) && ide.project.files.contains_key(entry),
-            "Select an Ember or ASM entry"
-        );
         let compiler = Engine::compiler_only();
         compiler.send(Command::Build {
             files: ide.project.files.clone(),
-            entry: entry.into(),
+            entry: target.entry.clone(),
             run: None,
         });
         Ok(Self {
             root: root.into(),
-            entry: entry.into(),
+            target,
             files: ide.project.files.clone(),
             compiler: Some(compiler),
             locks: Files::new(),
@@ -78,7 +124,7 @@ impl Flash {
             && ide.folders.conflicts.is_empty()
             && ide.project.root.as_deref() == Some(root)
             && root == self.root
-            && self.entry == ide.build_target()
+            && (self.files.contains_key(project::FPGA) || self.target.entry == ide.build_target())
             && self.files == ide.project.files
     }
 
@@ -97,7 +143,7 @@ impl Flash {
                     }));
                 }
                 Event::Built(out) => {
-                    ensure!(out.entry == self.entry, "Firmware entry changed");
+                    ensure!(out.entry == self.target.entry, "Firmware entry changed");
                     program(&out)?;
                     return Ok(Some(out));
                 }
@@ -117,7 +163,7 @@ impl Flash {
         cx: &mut Cx,
     ) -> Result<()> {
         ensure!(
-            self.current(ide, root) && out.entry == self.entry,
+            self.current(ide, root) && out.entry == self.target.entry,
             "Firmware inputs changed. Build again."
         );
         let image = program(out)?;
@@ -129,7 +175,7 @@ impl Flash {
                 "Dependency pins changed. Build again."
             );
         }
-        publish(root, &self.entry, image)?;
+        publish(root, &self.target, image)?;
         self.compiler = None;
         Ok(())
     }
@@ -165,12 +211,17 @@ impl Ide {
         );
         // A standalone RTL example must never inherit an unrelated project's
         // binary. Firmware-enabled designs always receive a fresh compile.
-        if !same_project || entry.is_empty() {
+        if !same_project || (entry.is_empty() && !self.project.files.contains_key(project::FPGA)) {
             return rtl.update(cx, |s, c| s.start_rtl_flash(w, c));
         }
+        let target = target(&self.project.files, &entry)?;
         rtl.update(cx, |s, c| s.preflight_flash(w, c))?;
-        self.flash = Some(Flash::compile(self, &root)?);
-        self.log(format!("Building firmware · {entry}"));
+        let message = format!(
+            "Building firmware · {} · {} bits",
+            target.entry, target.width
+        );
+        self.flash = Some(Flash::compile(self, &root, target)?);
+        self.log(message);
         cx.notify();
         Ok(())
     }
@@ -260,15 +311,59 @@ impl Ide {
         let root = self.project.root.as_deref().ok_or_else(|| {
             anyhow::anyhow!("Open a local folder containing the software and RTL")
         })?;
+        let target = target(&self.project.files, self.build_target())?;
+        ensure!(
+            self.build_target() == target.entry,
+            "fpga.toml selects {}. Build that entry before exporting, or use Build & Flash.",
+            target.entry
+        );
         let program = self.firmware_program()?;
-        let entry = self.build_target();
-        publish(root, entry, program)?;
+        publish(root, &target, program)?;
         self.log(format!(
-            "Exported {entry} · {} words · .ember-firmware/firmware.bin and firmware.hex\nUse $readmemh(\"firmware.hex\", mem) in the RTL, then rebuild before packing.",
-            program.words.len()
+            "Exported {} · {} × {} bits · .ember-firmware/firmware.bin and firmware.hex\nUse $readmemh(\"firmware.hex\", mem) in the RTL, then rebuild before packing.",
+            target.entry, program.words.len() * 32 / target.width as usize, target.width
         ));
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn validates_workspace_firmware_binding() {
+    let mut files = Files::from([
+        ("app/main.mbr".into(), "fn main() {}".into()),
+        ("boot.asm".into(), "halt".into()),
+    ]);
+    assert_eq!(target(&files, "boot.asm").unwrap().entry, "boot.asm");
+    files.insert(project::FPGA.into(), project::fpga_template("app/main.mbr"));
+    let pinned = target(&files, "boot.asm").unwrap();
+    assert_eq!(pinned.entry, "app/main.mbr");
+    assert_eq!(pinned.width, 32);
+    files.insert(
+        project::FPGA.into(),
+        "[firmware]\nentry = 'boot.asm'".into(),
+    );
+    assert_eq!(target(&files, "app/main.mbr").unwrap().width, 32);
+    for config in [
+        "",
+        "[firmware]",
+        "invalid configuration",
+        "[firmware]\nentry = 'missing.mbr'",
+        "[firmware]\nentry = '/boot.asm'",
+        "[firmware]\nentry = '../boot.asm'",
+        "[firmware]\nentry = 'fpga.toml'",
+        "[firmware]\nentry = 'boot.asm'\nwidth = 64",
+        "[firmware]\nentry = 'boot.asm'\nwidht = 16",
+    ] {
+        files.insert(project::FPGA.into(), config.into());
+        let err = target(&files, "boot.asm").unwrap_err();
+        assert!(err.to_string().contains(project::FPGA), "{err}");
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+fn compile(ide: &Ide, root: &Path) -> Result<Flash> {
+    Flash::compile(ide, root, target(&ide.project.files, ide.build_target())?)
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
@@ -388,7 +483,7 @@ fn build_and_flash_compiles_unsaved_buffers_without_replacing_cpu(cx: &mut gpui:
             );
             s.modified(w, cx);
 
-            let mut job = Flash::compile(s, &root).unwrap();
+            let mut job = compile(s, &root).unwrap();
             let out = wait_for_firmware(&mut job).unwrap();
             job.stage(&out, s, &root, w, cx).unwrap();
             let image = root.join(".ember-firmware/firmware.bin");
@@ -401,13 +496,65 @@ fn build_and_flash_compiles_unsaved_buffers_without_replacing_cpu(cx: &mut gpui:
 
             s.open("main.mbr", None, w, cx);
             assert!(!job.current(s, &root));
-            let mut job = Flash::compile(s, &root).unwrap();
+            let mut job = compile(s, &root).unwrap();
             let out = wait_for_firmware(&mut job).unwrap();
             job.stage(&out, s, &root, w, cx).unwrap();
             assert_ne!(asm, fs::read(image).unwrap());
             assert!(Arc::ptr_eq(&old_image, s.output.as_ref().unwrap()));
             assert_eq!(s.frame.as_ref().unwrap().pc, pc);
             assert!(s.debugging() && s.changed);
+        })
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn pinned_ember_ignores_active_asm_and_stages_a_halfword_image(cx: &mut gpui::TestAppContext) {
+    use super::Project;
+    use std::fs;
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    fs::create_dir(root.join("os")).unwrap();
+    fs::write(root.join("os/main.mbr"), "fn main() {}").unwrap();
+    fs::write(root.join("boot.asm"), "halt").unwrap();
+    fs::write(root.join("rom.sv"), "module rom; endmodule").unwrap();
+    let config = "[firmware]\nentry = 'os/main.mbr'\nwidth = 16";
+    fs::write(root.join(project::FPGA), config).unwrap();
+    let (ide, cx) = cx.add_window_view(|w, cx| {
+        Ide::with_project(Project::open(&root).unwrap(), "Ready".into(), w, cx)
+    });
+    cx.update(|w, cx| {
+        ide.update(cx, |s, cx| {
+            s.open("boot.asm", None, w, cx);
+            assert_eq!(s.build_target(), "boot.asm");
+            let mut job = compile(s, &root).unwrap();
+            let out = wait_for_firmware(&mut job).unwrap();
+            assert_eq!(out.entry, "os/main.mbr");
+            s.open("os/main.mbr", None, w, cx);
+            assert!(job.current(s, &root));
+            s.open("boot.asm", None, w, cx);
+            job.stage(&out, s, &root, w, cx).unwrap();
+            assert_eq!(s.build_target(), "boot.asm");
+            let dir = root.join(".ember-firmware");
+            let image = fs::read_to_string(dir.join("firmware.hex")).unwrap();
+            let bytes = rom::binary(&program(&out).unwrap().words);
+            assert_eq!(image.lines().count(), bytes.len() / 2);
+            for (line, pair) in image.lines().zip(bytes.chunks_exact(2)) {
+                assert_eq!(line, format!("{:02X}{:02X}", pair[1], pair[0]));
+            }
+            assert!(s.export_firmware().is_err());
+            s.put(project::FPGA.into(), config.replace("16", "8"), w, cx);
+            assert!(!job.current(s, &root));
+            assert_eq!(compile(s, &root).unwrap().target.width, 8);
+            s.put(
+                project::FPGA.into(),
+                config.replace("os/", "missing/"),
+                w,
+                cx,
+            );
+            assert!(compile(s, &root).is_err());
+            assert_eq!(fs::read_to_string(dir.join("firmware.hex")).unwrap(), image);
         })
     });
 }
@@ -428,19 +575,19 @@ fn failed_or_obsolete_firmware_cannot_replace_a_good_image(cx: &mut gpui::TestAp
     cx.update(|w, cx| {
         ide.update(cx, |s, cx| {
             let other = tempfile::tempdir().unwrap();
-            assert!(Flash::compile(s, other.path()).is_err());
+            assert!(compile(s, other.path()).is_err());
             s.folders.conflicts.push("main.asm".into());
-            assert!(Flash::compile(s, &root).is_err());
+            assert!(compile(s, &root).is_err());
             s.folders.conflicts.clear();
-            let mut old = Flash::compile(s, &root).unwrap();
+            let mut old = compile(s, &root).unwrap();
             let out = wait_for_firmware(&mut old).unwrap();
             assert!(old.stage(&out, s, other.path(), w, cx).is_err());
-            s.flash = Some(Flash::compile(s, &root).unwrap());
+            s.flash = Some(compile(s, &root).unwrap());
             s.put("main.asm".into(), "bad instruction".into(), w, cx);
             s.modified(w, cx);
             assert!(s.flash.is_none());
             assert!(old.stage(&out, s, &root, w, cx).is_err());
-            let mut failed = Flash::compile(s, &root).unwrap();
+            let mut failed = compile(s, &root).unwrap();
             let error = wait_for_firmware(&mut failed).err().unwrap().to_string();
             assert!(error.contains("main.asm:1:"), "{error}");
             assert_eq!(
@@ -476,7 +623,7 @@ fn hardware_progress_stays_in_both_editors_footer(cx: &mut gpui::TestAppContext)
                 s.flash = Some(Flash {
                     root: root.clone(),
                     files: s.project.files.clone(),
-                    entry: s.build_target().to_owned(),
+                    target: target(&s.project.files, s.build_target()).unwrap(),
                     compiler: Some(Engine::compiler_only()),
                     locks: Files::new(),
                 });

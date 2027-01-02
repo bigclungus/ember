@@ -1,5 +1,11 @@
 # Ember IDE changelog
 
+## 0.1.36
+
+- Browse RAM and ROM at the waveform cursor in **RTL → Memory**. Select a traced array from Inspect, jump to an index, view words, bytes, bits, decimal or ASCII, and double-click a cell to see its waveform.
+- Choose **FPGA → Configure Firmware…** to pin an Ember or ASM program in `fpga.toml`. **Build & Flash** compiles it into `firmware.hex` for 8, 16 or 32-bit memories, regardless of the active tab.
+- Find Restart and Loop beside the other simulation controls. The edge icons now mirror each other and the file tab strip is reserved for tabs. Software history sits below the tabs.
+
 ## 0.1.35
 
 - Open **Share** in Software or RTL to edit the same workspace with desktop and browser peers. Follow a collaborator into an HDL tab, see their cursor and undo your own edits.

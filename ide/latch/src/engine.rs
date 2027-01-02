@@ -399,7 +399,9 @@ impl Latch {
         self.imported = imported;
         self.stale = false;
         self.failed = false;
-        if imported || !matches!(self.tab, DockTab::Tests | DockTab::Hardware) {
+        if self.tab != DockTab::Memory
+            && (imported || !matches!(self.tab, DockTab::Tests | DockTab::Hardware))
+        {
             self.tab = DockTab::Waves;
         }
         self.last_error = None;

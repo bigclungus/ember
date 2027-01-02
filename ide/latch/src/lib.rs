@@ -9,6 +9,11 @@ mod fpga;
 mod hardware;
 mod inspect;
 mod lab;
+mod memory;
+#[path = "../../src/memory_grid.rs"]
+mod memory_grid;
+mod memory_trace;
+pub use memory::Format as MemoryFormat;
 mod palette;
 mod project;
 mod reports;
@@ -69,6 +74,7 @@ enum Divider {
 enum DockTab {
     #[default]
     Waves,
+    Memory,
     Console,
     Tests,
     Hardware,
@@ -94,6 +100,7 @@ pub struct Latch {
     inspect: bool,
     tab: DockTab,
     browser: inspect::Browser,
+    memory: memory::Panel,
     tests: testing::Suite,
     fpga: fpga::Panel,
     lab: lab::Lab,
@@ -195,6 +202,7 @@ impl Latch {
             dock: true,
             inspect: false,
             tab: DockTab::Waves,
+            memory: memory::Panel::default(),
             browser: inspect::Browser::new(window, cx),
             tests: testing::Suite::default(),
             fpga: fpga::Panel::new(window, cx),

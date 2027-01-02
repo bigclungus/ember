@@ -349,6 +349,7 @@ impl Latch {
         }
         self.inspect = false;
         self.tab = DockTab::Waves;
+        self.memory = memory::Panel::default();
         self.zoomed = false;
         self.playing = false;
         self.now = 0;

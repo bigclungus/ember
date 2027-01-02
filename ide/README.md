@@ -17,7 +17,9 @@ Select the beaker on the left rail or **Tests** in the bottom panel. Choose **Ru
 
 Switching preserves the debugger and waveform state. The simulators have independent clocks and memory. In **RTL**, press **F1** and try **Open Tang Nano 20K UART probe example** to [test a design](latch/README.md#try-the-tang-nano-20k) without writing firmware.
 
-For a CPU design, [connect the firmware ROM](../docs/firmware.md), select the Ember entry or ASM tab and configure **RTL → Hardware**. In **Lab**, select **Sign in**, complete browser sign-in and **Take control**. **Build & Flash** compiles the current software separately from the debugger. After confirmation, Ember synthesizes, routes, checks timing, packs and loads the design into the Tang Nano 20K's volatile SRAM. Follow the current step in the bottom status bar, even while editing software. Watch the [Lab UART console](../lab/README.md) for boot output, then **Release** the board.
+For a CPU design, choose **FPGA → Configure Firmware…** to [pin an Ember or ASM entry and ROM width in `fpga.toml`](../docs/firmware.md#pin-the-firmware-to-a-project). Load the image in RTL with `initial $readmemh("firmware.hex", store);`. Without a pin, the selected Ember entry or active ASM tab supplies the image.
+
+Configure **RTL → Hardware**. In **Lab**, select **Sign in**, complete browser sign-in and **Take control**. **Build & Flash** compiles the firmware separately from the debugger. After confirmation, Ember synthesizes, routes, checks timing, packs and loads the design into the Tang Nano 20K's volatile SRAM. Follow the current step in the bottom status bar, even while editing software. Watch the [Lab UART console](../lab/README.md) for boot output, then **Release** the board.
 
 ## Install or update on Linux
 

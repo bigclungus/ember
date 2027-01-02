@@ -10,6 +10,7 @@ pub const REV: &str = "";
 
 pub type Files = BTreeMap<String, String>;
 pub const WORKSPACE: &str = "ember.workspace.toml";
+pub const FPGA: &str = "fpga.toml";
 const ENTRIES: [&str; 4] = ["main.mbr", "main.ember", "lib.mbr", "lib.ember"];
 
 pub fn asm(p: &str) -> bool {
@@ -29,7 +30,7 @@ pub fn supported(p: &str) -> bool {
         || ext(p) == "ts"
         || matches!(
             p.rsplit('/').next(),
-            Some("board.toml" | "ember.toml" | "ember.lock" | WORKSPACE | "board.json")
+            Some("board.toml" | "ember.toml" | "ember.lock" | WORKSPACE | FPGA | "board.json")
         )
 }
 pub fn valid(p: &str) -> bool {
@@ -93,6 +94,16 @@ pub fn member_entries(files: &Files) -> Vec<String> {
 pub fn member_dir(path: &str) -> Option<&str> {
     let (dir, name) = path.rsplit_once('/')?;
     (ENTRIES.contains(&name) && ember_compiler::valid_path(&format!("/{dir}"))).then_some(dir)
+}
+
+pub fn fpga_template(entry: &str) -> String {
+    let path = if entry.is_empty() { "main.mbr" } else { entry };
+    let path = serde_json::to_string(path).unwrap();
+    format!(
+        "# Build & Flash compiles this workspace path even when another tab is active.\n\
+         # In RTL, load the generated image with initial $readmemh(\"firmware.hex\", store);\n\
+         [firmware]\nentry = {path}\nwidth = 32  # Bits per memory element (8, 16 or 32)\n"
+    )
 }
 
 pub fn workspace_template(files: &Files) -> String {

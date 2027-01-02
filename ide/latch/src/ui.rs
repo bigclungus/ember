@@ -180,7 +180,7 @@ impl Latch {
                     .child(
                         div()
                             .truncate()
-                            .max_w(px((width - 232.).clamp(72., 215.)))
+                            .max_w(px((width - 168.).clamp(72., 215.)))
                             .text_color(t.ink)
                             .child(target),
                     )
@@ -198,28 +198,6 @@ impl Latch {
                 },
             )
             .child(space())
-            .child(icon(
-                "restart",
-                "reset",
-                "Restart with current inputs",
-                Op::Restart,
-                c,
-            ))
-            .child(
-                btn("loop", Op::Loop, c)
-                    .size(px(26.))
-                    .justify_center()
-                    .when(self.looped, |d| d.bg(t.select))
-                    .child(glyph(
-                        "loop",
-                        16.,
-                        if self.looped { t.green } else { t.sub },
-                    ))
-                    .tooltip(|w, c| {
-                        Tooltip::new("Loop playback and hold inputs on restart").build(w, c)
-                    }),
-            )
-            .child(bar(t))
             .child(icon(
                 "maximize",
                 if self.zoomed {
@@ -808,6 +786,7 @@ impl Latch {
             .border_color(t.rule);
         for (i, (title, ico, tab)) in [
             ("Waveforms", "wave", DockTab::Waves),
+            ("Memory", "memory", DockTab::Memory),
             ("Console", "terminal", DockTab::Console),
             ("Tests", "test", DockTab::Tests),
             ("Hardware", "chip", DockTab::Hardware),
@@ -823,17 +802,19 @@ impl Latch {
                     ("dock", i),
                     if sel {
                         Op::Dock
-                    } else if i == 4 {
-                        Op::Lab
-                    } else if i == 3 {
-                        Op::Hw(fpga::Action::Show)
-                    } else if i == 2 {
-                        Op::Tests
                     } else {
-                        Op::ShowConsole(i == 1)
+                        match tab {
+                            DockTab::Waves => Op::ShowConsole(false),
+                            DockTab::Memory => Op::Memory(None),
+                            DockTab::Console => Op::ShowConsole(true),
+                            DockTab::Tests => Op::Tests,
+                            DockTab::Hardware => Op::Hw(fpga::Action::Show),
+                            DockTab::Lab => Op::Lab,
+                        }
                     },
                     c,
                 )
+                .debug_selector(move || format!("dock-{title}").into())
                 .rounded_none()
                 .px(px(if compact { 7. } else { 10. }))
                 .h_full()
@@ -845,13 +826,15 @@ impl Latch {
                 .when(!narrow || sel || !self.dock, |b| b.child(title))
                 .tooltip(move |w, c| Tooltip::new(title).build(w, c))
                 .when(sel, |b| b.border_b_2().border_color(t.active))
-                .when(i == 2, |b| {
+                .when(tab == DockTab::Tests, |b| {
                     b.when_some(self.tests.indicator(t), |b, color| b.child(dot(color, 7.)))
                 })
-                .when(i == 3, |b| {
+                .when(tab == DockTab::Hardware, |b| {
                     b.when_some(self.fpga.indicator(t), |b, v| b.child(dot(v, 7.)))
                 })
-                .when(i == 1 && self.failed, |b| b.child(dot(t.red, 7.))),
+                .when(tab == DockTab::Console && self.failed, |b| {
+                    b.child(dot(t.red, 7.))
+                }),
             );
         }
         if !self.dock {
@@ -891,6 +874,15 @@ impl Latch {
             head = head.child(self.test_controls(c))
         } else if self.tab == DockTab::Console {
             head = head.child(icon("copy", "@copy", "Copy log", Op::Copy, c))
+        } else if self.tab == DockTab::Memory {
+            if !self.trace.signals.is_empty() {
+                head = head.child(
+                    btn("mem-time", Op::Modal(Popup::Time), c)
+                        .text_color(t.accent)
+                        .child(mono(format!("{} ns", self.now)))
+                        .tooltip(|w, c| Tooltip::new("Go to trace time").build(w, c)),
+                );
+            }
         } else {
             head = head
                 .when(!self.trace.signals.is_empty(), |d| {
@@ -980,6 +972,8 @@ impl Latch {
                 log = log.child(entry)
             }
             body = body.child(log)
+        } else if self.tab == DockTab::Memory && !self.trace.signals.is_empty() {
+            body = body.child(self.memory_body(width, c))
         } else if self.trace.signals.is_empty() {
             body = body.child(
                 row()
@@ -1160,6 +1154,8 @@ impl Latch {
             Popup::Hardware(pick) => pick.title(),
             Popup::Files => "Quick open".into(),
             Popup::Benches => "Testbench · Independent of simulation top".into(),
+            Popup::Memories => "Select RAM or ROM".into(),
+            Popup::MemoryAddress => "Go to memory index".into(),
             Popup::Targets => "Simulation top · Build on selection".into(),
             Popup::Board => "Display signal".into(),
             Popup::Project => "Project".into(),
@@ -1205,6 +1201,7 @@ impl Latch {
                     kind,
                     Popup::Commands
                         | Popup::Files
+                        | Popup::Memories
                         | Popup::Targets
                         | Popup::Benches
                         | Popup::Project
@@ -1420,6 +1417,7 @@ fn rtl_tabs_share_the_resized_dock(cx: &mut gpui::TestAppContext) {
     for op in [
         Op::Lab,
         Op::Tests,
+        Op::Memory(None),
         Op::ShowConsole(true),
         Op::ShowConsole(false),
     ] {

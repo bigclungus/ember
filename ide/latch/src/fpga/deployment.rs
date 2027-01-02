@@ -216,8 +216,10 @@ impl Latch {
         );
         let firmware = match &image {
             Some(image) => format!(
-                "Staging firmware.hex ({} words, {}). Check that the design loads it with $readmemh.",
-                image.text.len() / 9,
+                "{} → firmware.hex ({} × {} bits, {}). Check that the design loads it with $readmemh.",
+                image.entry,
+                image.elements,
+                image.width,
                 &image.digest[..12]
             ),
             None => "Standalone RTL with no exported firmware.".to_owned(),

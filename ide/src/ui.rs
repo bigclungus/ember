@@ -594,17 +594,14 @@ impl Ide {
             )
     }
 
-    fn document_tabs(&self, w: &Window, cx: &mut Cx) -> Div {
+    fn document_tabs(&self, cx: &mut Cx) -> Div {
         let mut tabs = row()
             .id("tabs")
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
-            .h(px(36.))
+            .h_full()
             .flex_1()
-            .min_w_0()
-            .bg(rgb(SIDE))
-            .border_b_1()
-            .border_color(rgb(EDGE));
+            .min_w_0();
         #[cfg(not(target_family = "wasm"))]
         let rtl = self.rtl_active;
         #[cfg(target_family = "wasm")]
@@ -647,79 +644,39 @@ impl Ide {
                 ));
             }
         }
-        let compact = self.center_width(w) < 530.;
         let tabs = row()
             .w_full()
             .h(px(36.))
             .flex_none()
             .bg(rgb(SIDE))
+            .border_b_1()
+            .border_color(rgb(EDGE))
             .child(tabs);
         #[cfg(not(target_family = "wasm"))]
         if rtl {
-            // Align the scrollable tab strip with the HDL editor. The tools
-            // occupy the header above the inspector when it is visible.
+            // End the tab strip at the HDL editor's right edge.
             let right = self
                 .rtl
                 .as_ref()
                 .map_or(0., |v| v.read(cx).inspector_width());
-            let tools = row()
-                .flex_none()
-                .h_full()
-                .min_w(px(right))
-                .border_l_1()
-                .border_b_1()
-                .border_color(rgb(EDGE))
-                .justify_end()
-                .child(shortcut(
-                    "rtl-palette",
-                    "terminal",
-                    "RTL commands",
-                    Action::Ask(Prompt::Commands),
-                    cx,
-                ))
-                .child(shortcut(
-                    "rtl-new",
-                    "new-file",
-                    "New RTL file",
-                    Action::RtlOp(ember_latch::Op::NewFile),
-                    cx,
-                ))
-                .child(shortcut(
-                    "rtl-setup",
-                    "circuit-board",
-                    "Pins, clock and hardware",
-                    Action::RtlOp(ember_latch::Op::Hw(ember_latch::HardwareAction::Show)),
-                    cx,
-                ))
-                .child(shortcut(
-                    "rtl-lab",
-                    "plug",
-                    "Board Lab and live UART",
-                    Action::Lab,
-                    cx,
-                ));
-            return tabs.child(tools);
+            return tabs.pr(px(right));
         }
-        tabs.child(
-            hit("local-history", cx, |s, w, cx| {
-                s.act(Action::History, w, cx)
-            })
-            .h_full()
-            .px_3()
-            .gap_1()
-            .border_l_1()
-            .border_b_1()
-            .border_color(rgb(EDGE))
-            .hover(|b| b.bg(rgb(HOVER)))
-            .tooltip(tip("Local history"))
-            .child(glyph("history", 17., TEXT))
-            .when(!compact, |b| b.child("History")),
-        )
+        tabs
     }
     fn document(&self, w: &Window, cx: &mut Cx) -> Div {
-        let compact = self.center_width(w) < 530.;
-        let tabs = self.document_tabs(w, cx);
-        let web_compact = cfg!(target_family = "wasm") && compact;
+        let width = self.center_width(w);
+        let compact = width
+            < if cfg!(target_family = "wasm") {
+                740.
+            } else {
+                610.
+            };
+        let tabs = self.document_tabs(cx);
+        let icons_only = if cfg!(target_family = "wasm") {
+            compact
+        } else {
+            width < 440.
+        };
         let rtl = cfg!(target_family = "wasm") && project::valid_rtl(&self.project.active);
         let live = self.live && !rtl;
         let bar = row()
@@ -740,13 +697,14 @@ impl Ide {
                     .rounded(px(4.))
                     .tooltip(tip("Choose build entry"))
                     .hover(|b| b.bg(rgb(HOVER)))
-                    .child(glyph("play-circle", 14., GREEN))
-                    .when(web_compact, |b| b.flex_1().min_w_0())
-                    .when(!web_compact, |b| b.child("Entry"))
+                    .when(width < 350., |b| b.px_0().gap_1())
+                    .when(width >= 350., |b| b.child(glyph("play-circle", 14., GREEN)))
+                    .when(icons_only, |b| b.flex_1().min_w_0())
+                    .when(!icons_only, |b| b.child("Entry"))
                     .child(
                         div()
-                            .when(web_compact, |b| b.flex_1().min_w_0())
-                            .when(!web_compact, |b| {
+                            .when(icons_only, |b| b.flex_1().min_w_0())
+                            .when(!icons_only, |b| {
                                 b.max_w(px(if compact { 100. } else { 215. }))
                             })
                             .truncate()
@@ -755,8 +713,8 @@ impl Ide {
                     )
                     .child(glyph("chevron-down", 12., MUTED)),
             )
-            .when(!web_compact, |b| b.child(div().flex_1()))
-            .when(!web_compact || self.center_width(w) > 320., |b| {
+            .when(!icons_only, |b| b.child(div().flex_1()))
+            .when(width >= 320., |b| {
                 b.child(shortcut(
                     "docs",
                     "book",
@@ -765,7 +723,7 @@ impl Ide {
                     cx,
                 ))
             })
-            .when(!web_compact, |b| b.child(rule()))
+            .when(!icons_only, |b| b.child(rule()))
             .child(
                 hit("live", cx, |s, w, cx| s.act(Action::Split, w, cx))
                     .h(px(24.))
@@ -780,7 +738,7 @@ impl Ide {
                         14.,
                         if self.live { GREEN } else { MUTED },
                     ))
-                    .when(!web_compact, |b| b.child("Live ASM")),
+                    .when(!icons_only, |b| b.child("Live ASM")),
             )
             .when(self.live, |b| {
                 b.child(shortcut(
@@ -805,8 +763,23 @@ impl Ide {
                     .child(glyph("chevron-down", 12., MUTED)),
             )
             .child(div().flex_1())
-            .child(shortcut("rtl-new", "new-file", "New RTL file", Action::NewRtl, cx).w(px(32.)))
         });
+        let bar = bar.child(
+            hit("local-history", cx, |s, w, cx| {
+                s.act(Action::History, w, cx)
+            })
+            .debug_selector(|| "local-history".into())
+            .h_full()
+            .min_w(px(32.))
+            .px_2()
+            .gap_1()
+            .justify_center()
+            .rounded(px(4.))
+            .hover(|b| b.bg(rgb(HOVER)))
+            .tooltip(tip("Local history"))
+            .child(glyph("history", 16., TEXT))
+            .when(!compact, |b| b.child("History")),
+        );
         if let Some(ed) = self.current() {
             col().flex_1().min_h_0().child(tabs).child(bar).child(
                 row()
@@ -1383,7 +1356,7 @@ impl Render for Ide {
                             && let Some(view) = self.rtl.clone()
                         {
                             view.update(cx, |r, c| r.set_share_open(self.panel == Panel::Share, c));
-                            main.child(self.document_tabs(w, cx))
+                            main.child(self.document_tabs(cx))
                                 .when_some(self.rtl_message.clone(), |b, msg| {
                                     b.child(
                                         row()
@@ -1540,7 +1513,6 @@ fn chat_resizes_independently_of_cpu_and_bottom_panel(cx: &mut gpui::TestAppCont
     cx.read(|cx| assert!(ide.read(cx).chat_open && ide.read(cx).panel == Panel::Output));
 
     // Drag the actual divider to widen chat. The previous CPU width must survive.
-    // The fixed History button now sits between the scrollable tabs and divider.
     let right = cx.read(|cx| ide.read(cx).chat_width);
     let from = point(large.width - px(right + 1.), chat.center().y);
     let to = point(from.x - px(50.), from.y);

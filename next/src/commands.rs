@@ -590,6 +590,12 @@ impl Ide {
             self.project.files.remove(&old).unwrap()
         } else if path == project::WORKSPACE {
             project::workspace_template(&self.project.files)
+        } else if path == project::FPGA {
+            project::fpga_template(if asm(&self.project.active) {
+                &self.project.active
+            } else {
+                &self.project.entry
+            })
         } else if path.ends_with("ember.toml") {
             "[dependencies]\n".into()
         } else {

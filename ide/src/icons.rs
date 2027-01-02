@@ -86,6 +86,7 @@ icons!(
     "debug-pause",
     "debug-restart",
     "debug-stackframe",
+    "debug-step-back",
     "debug-step-into",
     "debug-step-out",
     "debug-step-over",
@@ -229,6 +230,7 @@ fn packaged_icons_render() {
     check().unwrap();
     for name in [
         "play",
+        "debug-step-back",
         "debug-step-over",
         "files",
         "circuit-board",

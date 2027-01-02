@@ -1,22 +1,15 @@
 //! Index array entries once per trace. The visible list only contains row
 //! descriptors and GPUI materializes the current viewport on demand.
+use super::memory_trace::{self, Item, Memory};
 use super::ui::{btn, col, glyph, hex, icon, mono, row, rule};
 use super::*;
 use gpui_component::{Sizable, input::Input, scroll::Scrollbar, tooltip::Tooltip};
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Weak};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Weak};
 
 const PAGE: usize = 64;
 const ROW_HEIGHT: f32 = 30.;
 
 type GroupKey = (String, Option<usize>);
-
-enum Item {
-    Signal(usize),
-    Array {
-        base: String,
-        entries: Vec<(usize, Vec<i64>)>,
-    },
-}
 
 #[derive(Debug)]
 enum Row {
@@ -35,27 +28,12 @@ struct Index {
     top: String,
     paths: Vec<String>,
     items: Vec<Item>,
+    memories: Rc<Vec<Memory>>,
     query: String,
     expanded: HashSet<GroupKey>,
     collapsed_matches: HashSet<GroupKey>,
     rows: Option<Rc<Vec<Row>>>,
     last_watch: Option<usize>,
-}
-
-// Only unpacked elements end in an integer index. Packed ranges and scopes
-// like alu[3].sum are still ordinary signals.
-fn element(path: &str) -> Option<(&str, Vec<i64>)> {
-    let mut base = path;
-    let mut indices = Vec::new();
-    while let Some((prefix, index)) = base.strip_suffix(']').and_then(|v| v.rsplit_once('[')) {
-        let Ok(index) = index.parse::<i64>() else {
-            break;
-        };
-        indices.push(index);
-        base = prefix;
-    }
-    indices.reverse();
-    (!indices.is_empty() && !base.is_empty()).then_some((base, indices))
 }
 
 fn relative<'a>(path: &'a str, top: &str) -> &'a str {
@@ -66,41 +44,32 @@ fn relative<'a>(path: &'a str, top: &str) -> &'a str {
 
 impl Index {
     fn load(&mut self, trace: &Arc<Trace>) {
+        if self.trace.as_ptr() == Arc::as_ptr(trace) {
+            return;
+        }
         self.trace = Arc::downgrade(trace);
         if trace.top != self.top {
             self.expanded.clear();
             self.top.clone_from(&trace.top);
         }
-        self.paths.clear();
-        self.items.clear();
         self.last_watch = None;
         self.rows = None;
         self.collapsed_matches.clear();
-        let mut groups = HashMap::new();
-        for (i, s) in trace.signals.iter().enumerate() {
-            self.paths.push(s.path.to_lowercase());
-            let Some((base, indices)) = element(&s.path) else {
-                self.items.push(Item::Signal(i));
-                continue;
-            };
-            let slot = *groups.entry(base).or_insert_with(|| {
-                self.items.push(Item::Array {
-                    base: base.to_owned(),
-                    entries: vec![],
-                });
-                self.items.len() - 1
-            });
-            if let Item::Array { entries, .. } = &mut self.items[slot] {
-                entries.push((i, indices));
-            }
-        }
+        self.paths = trace
+            .signals
+            .iter()
+            .map(|s| s.path.to_lowercase())
+            .collect();
+        let (memories, items) = memory_trace::index(trace);
+        self.memories = Rc::new(memories);
+        self.items = items;
+        let groups = self
+            .memories
+            .iter()
+            .map(|m| m.path.as_str())
+            .collect::<HashSet<_>>();
         self.expanded
-            .retain(|(path, _)| groups.contains_key(path.as_str()));
-        for item in &mut self.items {
-            if let Item::Array { entries, .. } = item {
-                entries.sort_by(|a, b| a.1.cmp(&b.1));
-            }
-        }
+            .retain(|(path, _)| groups.contains(path.as_str()));
     }
 
     fn toggle(&mut self, key: GroupKey, opened: bool) {
@@ -115,12 +84,9 @@ impl Index {
     }
 
     fn reveal(&mut self, watch: usize) {
-        for item in &self.items {
-            let Item::Array { base, entries } = item else {
-                continue;
-            };
-            if let Some(n) = entries.iter().position(|(i, _)| *i == watch) {
-                let base = base.clone();
+        for memory in self.memories.iter() {
+            if let Some(n) = memory.entries.iter().position(|(i, _)| *i == watch) {
+                let base = memory.path.clone();
                 self.toggle((base.clone(), Some(n / PAGE)), false);
                 self.toggle((base, None), false);
                 break;
@@ -135,11 +101,8 @@ impl Index {
         watched: Option<usize>,
         scroll: &UniformListScrollHandle,
     ) -> Rc<Vec<Row>> {
-        let new_trace = self.trace.as_ptr() != Arc::as_ptr(trace);
-        let reset_scroll = new_trace && trace.top != self.top;
-        if new_trace {
-            self.load(trace);
-        }
+        let reset_scroll = trace.top != self.top;
+        self.load(trace);
         let query = query.trim().to_lowercase();
         let changed = self.query != query;
         if changed {
@@ -168,7 +131,10 @@ impl Index {
                             rows.push(Row::Signal(*i, false))
                         }
                     }
-                    Item::Array { base, entries } => {
+                    Item::Array(slot) => {
+                        let memory = &self.memories[*slot];
+                        let base = &memory.path;
+                        let entries = &memory.entries;
                         let count = entries.iter().filter(|(i, _)| matches(*i)).count();
                         if count == 0 {
                             continue;
@@ -252,6 +218,12 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn memories(&self, trace: &Arc<Trace>) -> Rc<Vec<Memory>> {
+        let mut index = self.index.borrow_mut();
+        index.load(trace);
+        index.memories.clone()
+    }
+
     pub(super) fn new(window: &mut Window, c: &mut Context<Latch>) -> Self {
         let filter = c.new(|c| {
             InputState::new(window, c)
@@ -512,6 +484,15 @@ impl Latch {
                         } else {
                             format!("{count} items")
                         }))
+                        .when(!nested, |d| {
+                            d.child(icon(
+                                "open-memory",
+                                "memory",
+                                "Open in Memory",
+                                Op::Memory(Some(title.clone())),
+                                c,
+                            ))
+                        })
                         .tooltip(move |w, c| Tooltip::new(title.clone()).build(w, c)),
                 )
             }
@@ -573,7 +554,7 @@ impl Latch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Index, PAGE, Rc, Row, Trace, UniformListScrollHandle, element, sim};
+    use super::{Arc, Index, PAGE, Rc, Row, Trace, UniformListScrollHandle, sim};
 
     fn signal(path: String) -> sim::Signal {
         sim::Signal {
@@ -594,16 +575,6 @@ mod tests {
             .map(|i| signal(format!("tb.DUT.RAM[{i}]")))
             .collect();
         Arc::new(trace)
-    }
-
-    #[test]
-    fn indices_accept_nested_arrays_but_not_bit_ranges_or_module_scopes() {
-        assert_eq!(
-            element("tb.s.mem[9][-12]"),
-            Some(("tb.s.mem", vec![9, -12]))
-        );
-        assert_eq!(element("tb.u[2].sig"), None);
-        assert_eq!(element("tb.bus[31:0]"), None);
     }
 
     #[test]

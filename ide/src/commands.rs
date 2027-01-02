@@ -106,6 +106,7 @@ pub enum Action {
     RtlOp(ember_latch::Op),
     Flash,
     Lab,
+    ConfigureFirmware,
     Firmware,
     UartFirmware,
     ToggleInspector,
@@ -168,6 +169,7 @@ fn palette() -> Vec<(&'static str, Action)> {
         ("Switch to software · Ember and ASM", Software),
         ("Build & Flash · FPGA SRAM", Flash),
         ("FPGA lab · Reserve board, flash and UART", Lab),
+        ("Configure FPGA firmware · fpga.toml", ConfigureFirmware),
         ("Export FPGA firmware for RTL · ROM", Firmware),
         ("Send firmware to UART bootloader…", UartFirmware),
         ("Attach device", Ask(Prompt::Device)),
@@ -424,6 +426,8 @@ impl Ide {
                         text
                     } else if value == project::WORKSPACE {
                         project::workspace_template(&self.project.files)
+                    } else if value == project::FPGA {
+                        project::fpga_template(self.build_target())
                     } else if value.ends_with("ember.toml") {
                         "[dependencies]\n# std = { git = \"https://github.com/Centronias/ember-std\", rev = \"master\" }\n".into()
                     } else {
@@ -977,6 +981,13 @@ impl Ide {
             Action::RtlOp(op) => self.run_rtl(op, w, cx)?,
             Action::Lab => self.run_rtl(ember_latch::Op::Lab, w, cx)?,
             Action::Flash => self.build_and_flash(w, cx)?,
+            Action::ConfigureFirmware => {
+                if self.project.files.contains_key(project::FPGA) {
+                    self.open(project::FPGA, None, w, cx);
+                } else {
+                    self.ask(Prompt::New, project::FPGA, w, cx);
+                }
+            }
             Action::UartFirmware => {
                 let image = self.current_binary()?;
                 let label = self.build_target().to_owned();

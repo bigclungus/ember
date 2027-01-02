@@ -256,7 +256,7 @@ async function mobileToolbar() {
   await wait(1200);
   // The editor undo stack was cleared by reload. The revision browser
   // still has the edit, and applying it creates a fresh undoable action.
-  await touch(368,368,64);
+  await touch(368,368,100); // Local history in the editor toolbar.
   await checkEdges('history');
   assert.equal(await source(), original);
   await touch(334,334,819);

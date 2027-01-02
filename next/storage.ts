@@ -26,7 +26,7 @@ function supported(name: string) {
     return parts.length <= 9 && !parts.some(ignored);
   }
   return software(name) || /\.ts$/i.test(name) ||
-    /(^|\/)(board\.toml|board\.json|ember\.toml|ember\.workspace\.toml|ember\.lock)$/.test(name);
+    /(^|\/)(board\.toml|board\.json|fpga\.toml|ember\.toml|ember\.workspace\.toml|ember\.lock)$/.test(name);
 }
 
 export function firstSource(paths: string[]) {

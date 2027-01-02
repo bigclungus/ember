@@ -1,6 +1,9 @@
 use super::*;
 use crate::ui::*;
 
+#[path = "memory_grid.rs"]
+mod memory_grid;
+
 const FORMATS: [&str; 6] = ["Hex", "Unsigned", "Signed", "Binary", "ASCII", "ASM"];
 const DISASSEMBLY: usize = 5;
 
@@ -50,11 +53,7 @@ fn value_text(n: u32, unit: u32, mode: usize) -> String {
         3 => format!("{n:0width$b}", width = (unit * 8) as usize),
         4 => n.to_le_bytes()[..unit as usize]
             .iter()
-            .map(|b| match *b {
-                b' ' => '␠',
-                33..=126 => *b as char,
-                _ => '·',
-            })
+            .map(|b| memory_grid::ascii(*b))
             .collect(),
         DISASSEMBLY => ember_asm::disassemble(n),
         _ => format!("{n:0width$X}", width = (unit * 2) as usize),
@@ -269,7 +268,8 @@ impl Ide {
             .ok_or_else(|| anyhow!("Enter a valid address or label"))?;
         let stack = self.panel == Panel::Stack;
         if stack {
-            self.stack_bottom(frame).ok_or_else(|| anyhow!("Stack disabled"))?;
+            self.stack_bottom(frame)
+                .ok_or_else(|| anyhow!("Stack disabled"))?;
         } else {
             self.panel = Panel::Memory;
         }
@@ -731,7 +731,7 @@ impl Ide {
         };
         let top = f.top();
         let unit = self.unit;
-        let page = 64 * unit;
+        let page = memory_grid::PAGE as u32 * unit;
         let follow = if stack {
             self.stack_page.is_none()
         } else {
@@ -898,37 +898,20 @@ impl Ide {
         };
         let cols = memory_columns(unit, self.format, compact_width.map(|w| w - address_width));
         let asm = self.format == DISASSEMBLY;
-        let row_height = if compact { 34. } else { 22. };
-        let cell = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .px_2()
-                .when(compact, |d| d.px(px(4.)))
-                .truncate()
+        let grid = memory_grid::Grid {
+            address_width,
+            compact,
+            muted: rgb(MUTED).into(),
+            section: rgb(SECTION).into(),
+            mono: MONO,
         };
-        let address = || {
-            div()
-                .w(px(address_width))
-                .flex_none()
-                .pl_3()
-                .when(compact, |d| d.pl(px(8.)))
-                .text_color(rgb(MUTED))
-        };
-        let mut head = row()
-            .h(px(23.))
-            .flex_none()
-            .bg(rgb(SECTION))
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
-            .child(address().child("Address"));
-        for i in 0..cols {
-            head = head.child(cell().child(if asm {
+        let columns = (0..cols).map(|i| {
+            if asm {
                 "Instruction".to_owned()
             } else {
                 format!("+{:02X}", i * unit)
-            }));
-        }
+            }
+        });
         let mut min_width = if compact {
             0.
         } else if unit == 4 && matches!(self.format, 1 | 2) {
@@ -936,27 +919,15 @@ impl Ide {
         } else {
             448.
         };
-        let mut table = col()
-            .w_full()
-            .text_size(px(if compact && self.format != 3 {
-                13.
-            } else {
-                12.
-            }))
-            .font_family(MONO)
-            .child(head);
+        let mut table = grid.table("Address", columns, self.format == 3);
         let end = (base + page).min(top);
         let sp_visible = self.stack_bottom(f).is_some();
         for start in (base..end).step_by((unit * cols) as usize) {
-            let mut line = row()
-                .h(px(row_height))
-                .flex_none()
-                .hover(|d| d.bg(rgb(SECTION)))
-                .child(address().child(format!("0x{start:05X}")));
+            let mut line = grid.line(format!("0x{start:05X}"));
             for i in 0..cols {
                 let a = start + i * unit;
                 if a >= end {
-                    line = line.child(cell());
+                    line = line.child(grid.cell());
                     continue;
                 }
                 let n = if unit == 1 {
@@ -979,11 +950,7 @@ impl Ide {
                     min_width = f32::max(min_width, address_width + cols as f32 * cell_width);
                 }
                 line = line.child(
-                    cell()
-                        .id(("mem", a as usize))
-                        .h_full()
-                        .line_height(px(row_height))
-                        .cursor_pointer()
+                    grid.value(("mem", a as usize))
                         .text_color(rgb(if n == 0 { QUIET } else { TEXT }))
                         .when(a == f.pc, |d| d.bg(rgb(EMPHASIS)).text_color(rgb(ORANGE)))
                         .when(a == f.sp && sp_visible, |d| {
@@ -1009,14 +976,7 @@ impl Ide {
             }
             table = table.child(line);
         }
-        view.child(
-            div()
-                .id(("memory-grid", base as usize))
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .child(table.min_w(px(min_width))),
-        )
+        view.child(grid.scroll(("memory-grid", base as usize), table, min_width))
     }
 
     #[cfg(not(target_family = "wasm"))]

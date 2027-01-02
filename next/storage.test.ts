@@ -7,6 +7,7 @@ const sample: Workspace = {
   files: {
     'app/main.mbr': '\uFEFFfn main() {}\r\n',
     'app/board.toml': 'hz = 27_000_000',
+    'fpga.toml': '[firmware]\nentry = "app/main.mbr"\nwidth = 16',
     'app/écran.ts': '// 🖥️',
     'std/lib.mbr': '',
     'ember.workspace.toml': '[workspace]\nmembers=["app","std"]',

@@ -40,6 +40,7 @@ impl Ide {
         let (right, dock) = active
             .map(|s| s.panels())
             .unwrap_or((self.inspector, self.panel != Panel::Hidden));
+        let looped = active.is_some_and(|s| s.looped());
         let debugging = !rtl && self.frame.as_ref().is_some_and(|f| !f.finished);
         let flash_busy =
             self.flash.is_some() || self.rtl.as_ref().is_some_and(|s| s.read(cx).flash_active());
@@ -137,7 +138,7 @@ impl Ide {
         // Otherwise the centered search field jumps when RTL tools appear.
         let mut actions = row()
             .flex_none()
-            .min_w(px(if width < 950. { 335. } else { 450. }))
+            .min_w(px(if width < 950. { 335. } else { 460. }))
             .justify_end()
             .gap(px(3.));
         if rtl {
@@ -157,7 +158,7 @@ impl Ide {
                 ),
                 (
                     "rtl-prev",
-                    "debug-step-out",
+                    "debug-step-back",
                     "Previous edge · Shift F10",
                     Op::Back,
                 ),
@@ -165,12 +166,32 @@ impl Ide {
                 (
                     "rtl-restart",
                     "debug-restart",
-                    "Restart simulation",
+                    "Restart with current inputs",
                     Op::Restart,
                 ),
             ] {
-                actions = actions.child(shortcut(id, icon, help, Action::RtlOp(op), cx));
+                actions = actions.child(
+                    shortcut(id, icon, help, Action::RtlOp(op), cx).debug_selector(|| id.into()),
+                );
             }
+            actions = actions.child(
+                hit("rtl-loop", cx, |s, w, c| {
+                    s.act(Action::RtlOp(Op::Loop), w, c)
+                })
+                .debug_selector(|| "rtl-loop".into())
+                .size(px(26.))
+                .justify_center()
+                .rounded(px(4.))
+                .when(looped, |b| b.bg(rgb(ACTIVE)))
+                .hover(|b| b.bg(rgb(ACTIVE)))
+                .tooltip(tip("Loop playback and hold inputs on restart"))
+                .child(
+                    gpui::svg()
+                        .path("loop")
+                        .size(px(16.))
+                        .text_color(rgb(if looped { GREEN } else { 0xb6c2d5 })),
+                ),
+            );
         } else if debugging {
             if !running {
                 for (id, name, help, step) in [

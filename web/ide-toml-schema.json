@@ -34,6 +34,15 @@
         "fields": {}
       }
     },
+    "fpga.toml": {
+      "[firmware]": {
+        "help": "Build & Flash compiles this software entry into firmware.hex for $readmemh, independent of the active tab.",
+        "fields": {
+          "entry": {"example":"\"${1:main.mbr}\"","help":"Path to an Ember or ASM executable relative to the workspace root.","choices":[]},
+          "width": {"example":"32","help":"Bits per RTL memory element in firmware.hex. Subwords use little-endian order. Defaults to 32.","choices":["8","16","32"]}
+        }
+      }
+    },
     "board.toml": {
       "": {
         "help": "Board settings.",

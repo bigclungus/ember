@@ -19,6 +19,9 @@ impl Latch {
     pub fn playing(&self) -> bool {
         self.playing
     }
+    pub fn looped(&self) -> bool {
+        self.looped
+    }
     pub fn modal_open(&self) -> bool {
         self.modal.is_some()
     }
